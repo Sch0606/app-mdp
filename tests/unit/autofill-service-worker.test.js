@@ -24,12 +24,20 @@ globalThis.chrome = {
   },
 }
 
-globalThis.fetch = async (url) => ({
-  ok: true,
-  async json() {
-    return { action: url.endsWith('/candidate-status') ? apiAction : 'save' }
-  },
-})
+let apiFailure = null
+const apiCalls = []
+globalThis.fetch = async (url, init) => {
+  apiCalls.push({ url, body: JSON.parse(init.body) })
+  if (apiFailure) return { ok: false, async json() { return apiFailure } }
+  return {
+    ok: true,
+    async json() {
+      return url.endsWith('/candidate-status')
+        ? { action: apiAction, ...(apiAction === 'update' ? { label: 'Epic Games' } : {}) }
+        : { action: 'save' }
+    },
+  }
+}
 
 await import('../../browser-extension/service-worker.js')
 
@@ -130,5 +138,36 @@ test('les requêtes de remplissage utilisent l’origine de l’expéditeur et r
     assert.equal(refused.error.code, 'insecure_origin')
   } finally {
     globalThis.fetch = previousFetch
+  }
+})
+
+test('un changement de mot de passe transmet l’ancien à Clave et propose la mise à jour de l’entrée', async () => {
+  apiAction = 'update'
+  apiCalls.length = 0
+  assert.equal((await send({
+    type: 'stage-candidate',
+    payload: { origin: 'https://example.com', username: '', password: 'Nouveau-2', previousPassword: 'Ancien-1', createdAt: Date.now() },
+  })).ok, true)
+
+  const pending = await send({ type: 'pending-candidate' })
+  assert.deepEqual(pending.data.candidate, {
+    origin: 'https://example.com', username: '', action: 'update', label: 'Epic Games',
+  })
+  assert.equal(JSON.stringify(pending).includes('Ancien-1'), false)
+  assert.equal(apiCalls.at(-1).body.previousPassword, 'Ancien-1')
+  await send({ type: 'dismiss-pending-candidate' })
+})
+
+test('un compte introuvable ou ambigu n’affiche aucune proposition', async () => {
+  apiFailure = { code: 'invalid_candidate', message: 'Cette connexion ne peut pas être enregistrée.' }
+  try {
+    await send({
+      type: 'stage-candidate',
+      payload: { origin: 'https://example.com', username: '', password: 'Nouveau-2', previousPassword: 'Ancien-1', createdAt: Date.now() },
+    })
+    assert.deepEqual(await send({ type: 'pending-candidate' }), { ok: true, data: { pending: false } })
+    assert.equal(Object.keys(session).some((key) => key.startsWith('clavePending:')), false)
+  } finally {
+    apiFailure = null
   }
 })

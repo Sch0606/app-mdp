@@ -123,6 +123,14 @@ pub fn normalize_server_url(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+const SERVICE_UNAVAILABLE: &str =
+    "Service de partage temporairement indisponible, réessayez plus tard.";
+
+/// Limite atteinte : anti-abus du serveur (429) ou quota de l'hébergeur (503).
+fn is_limit_status(status: u16) -> bool {
+    matches!(status, 429 | 503)
+}
+
 fn valid_id(id: &str) -> bool {
     id.len() == 22
         && id
@@ -160,8 +168,8 @@ pub fn share_entry(
         .send()
         .map_err(|_| "Le serveur de partage est injoignable.".to_string())?;
     let status = response.status();
-    if status.as_u16() == 429 {
-        return Err("Trop de partages récents. Réessayez plus tard.".to_string());
+    if is_limit_status(status.as_u16()) {
+        return Err(SERVICE_UNAVAILABLE.to_string());
     }
     if !status.is_success() {
         return Err(format!(
@@ -259,6 +267,14 @@ mod tests {
         assert!(normalize_server_url("http://share.example.com").is_err());
         assert!(normalize_server_url("https://user:pw@example.com").is_err());
         assert!(normalize_server_url("ftp://example.com").is_err());
+    }
+
+    #[test]
+    fn limit_statuses_map_to_unavailable_service() {
+        assert!(is_limit_status(429));
+        assert!(is_limit_status(503));
+        assert!(!is_limit_status(400));
+        assert!(!is_limit_status(404));
     }
 
     #[test]

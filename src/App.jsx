@@ -22,11 +22,16 @@ const EntryDrawer = lazy(() => import('./components/vault/EntryDrawer.jsx').then
 const SettingsView = lazy(() => import('./components/settings/SettingsView.jsx').then((module) => ({ default: module.SettingsView })))
 const VaultWorkspace = lazy(() => import('./components/vault/VaultWorkspace.jsx').then((module) => ({ default: module.VaultWorkspace })))
 
-const emptyBiometry = { isAvailable: false, isEnabled: false, biometryType: 'None', error: null }
+// Site officiel de Clave (adresse temporaire Cloudflare) : remplacez par le nom de domaine une fois acheté.
+const SITE_URL = 'https://clave-site.clave-share.workers.dev'
+
+const emptyBiometry ={ isAvailable: false, isEnabled: false, biometryType: 'None', error: null }
 const defaultSystemLock = { supported: false, onSessionLock: true, onSleep: true }
 const defaultScreenProtection = { supported: false, enabled: true }
 const emptyActivityItems = []
 const SLEEP_GAP_THRESHOLD_MS = 5000
+// Serveur de partage officiel (cloudflare-worker/) : le partage marche sans configuration.
+const DEFAULT_SHARE_SERVER = 'https://clave-share.clave-share.workers.dev'
 
 function useEventCallback(callback) {
   const callbackRef = useRef(callback)
@@ -85,7 +90,12 @@ export function App() {
     darkMode: localStorage.getItem('clave-dark-mode') !== 'false',
     lockHotkey: localStorage.getItem('clave-lock-hotkey') || '',
     shareServer: localStorage.getItem('clave-share-server') || '',
+    // Ceux qui avaient déjà saisi un serveur le gardent.
+    shareCustomServer: localStorage.getItem('clave-share-custom') === null
+      ? Boolean(localStorage.getItem('clave-share-server'))
+      : localStorage.getItem('clave-share-custom') === 'true',
   }))
+  const effectiveShareServer = preferences.shareCustomServer ? preferences.shareServer : DEFAULT_SHARE_SERVER
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -104,7 +114,7 @@ export function App() {
       try {
         const [auth, biometricStatus] = await Promise.all([
           tauri.invoke('auth_status'),
-          tauri.invoke('biometrie_status').catch(() => emptyBiometry),
+          tauri.invoke('biometrie_status').catch((cause) => ({ ...emptyBiometry, error: errorMessage(cause, 'Statut biométrique illisible.') })),
         ])
         if (!active) return
         setConfigured(auth.configured)
@@ -582,7 +592,7 @@ export function App() {
       return await tauri.invoke('partager_acces', {
         categorie: entry.category,
         index: entry.index,
-        serveur: preferences.shareServer,
+        serveur: effectiveShareServer,
         options,
       })
     } catch (cause) {
@@ -599,6 +609,7 @@ export function App() {
       darkMode: 'clave-dark-mode',
       lockHotkey: 'clave-lock-hotkey',
       shareServer: 'clave-share-server',
+      shareCustomServer: 'clave-share-custom',
     }
     localStorage.setItem(storageKeys[name], String(value))
   }
@@ -658,6 +669,14 @@ export function App() {
           showToast(biometry.isEnabled && !nextBiometry.isEnabled
             ? 'Mot de passe modifié. Réactivez la biométrie.'
             : 'Mot de passe maître modifié.')
+          break
+        }
+        case 'open-website': {
+          try {
+            await tauri.openUrl(SITE_URL)
+          } catch (cause) {
+            showToast(errorMessage(cause, 'Le site n’a pas pu être ouvert.'))
+          }
           break
         }
         case 'check-update': {
@@ -1072,7 +1091,8 @@ export function App() {
       <ImportPreviewDialog entries={importPreview} onClose={() => setImportPreview([])} onConfirm={confirmBrowserImport} />
       <ShareDialog
         target={shareTarget}
-        server={preferences.shareServer}
+        server={effectiveShareServer}
+        official={!preferences.shareCustomServer}
         onShare={shareEntry}
         onCopy={(url) => copySecure(url, 'Lien de partage copié.')}
         onConfigure={() => { setShareTarget(null); openSettings('sharing') }}

@@ -20,6 +20,18 @@ function serverHost(server) {
   return server.replace(/^https?:\/\//, '').replace(/\/+$/, '')
 }
 
+// Version courte du lien pour l'affichage : hôte et début de l'identifiant, sans la clé.
+// Le bouton Copier copie toujours le lien complet.
+function shortLink(url) {
+  try {
+    const { host, pathname } = new URL(url)
+    const id = pathname.split('/').pop() || ''
+    return { host, path: `/s/${id.slice(0, 6)}…` }
+  } catch (_) {
+    return { host: url, path: '' }
+  }
+}
+
 function ShareField({ id, icon, label, value, checked, locked, onChange }) {
   const empty = !locked && !value
   return (
@@ -36,7 +48,7 @@ function ShareField({ id, icon, label, value, checked, locked, onChange }) {
   )
 }
 
-export function ShareDialog({ target, server, onShare, onCopy, onConfigure, onClose }) {
+export function ShareDialog({ target, server, official = false, onShare, onCopy, onConfigure, onClose }) {
   const [options, setOptions] = useState(initialOptions)
   const [link, setLink] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -91,7 +103,10 @@ export function ShareDialog({ target, server, onShare, onCopy, onConfigure, onCl
       <div className="share-result">
         <div className="share-success" aria-hidden="true"><Check size={22} /></div>
         <div className="share-link">
-          <code id="share-link-value">{link.url}</code>
+          <span className="share-link-icon" aria-hidden="true"><Link2 size={15} /></span>
+          <code id="share-link-value">
+            <span className="share-link-host">{shortLink(link.url).host}</span><span className="share-link-path">{shortLink(link.url).path}</span>
+          </code>
           <button className={`share-copy${copied ? ' is-copied' : ''}`} id="copy-share-link" type="button" onClick={copy}>
             {copied ? <Check size={15} /> : <Copy size={15} />} {copied ? 'Copié' : 'Copier'}
           </button>
@@ -105,11 +120,11 @@ export function ShareDialog({ target, server, onShare, onCopy, onConfigure, onCl
     )
     actions = <button className="primary-button" id="close-share" type="button" onClick={onClose}>Terminé</button>
   } else if (!configured) {
-    description = 'Les liens de partage passent par votre propre serveur Clave. Indiquez son adresse pour commencer.'
+    description = 'Vous avez choisi d’utiliser votre propre serveur Clave. Indiquez son adresse pour commencer.'
     body = (
       <div className="share-empty">
         <span className="share-empty-icon" aria-hidden="true"><Server size={22} /></span>
-        <p>Aucun serveur de partage n’est configuré. Paramètres › Partage explique pas à pas comment héberger le vôtre (une dizaine de minutes), puis où saisir son adresse.</p>
+        <p>Aucune adresse de serveur n’est saisie. Renseignez-la dans Paramètres › Partage, ou décochez « Utiliser mon propre serveur » pour passer par le service de partage de Clave.</p>
       </div>
     )
     actions = <>
@@ -132,7 +147,7 @@ export function ShareDialog({ target, server, onShare, onCopy, onConfigure, onCl
           <DelaySelector name="share-ttl" className="share-ttl-options" value={options.ttlSeconds} options={ttlOptions} onChange={(value) => setOptions((current) => ({ ...current, ttlSeconds: value }))} />
         </div>
         {error && <p className="share-error" id="share-error" role="alert"><AlertCircle size={15} aria-hidden="true" /> {error}</p>}
-        <p className="share-server"><Server size={13} aria-hidden="true" /> {serverHost(server)}</p>
+        <p className="share-server"><Server size={13} aria-hidden="true" /> {official ? 'Service de partage de Clave' : serverHost(server)}</p>
         <p className="share-server">Le lien n’est sûr que si ce serveur est de confiance : pour un secret sensible, le destinataire peut utiliser le déchiffreur hors ligne.</p>
       </div>
     )

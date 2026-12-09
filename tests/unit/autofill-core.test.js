@@ -5,8 +5,11 @@ import {
   buildCredentialCandidate,
   buildPendingCandidateModel,
   buildSuggestionModel,
+  detectExplicitUsername,
+  detectPasswordChange,
   detectUsernameField,
   detectLoginFields,
+  isPasswordChangeAction,
   fillCredential,
   isCandidateFresh,
   isLoginAction,
@@ -162,4 +165,68 @@ test('watchLoginCompletion attend la disparition du formulaire sur une SPA', () 
   assert.equal(disconnected, 1)
   observedChange()
   assert.equal(completed, 1)
+})
+
+const pw = (name, value, autocomplete = '') => ({ type: 'password', name, id: '', autocomplete, placeholder: '', visible: true, value })
+
+test('detectPasswordChange ignore un simple formulaire de connexion', () => {
+  assert.equal(detectPasswordChange([pw('password', 'Secret-1', 'current-password')]), null)
+  assert.equal(detectPasswordChange([pw('password', 'Secret-1')]), null)
+})
+
+test('detectPasswordChange sépare ancien et nouveau mot de passe', () => {
+  assert.deepEqual(detectPasswordChange([
+    pw('current', 'Ancien-1', 'current-password'),
+    pw('new', 'Nouveau-2', 'new-password'),
+    pw('confirm', 'Nouveau-2', 'new-password'),
+  ]), { currentPassword: 'Ancien-1', newPassword: 'Nouveau-2' })
+
+  // Sans attribut autocomplete : indices dans les noms, puis ordre des champs.
+  assert.deepEqual(detectPasswordChange([
+    pw('ancien_mdp', 'Ancien-1'), pw('nouveau_mdp', 'Nouveau-2'), pw('confirmation', 'Nouveau-2'),
+  ]), { currentPassword: 'Ancien-1', newPassword: 'Nouveau-2' })
+  assert.deepEqual(detectPasswordChange([pw('a', 'Ancien-1'), pw('b', 'Nouveau-2'), pw('c', 'Nouveau-2')]),
+    { currentPassword: 'Ancien-1', newPassword: 'Nouveau-2' })
+  assert.deepEqual(detectPasswordChange([pw('a', 'Ancien-1'), pw('b', 'Nouveau-2', 'new-password')]),
+    { currentPassword: 'Ancien-1', newPassword: 'Nouveau-2' })
+})
+
+test('detectPasswordChange gère la création de compte et refuse une confirmation divergente', () => {
+  assert.deepEqual(detectPasswordChange([pw('a', 'Nouveau-2'), pw('b', 'Nouveau-2')]),
+    { currentPassword: '', newPassword: 'Nouveau-2' })
+  assert.equal(detectPasswordChange([
+    pw('current', 'Ancien-1', 'current-password'),
+    pw('new', 'Nouveau-2', 'new-password'),
+    pw('confirm', 'Nouveau-3', 'new-password'),
+  ]), null)
+  assert.equal(detectPasswordChange([pw('current', 'Same-1', 'current-password'), pw('new', 'Same-1', 'new-password')]), null)
+})
+
+test('detectExplicitUsername accepte le champ caché recommandé mais pas un champ texte quelconque', () => {
+  assert.equal(detectExplicitUsername([
+    { type: 'text', name: 'pseudo', autocomplete: '', value: 'Autre' },
+    { type: 'hidden', name: 'user', autocomplete: 'username', value: 'lea@example.fr' },
+  ]), 1)
+  assert.equal(detectExplicitUsername([{ type: 'text', name: 'email', autocomplete: '', value: 'lea@example.fr' }]), -1)
+})
+
+test('isPasswordChangeAction reconnaît les boutons de changement de mot de passe', () => {
+  assert.equal(isPasswordChangeAction({ text: 'Modifier le mot de passe' }), true)
+  assert.equal(isPasswordChangeAction({ text: 'Save changes' }), true)
+  assert.equal(isPasswordChangeAction({ text: 'Annuler' }), false)
+})
+
+test('buildCredentialCandidate accepte un changement sans identifiant grâce à l’ancien mot de passe', () => {
+  assert.deepEqual(
+    buildCredentialCandidate('https://example.com/account', '', 'Nouveau-2', 1_000, 'Ancien-1'),
+    { origin: 'https://example.com', username: '', password: 'Nouveau-2', createdAt: 1_000, previousPassword: 'Ancien-1' },
+  )
+  assert.equal(buildCredentialCandidate('https://example.com', '', 'Nouveau-2', 1_000, 'Nouveau-2'), null)
+})
+
+test('buildPendingCandidateModel indique l’entrée mise à jour sans exposer de secret', () => {
+  const model = buildPendingCandidateModel({
+    origin: 'https://example.com', username: '', password: 'Nouveau-2', previousPassword: 'Ancien-1', action: 'update', label: 'Epic Games',
+  })
+  assert.deepEqual(model, { origin: 'https://example.com', username: '', action: 'update', label: 'Epic Games' })
 })
