@@ -3,6 +3,7 @@ import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy } from 'lucide-react'
 import { useState } from 'react'
 import { BiometricScanner } from './BiometricScanner.jsx'
 import { motionProps } from '../../motion/presets.js'
+import { biometryMethodLabel } from '../../lib/biometry.js'
 
 export function LockScreen({ configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
   const reduced = useReducedMotion()
@@ -12,12 +13,7 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
   const [recovery, setRecovery] = useState({ key: '', next: '', confirm: '' })
   const [recoveryError, setRecoveryError] = useState('')
   const canUseBiometry = biometry?.isAvailable && biometry?.isEnabled
-  const biometryType = biometry?.biometryType || ''
-  const authMethod = /touch.?id/i.test(biometryType)
-    ? 'Touch ID'
-    : /windows|hello/i.test(biometryType)
-      ? 'Windows Hello'
-      : 'la biométrie'
+  const authMethod = biometryMethodLabel(biometry?.biometryType) || 'la biométrie'
 
   function submit(event) {
     event.preventDefault()

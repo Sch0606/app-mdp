@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { motionProps, spring } from '../../motion/presets.js'
 import { DelaySelector } from './DelaySelector.jsx'
 import { displayHotkey, isMac } from '../../lib/hotkeys.js'
+import { biometryMethodTitle } from '../../lib/biometry.js'
 
 const sections = [
   ['security', 'Sécurité', Shield],
@@ -38,7 +39,7 @@ const importTypes = [
   {
     icon: Upload,
     title: 'Importer une sauvegarde Clave',
-    text: 'Restaure un fichier de sauvegarde créé par Clave. Il faut le mot de passe choisi au moment de l’export.',
+    text: 'Ajoute au coffre les accès d’une sauvegarde Clave, sans effacer ceux déjà présents ni dupliquer les accès identiques. Il faut le mot de passe choisi au moment de l’export.',
   },
   {
     icon: Globe2,
@@ -70,7 +71,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
   const [recoveryPassword, setRecoveryPassword] = useState('')
   const [shareServer, setShareServer] = useState(preferences.shareServer)
   const selectedIndex = sections.findIndex(([value]) => value === section)
-  const authMethod = /windows|hello/i.test(biometry.biometryType || '') ? 'Windows Hello' : /touch.?id/i.test(biometry.biometryType || '') ? 'Touch ID' : 'Déverrouillage natif'
+  const authMethod = biometryMethodTitle(biometry.biometryType)
 
   async function submitPassword(event) {
     event.preventDefault()
@@ -98,7 +99,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
     }
     setShareServer(value)
     onPreference('shareServer', value)
-    onAction('feedback', value ? 'Serveur de partage enregistré.' : 'Partage par lien désactivé.')
+    onAction('feedback', value ? 'Serveur de partage enregistré.' : 'Adresse effacée : saisissez-en une ou décochez « Utiliser mon propre serveur ».')
   }
 
   return (
@@ -170,7 +171,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                     <div><p className="section-label">Accès rapide</p><h2>{authMethod}</h2></div>
                     <div className="biometry-setting">
                       <span className="settings-icon"><Fingerprint size={20} /></span>
-                      <span><strong>{biometry.isEnabled ? `${authMethod} activé` : biometry.isAvailable ? `${authMethod} disponible` : 'Accès rapide indisponible'}</strong><small>{biometry.biometryType || 'Cet appareil'}</small></span>
+                      <span><strong>{biometry.isEnabled ? 'Déverrouillage rapide activé' : biometry.isAvailable ? 'Déverrouillage rapide disponible' : 'Accès rapide indisponible'}</strong><small>{!biometry.isAvailable && biometry.error ? biometry.error : biometry.biometryType && biometry.biometryType !== 'None' ? authMethod : 'Cet appareil'}</small></span>
                     </div>
                     {biometry.isAvailable && !biometry.isEnabled && (
                       <label className="settings-field"><span>Mot de passe maître</span><input type="password" value={biometricPassword} onChange={(event) => setBiometricPassword(event.target.value)} autoComplete="current-password" /></label>
@@ -300,15 +301,24 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
               {section === 'sharing' && (
                 <article className="settings-card settings-card-wide">
                   <div><p className="section-label">Liens à usage unique</p><h2>Serveur de partage</h2></div>
-                  <p className="settings-copy">Les accès partagés sont chiffrés sur cet appareil, puis déposés sur votre serveur Clave auto-hébergé (dossier share-server). Le serveur ne reçoit jamais la clé, placée après le # du lien, et détruit le contenu dès la première ouverture ou à expiration.</p>
-                  <form className="settings-form" onSubmit={submitShareServer}>
-                    <label className="dialog-field"><span>Adresse du serveur</span><input id="share-server-input" type="url" inputMode="url" placeholder="https://partage.exemple.fr" value={shareServer} onChange={(event) => setShareServer(event.target.value)} /></label>
-                    <button className="secondary-button" id="save-share-server" type="submit">Enregistrer</button>
-                  </form>
+                  <p className="settings-copy">Les accès partagés sont chiffrés sur cet appareil, puis déposés sur {preferences.shareCustomServer ? 'votre serveur Clave auto-hébergé (dossier share-server)' : 'le service de partage de Clave, prêt à l’emploi'}. Le serveur ne reçoit jamais la clé, placée après le # du lien, et détruit le contenu dès la première ouverture ou à expiration (7 jours au plus).</p>
+                  <details className="share-advanced" open={preferences.shareCustomServer}>
+                    <summary>Options avancées</summary>
+                    <label className="settings-switch">
+                      <span><strong>Utiliser mon propre serveur</strong><small>Pour héberger vous-même les liens de partage au lieu du service de Clave</small></span>
+                      <input id="toggle-share-custom" type="checkbox" checked={preferences.shareCustomServer} onChange={(event) => onPreference('shareCustomServer', event.target.checked)} />
+                    </label>
+                    {preferences.shareCustomServer && (
+                      <form className="settings-form" onSubmit={submitShareServer}>
+                        <label className="dialog-field"><span>Adresse du serveur</span><input id="share-server-input" type="url" inputMode="url" placeholder="https://partage.exemple.fr" value={shareServer} onChange={(event) => setShareServer(event.target.value)} /></label>
+                        <button className="secondary-button" id="save-share-server" type="submit">Enregistrer</button>
+                      </form>
+                    )}
+                  </details>
                 </article>
               )}
 
-              {section === 'sharing' && (
+              {section === 'sharing' && preferences.shareCustomServer && (
                 <article className="settings-card settings-card-wide" id="share-hosting-guide">
                   <div><p className="section-label">Pas encore de serveur ?</p><h2>Héberger votre serveur</h2></div>
                   <p className="settings-copy">Le serveur tient dans le dossier share-server du projet. Il consomme très peu : la plus petite offre d’un hébergeur suffit. Comptez une dizaine de minutes.</p>
@@ -348,6 +358,10 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                 <article className="settings-card settings-card-wide about-card">
                   <div><p className="section-label">À propos</p><h2>Clave <span id="app-version">{version ? `v${version}` : ''}</span></h2></div>
                   <p className="settings-copy" id="update-status">{updateStatus || 'Version installée.'}</p>
+                  <p className="settings-copy about-website">
+                    Envie d’en savoir plus sur Clave, de suivre les nouveautés ou de télécharger l’application sur un autre appareil ?{' '}
+                    <button className="link-button" id="open-website" type="button" onClick={() => onAction('open-website')}>Visitez le site officiel</button>.
+                  </p>
                   <div className="settings-actions">
                     <button className="secondary-button" id="check-update" type="button" onClick={() => onAction('check-update')}>Rechercher une mise à jour</button>
                     {updateAvailable && <button className="primary-button" id="install-update" type="button" onClick={() => onAction('install-update')}>Installer puis redémarrer</button>}

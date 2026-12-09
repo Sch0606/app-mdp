@@ -22,8 +22,13 @@ use crate::{
 };
 
 const KEYCHAIN_SERVICE: &str = "com.clave.desktop.biometry";
-const KEYCHAIN_ACCOUNT: &str = "master-password";
-const KEYCHAIN_LABEL: &str = "Clave - déverrouillage Touch ID";
+/// Compte de l'entrée protégée par « présence de l'utilisateur » (Touch ID ou
+/// mot de passe de session macOS).
+const KEYCHAIN_ACCOUNT: &str = "master-password-v2";
+/// Ancien compte, protégé par les empreintes seules (BiometryCurrentSet) : il est
+/// illisible sur un Mac sans Touch ID. Ses entrées sont supprimées au démarrage.
+const LEGACY_KEYCHAIN_ACCOUNT: &str = "master-password";
+const KEYCHAIN_LABEL: &str = "Clave - déverrouillage rapide";
 
 /// errSecMissingEntitlement: the Data Protection keychain requires a
 /// keychain-access-groups entitlement, which ad-hoc and Developer ID builds
@@ -63,8 +68,16 @@ fn dictionary(pairs: &[(&CFType, &CFType)]) -> CFRetained<CFDictionary> {
 
 /// Keychain query for the stored master password, extended with `extra`.
 fn query(keychain: Keychain, extra: &[(&CFType, &CFType)]) -> CFRetained<CFDictionary> {
+    query_for_account(keychain, KEYCHAIN_ACCOUNT, extra)
+}
+
+fn query_for_account(
+    keychain: Keychain,
+    account: &str,
+    extra: &[(&CFType, &CFType)],
+) -> CFRetained<CFDictionary> {
     let service = CFString::from_str(KEYCHAIN_SERVICE);
-    let account = CFString::from_str(KEYCHAIN_ACCOUNT);
+    let account = CFString::from_str(account);
     let use_data_protection = CFBoolean::new(keychain == Keychain::DataProtection);
     let mut pairs: Vec<(&CFType, &CFType)> = vec![
         (
@@ -82,27 +95,37 @@ fn query(keychain: Keychain, extra: &[(&CFType, &CFType)]) -> CFRetained<CFDicti
     dictionary(&pairs)
 }
 
-fn touch_id_context() -> Result<objc2::rc::Retained<LAContext>, String> {
+/// Supprime, sans invite, les entrées de l'ancien format (empreintes seules).
+/// Le mot de passe maître sera réenregistré à la prochaine activation.
+fn remove_legacy_items() {
+    for keychain in KEYCHAINS {
+        let _ = unsafe { SecItemDelete(&query_for_account(keychain, LEGACY_KEYCHAIN_ACCOUNT, &[])) };
+    }
+}
+
+/// Touch ID si le Mac en a un, sinon le mot de passe de session macOS.
+const POLICY: LAPolicy = LAPolicy::DeviceOwnerAuthentication;
+
+/// Prépare l'authentification et indique le moyen proposé par macOS.
+fn auth_context() -> Result<(objc2::rc::Retained<LAContext>, &'static str), String> {
     let context = unsafe { LAContext::new() };
-    if let Err(error) = unsafe {
-        context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics)
-    } {
+    if let Err(error) = unsafe { context.canEvaluatePolicy_error(POLICY) } {
         return Err(local_auth_error_message(error.code()));
     }
 
-    if unsafe { context.biometryType() } != LABiometryType::TouchID {
-        return Err(
-            "Touch ID n’est pas disponible sur ce Mac. Utilisez votre mot de passe maître."
-                .to_string(),
-        );
-    }
-
-    Ok(context)
+    // biometryType n'est fiable qu'après canEvaluatePolicy. Touch ID peut être
+    // présent mais inutilisable (MacBook fermé) : macOS demande alors le mot de passe.
+    let method = if unsafe { context.biometryType() } == LABiometryType::TouchID {
+        "TouchID"
+    } else {
+        "MacPassword"
+    };
+    Ok((context, method))
 }
 
-/// Shows the Touch ID prompt and blocks until the user answers. LocalAuthentication
-/// replies on a private queue, so this must run off the main thread.
-fn evaluate_touch_id(context: &LAContext) -> Result<(), String> {
+/// Shows the Touch ID / password prompt and blocks until the user answers.
+/// LocalAuthentication replies on a private queue, so this must run off the main thread.
+fn evaluate(context: &LAContext) -> Result<(), String> {
     let (sender, receiver) = mpsc::channel::<Result<(), isize>>();
     let reply = RcBlock::new(move |success: Bool, error: *mut NSError| {
         let result = if success.as_bool() {
@@ -115,7 +138,7 @@ fn evaluate_touch_id(context: &LAContext) -> Result<(), String> {
     let reason = NSString::from_str("déverrouiller votre coffre");
     unsafe {
         context.evaluatePolicy_localizedReason_reply(
-            LAPolicy::DeviceOwnerAuthenticationWithBiometrics,
+            POLICY,
             &reason,
             &reply,
         );
@@ -182,18 +205,19 @@ fn has_stored_password() -> Result<bool, String> {
 }
 
 pub fn status() -> BiometryUiStatus {
+    remove_legacy_items();
     let stored_password = has_stored_password();
-    match (touch_id_context(), stored_password) {
-        (Ok(_), Ok(is_enabled)) => BiometryUiStatus {
+    match (auth_context(), stored_password) {
+        (Ok((_, method)), Ok(is_enabled)) => BiometryUiStatus {
             is_available: true,
             is_enabled,
-            biometry_type: "TouchID".to_string(),
+            biometry_type: method.to_string(),
             error: None,
         },
-        (Ok(_), Err(error)) => BiometryUiStatus {
+        (Ok((_, method)), Err(error)) => BiometryUiStatus {
             is_available: true,
             is_enabled: false,
-            biometry_type: "TouchID".to_string(),
+            biometry_type: method.to_string(),
             error: Some(error),
         },
         (Err(error), Ok(is_enabled)) => BiometryUiStatus {
@@ -224,7 +248,8 @@ fn add_item(keychain: Keychain, password: &str) -> i32 {
                 SecAccessControl::with_flags(
                     None,
                     kSecAttrAccessibleWhenUnlockedThisDeviceOnly.as_ref(),
-                    SecAccessControlCreateFlags::BiometryCurrentSet,
+                    // Touch ID ou mot de passe de session : lisible sur tout Mac.
+                    SecAccessControlCreateFlags::UserPresence,
                     ptr::null_mut(),
                 )
             };
@@ -252,7 +277,8 @@ fn add_item(keychain: Keychain, password: &str) -> i32 {
 }
 
 pub fn store_password(password: &str) -> Result<BiometryUiStatus, String> {
-    touch_id_context()?;
+    auth_context()?;
+    remove_legacy_items();
     remove_password()?;
 
     let mut add_status = add_item(Keychain::DataProtection, password);
@@ -261,7 +287,7 @@ pub fn store_password(password: &str) -> Result<BiometryUiStatus, String> {
     }
     if add_status != errSecSuccess {
         return Err(if add_status == errSecDuplicateItem {
-            "Touch ID est déjà activé pour Clave.".to_string()
+            "Le déverrouillage rapide est déjà activé pour Clave.".to_string()
         } else {
             keychain_error_message(add_status)
         });
@@ -316,7 +342,7 @@ pub fn load_password() -> Result<String, String> {
         return Err(keychain_error_message(errSecItemNotFound));
     }
 
-    let context = touch_id_context()?;
+    let (context, _) = auth_context()?;
     let cancel = NSString::from_str("Utiliser le mot de passe");
     unsafe {
         context.setLocalizedCancelTitle(Some(&cancel));
@@ -324,7 +350,7 @@ pub fn load_password() -> Result<String, String> {
     }
     // One prompt for both keychains: the evaluated context is reused by the
     // biometric access control of the Data Protection item.
-    evaluate_touch_id(&context)?;
+    evaluate(&context)?;
 
     let mut last_status = errSecItemNotFound;
     for keychain in KEYCHAINS {
@@ -336,13 +362,12 @@ pub fn load_password() -> Result<String, String> {
         }
     }
 
-    // Touch ID succeeded but the secret is unreadable: a BiometryCurrentSet item is
-    // invalidated for good when fingerprints change. Remove it so the interface
-    // offers to enable Touch ID again instead of failing on every unlock. A
-    // cancelled keychain prompt (-128) keeps the secret.
+    // Authentication succeeded but the secret is unreadable: remove it so the
+    // interface offers to enable quick unlock again instead of failing on every
+    // unlock. A cancelled keychain prompt (-128) keeps the secret.
     if last_status == ERR_SEC_AUTH_FAILED {
         let _ = remove_password();
-        return Err("Le secret Touch ID n’est plus valide (empreintes modifiées ?). Déverrouillez avec votre mot de passe maître, puis réactivez Touch ID dans les réglages.".to_string());
+        return Err("Le secret de déverrouillage rapide n’est plus valide. Déverrouillez avec votre mot de passe maître, puis réactivez-le dans les réglages.".to_string());
     }
     Err(keychain_error_message(last_status))
 }
