@@ -103,7 +103,67 @@ export function isLoginAction(control) {
   return /connect|connexion|sign[ -]?in|log[ -]?in|continue|continuer|suivant|next|anmelden|einloggen|entrar|iniciar sesi[oó]n|accedi|ログイン/.test(descriptor)
 }
 
-export function buildCredentialCandidate(url, username, password, createdAt = Date.now()) {
+const CURRENT_PASSWORD_HINT = /old|current|actuel|ancien|existing|previous|pr[ée]c[ée]dent/
+const NEW_PASSWORD_HINT = /new|nouveau|nouvel|confirm|repeat|retype|verif|again|encore/
+
+function passwordRole(field) {
+  const autocomplete = normalized(field.autocomplete)
+  if (autocomplete === 'current-password') return 'current'
+  if (autocomplete === 'new-password') return 'new'
+  const descriptor = normalized(`${field.name} ${field.id} ${field.placeholder}`)
+  if (CURRENT_PASSWORD_HINT.test(descriptor)) return 'current'
+  if (NEW_PASSWORD_HINT.test(descriptor)) return 'new'
+  return ''
+}
+
+// Reconnaît un formulaire de changement (ou de création) de mot de passe :
+// plusieurs champs mot de passe, ou un champ `new-password`. Renvoie l’ancien
+// mot de passe (s’il est demandé) et le nouveau, confirmé de façon cohérente.
+export function detectPasswordChange(fields) {
+  const passwords = fields.filter((field) => field.visible
+    && normalized(field.type) === 'password'
+    && String(field.value || ''))
+  const roles = passwords.map(passwordRole)
+  if (!roles.includes('new') && passwords.length < 2) return null
+
+  let current = passwords.filter((_, index) => roles[index] === 'current')
+  let fresh = passwords.filter((_, index) => roles[index] === 'new')
+  const unknown = passwords.filter((_, index) => !roles[index])
+
+  if (!current.length && !fresh.length) {
+    // Aucun indice : « nouveau + confirmation » s’ils sont identiques,
+    // sinon « ancien puis nouveau(x) ».
+    if (passwords.length === 2 && passwords[0].value === passwords[1].value) fresh = passwords
+    else [current, fresh] = [passwords.slice(0, 1), passwords.slice(1)]
+  } else if (!current.length && fresh.length && unknown.length) {
+    current = unknown.slice(0, 1)
+    fresh = [...fresh, ...unknown.slice(1)]
+  } else {
+    fresh = [...fresh, ...unknown]
+  }
+
+  const newValues = new Set(fresh.map((field) => String(field.value)))
+  if (newValues.size !== 1) return null
+  const newPassword = [...newValues][0]
+  const currentPassword = String(current[0]?.value || '')
+  if (currentPassword === newPassword) return null
+  return { currentPassword, newPassword }
+}
+
+// Identifiant déclaré explicitement par le site (y compris le champ caché
+// `autocomplete="username"` recommandé sur les pages de changement de mot de passe).
+export function detectExplicitUsername(fields) {
+  return fields.findIndex((field) => ['username', 'email'].includes(normalized(field.autocomplete))
+    && ['text', 'email', 'tel', 'hidden', ''].includes(normalized(field.type))
+    && String(field.value || '').trim())
+}
+
+export function isPasswordChangeAction(control) {
+  const descriptor = normalized(`${control?.text} ${control?.ariaLabel} ${control?.id} ${control?.name} ${control?.value}`)
+  return /enregistr|sauvegard|save|update|mettre [àa] jour|modifier|changer|change|valider|confirm|submit|envoyer|appliquer|apply|reset|r[ée]initialiser|d[ée]finir/.test(descriptor)
+}
+
+export function buildCredentialCandidate(url, username, password, createdAt = Date.now(), previousPassword = '') {
   let parsed
   try {
     parsed = new URL(url)
@@ -113,14 +173,20 @@ export function buildCredentialCandidate(url, username, password, createdAt = Da
 
   const cleanUsername = String(username || '').trim()
   const cleanPassword = String(password || '')
-  if (parsed.protocol !== 'https:' || !cleanUsername || !cleanPassword) return null
+  const cleanPrevious = String(previousPassword || '')
+  // Sans identifiant, seul un changement de mot de passe (ancien mot de passe
+  // connu) permet de retrouver le compte dans Clave.
+  if (parsed.protocol !== 'https:' || !cleanPassword || (!cleanUsername && !cleanPrevious)) return null
 
-  return {
+  const candidate = {
     origin: parsed.origin,
     username: cleanUsername,
     password: cleanPassword,
     createdAt,
   }
+  if (cleanPrevious && cleanPrevious !== cleanPassword) candidate.previousPassword = cleanPrevious
+  else if (!cleanUsername) return null
+  return candidate
 }
 
 export function isCandidateFresh(candidate, now = Date.now(), ttl = 120_000) {
@@ -129,11 +195,14 @@ export function isCandidateFresh(candidate, now = Date.now(), ttl = 120_000) {
 }
 
 export function buildPendingCandidateModel(candidate) {
-  return {
+  const model = {
     origin: candidate.origin,
     username: candidate.username,
     action: candidate.action,
   }
+  // Libellé de l’entrée existante, pour montrer quel compte sera mis à jour.
+  if (typeof candidate.label === 'string' && candidate.label.trim()) model.label = candidate.label.trim()
+  return model
 }
 
 export function watchLoginCompletion({ hasVisibleLogin, onComplete, subscribe }) {

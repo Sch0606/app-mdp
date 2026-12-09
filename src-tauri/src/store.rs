@@ -224,6 +224,38 @@ pub enum StoreError {
     UnsupportedFormat,
     #[error("Fichier trop volumineux.")]
     TooLarge,
+    #[error("Cet espace existe deja.")]
+    AlreadyExists,
+}
+
+/// `entry_index` d'un enregistrement d'historique dont l'accès n'est plus
+/// à sa place dans le coffre (supprimé, fusionné, espace supprimé).
+const DETACHED_INDEX: usize = usize::MAX;
+
+/// Recale l'historique après le retrait de `categorie[index]` : les accès
+/// suivants reculent d'une place et l'accès retiré est détaché. Sans cela, une
+/// restauration viserait l'index d'origine et écraserait un autre accès.
+fn reindex_history_after_removal(history: &mut [ActivityRecord], categorie: &str, index: usize) {
+    for record in history
+        .iter_mut()
+        .filter(|record| record.categorie == categorie && record.entry_index != DETACHED_INDEX)
+    {
+        if record.entry_index == index {
+            record.entry_index = DETACHED_INDEX;
+        } else if record.entry_index > index {
+            record.entry_index -= 1;
+        }
+    }
+}
+
+/// Même accès, aux dates près (sert à ne pas dupliquer un accès déjà présent).
+fn same_entry_content(left: &PasswordEntry, right: &PasswordEntry) -> bool {
+    left.plateforme == right.plateforme
+        && left.email == right.email
+        && left.mdp == right.mdp
+        && left.site == right.site
+        && left.notes == right.notes
+        && left.totp_secret == right.totp_secret
 }
 
 pub struct PasswordStore {
@@ -600,6 +632,7 @@ impl PasswordStore {
 
         let entry = entries.remove(index);
         let timestamp = Self::now();
+        reindex_history_after_removal(&mut state.history, &categorie, index);
         state.history.push(ActivityRecord {
             categorie: categorie.clone(),
             action: "suppression".into(),
@@ -661,6 +694,7 @@ impl PasswordStore {
             .get_mut(&drop_category)
             .ok_or(StoreError::NotFound)?
             .remove(drop_index);
+        reindex_history_after_removal(&mut state.history, &drop_category, drop_index);
         state.history.push(ActivityRecord {
             categorie: drop_category.clone(),
             action: "suppression".into(),
@@ -730,20 +764,52 @@ impl PasswordStore {
             .get(index)
             .cloned()
             .ok_or(StoreError::NotFound)?;
-        let entries = state.categories.entry(item.categorie.clone()).or_default();
+        let deleted = item.action == "suppression";
         let mut restored = item.entry.clone();
         restored.updated_at = Self::now();
-        if item.entry_index < entries.len() {
-            entries[item.entry_index] = restored.clone();
-        } else {
-            entries.push(restored.clone());
-        }
+        let entries = state.categories.entry(item.categorie.clone()).or_default();
+
+        // On ne remplace que l'accès d'origine, encore à sa place ; sinon la
+        // version est rajoutée, jamais écrite par-dessus un autre accès.
+        let in_place = (!deleted).then_some(item.entry_index).filter(|&index| {
+            entries
+                .get(index)
+                .is_some_and(|current| current.created_at == item.entry.created_at)
+        });
+        let entry_index = match in_place {
+            Some(index) => {
+                entries[index] = restored.clone();
+                index
+            }
+            None => {
+                let already_back = deleted
+                    && entries
+                        .iter()
+                        .any(|current| same_entry_content(current, &item.entry));
+                if !already_back {
+                    entries.push(restored.clone());
+                }
+                if deleted {
+                    // L'accès revient dans le coffre : il quitte la corbeille.
+                    if let Some(position) = state.trash.iter().position(|trashed| {
+                        trashed.categorie == item.categorie && trashed.entry == item.entry
+                    }) {
+                        state.trash.remove(position);
+                    }
+                }
+                if already_back {
+                    self.save_state(&state)?;
+                    return Ok(state.categories);
+                }
+                state.categories[&item.categorie].len() - 1
+            }
+        };
         state.history.push(ActivityRecord {
             categorie: item.categorie,
             action: "restauration historique".into(),
             entry: restored,
             timestamp: Self::now(),
-            entry_index: item.entry_index,
+            entry_index,
         });
         self.save_state(&state)?;
         Ok(state.categories)
@@ -785,28 +851,72 @@ impl PasswordStore {
     }
 
     pub fn rename_category(&self, old_name: String, new_name: String) -> Result<(), StoreError> {
-        let mut categories = self.load()?;
+        let mut state = self.load_state()?;
         if old_name == new_name || new_name.trim().is_empty() {
             return Ok(());
         }
+        // Renommer vers un espace existant écraserait ses accès.
+        if state.categories.contains_key(&new_name) {
+            return Err(StoreError::AlreadyExists);
+        }
 
-        if let Some(entries) = categories.remove(&old_name) {
-            categories.insert(new_name, entries);
-            self.save(&categories)?;
+        if let Some(entries) = state.categories.remove(&old_name) {
+            state.categories.insert(new_name.clone(), entries);
+            // L'historique et la corbeille suivent l'espace renommé.
+            for record in state
+                .history
+                .iter_mut()
+                .filter(|record| record.categorie == old_name)
+            {
+                record.categorie = new_name.clone();
+            }
+            for item in state
+                .trash
+                .iter_mut()
+                .filter(|item| item.categorie == old_name)
+            {
+                item.categorie = new_name.clone();
+            }
+            self.save_state(&state)?;
         }
 
         Ok(())
     }
 
+    /// Supprime un espace : ses accès partent à la corbeille, comme une
+    /// suppression unitaire, et restent récupérables pendant 30 jours.
     pub fn delete_category(&self, categorie: String) -> Result<(), StoreError> {
-        let mut categories = self.load()?;
-        categories.remove(&categorie);
-
-        if categories.is_empty() {
-            categories.insert("Perso".to_string(), Vec::new());
+        let mut state = self.load_state()?;
+        if let Some(entries) = state.categories.remove(&categorie) {
+            let timestamp = Self::now();
+            for record in state
+                .history
+                .iter_mut()
+                .filter(|record| record.categorie == categorie)
+            {
+                record.entry_index = DETACHED_INDEX;
+            }
+            for entry in entries {
+                state.history.push(ActivityRecord {
+                    categorie: categorie.clone(),
+                    action: "suppression".into(),
+                    entry: entry.clone(),
+                    timestamp,
+                    entry_index: DETACHED_INDEX,
+                });
+                state.trash.push(TrashRecord {
+                    categorie: categorie.clone(),
+                    entry,
+                    timestamp,
+                });
+            }
         }
 
-        self.save(&categories)
+        if state.categories.is_empty() {
+            state.categories.insert("Perso".to_string(), Vec::new());
+        }
+
+        self.save_state(&state)
     }
 
     fn backup_associated_data(version: u8, kdf: &str, iterations: u32, salt: &str) -> Vec<u8> {
@@ -867,8 +977,39 @@ impl PasswordStore {
         .map_err(|_| StoreError::InvalidPassword)?;
         let categories: CategoryMap = serde_json::from_slice(&decrypted)?;
 
-        self.save(&categories)?;
-        Ok(categories)
+        // Fusion, jamais remplacement : les accès déjà présents sont conservés
+        // et ceux de la sauvegarde qui existent déjà ne sont pas dupliqués.
+        let mut state = self.load_state()?;
+        let now = Self::now();
+        for (categorie, imported) in categories {
+            for mut entry in imported {
+                let entries = state.categories.entry(categorie.clone()).or_default();
+                if entries
+                    .iter()
+                    .any(|current| same_entry_content(current, &entry))
+                {
+                    continue;
+                }
+                entry.tags = normalize_tags(&entry.tags);
+                if entry.created_at == 0 {
+                    entry.created_at = now;
+                }
+                if entry.updated_at == 0 {
+                    entry.updated_at = entry.created_at;
+                }
+                let entry_index = entries.len();
+                entries.push(entry.clone());
+                state.history.push(ActivityRecord {
+                    categorie: categorie.clone(),
+                    action: "creation".into(),
+                    entry,
+                    timestamp: now,
+                    entry_index,
+                });
+            }
+        }
+        self.save_state(&state)?;
+        Ok(state.categories)
     }
 
     /// Valide nom du KDF, nombre d’itérations et sel, puis renvoie le sel décodé.
@@ -909,7 +1050,10 @@ impl PasswordStore {
             fs::create_dir_all(parent)?;
         }
 
-        Self::write_atomically(&self.data_file, serde_json::to_string_pretty(value)?.as_bytes())
+        Self::write_atomically(
+            &self.data_file,
+            serde_json::to_string_pretty(value)?.as_bytes(),
+        )
     }
 
     fn write_auth_file(&self, auth: &AuthFile) -> Result<(), StoreError> {
@@ -917,7 +1061,10 @@ impl PasswordStore {
             fs::create_dir_all(parent)?;
         }
 
-        Self::write_atomically(&self.auth_file, serde_json::to_string_pretty(auth)?.as_bytes())
+        Self::write_atomically(
+            &self.auth_file,
+            serde_json::to_string_pretty(auth)?.as_bytes(),
+        )
     }
 
     /// Écrit dans un fichier temporaire puis le renomme : une coupure pendant
@@ -1095,7 +1242,13 @@ impl PasswordStore {
         let (nonce_bytes, encrypted) = payload.split_at(12);
         let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| StoreError::InvalidKey)?;
         cipher
-            .decrypt(Nonce::from_slice(nonce_bytes), Payload { msg: encrypted, aad })
+            .decrypt(
+                Nonce::from_slice(nonce_bytes),
+                Payload {
+                    msg: encrypted,
+                    aad,
+                },
+            )
             .map_err(|_| StoreError::Crypto)
     }
 
@@ -1230,7 +1383,15 @@ mod tests {
             )
             .unwrap();
         let raw = fs::read_to_string(dir.path().join("passwords.json")).unwrap();
-        for leaked in ["MaBanque", "lea@example.fr", "banque.example", "finances", "secrète", "creation", "favorite"] {
+        for leaked in [
+            "MaBanque",
+            "lea@example.fr",
+            "banque.example",
+            "finances",
+            "secrète",
+            "creation",
+            "favorite",
+        ] {
             assert!(!raw.contains(leaked), "{leaked} est lisible");
         }
         let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -1794,5 +1955,176 @@ Compte perso"
         assert!(store
             .merge_duplicates("Perso".into(), 0, "Perso".into(), 0)
             .is_err());
+    }
+
+    fn named(name: &str) -> PasswordEntry {
+        PasswordEntry {
+            plateforme: name.into(),
+            email: format!("{name}@example.fr"),
+            mdp: format!("{name}-secret-123"),
+            ..Default::default()
+        }
+    }
+
+    fn names(store: &PasswordStore, categorie: &str) -> Vec<String> {
+        store.load().unwrap()[categorie]
+            .iter()
+            .map(|entry| entry.plateforme.clone())
+            .collect()
+    }
+
+    #[test]
+    fn deleting_a_category_moves_its_entries_to_the_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_password("Pro".into(), named("GitLab")).unwrap();
+        store.add_password("Pro".into(), named("Jira")).unwrap();
+
+        store.delete_category("Pro".into()).unwrap();
+
+        assert!(!store.load().unwrap().contains_key("Pro"));
+        let trash: Vec<_> = store
+            .trash()
+            .unwrap()
+            .into_iter()
+            .map(|item| (item.categorie, item.entry.plateforme))
+            .collect();
+        assert_eq!(
+            trash,
+            [
+                ("Pro".to_string(), "GitLab".to_string()),
+                ("Pro".to_string(), "Jira".to_string())
+            ]
+        );
+
+        // La restauration recrée l'espace.
+        store.restore_trash(0).unwrap();
+        assert_eq!(names(&store, "Pro"), ["GitLab"]);
+    }
+
+    #[test]
+    fn restoring_a_deletion_from_history_never_overwrites_another_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        for name in ["A", "B", "C"] {
+            store.add_password("Perso".into(), named(name)).unwrap();
+        }
+        store.delete_password("Perso".into(), 0).unwrap();
+        let deletion = store
+            .history()
+            .unwrap()
+            .iter()
+            .rposition(|record| record.action == "suppression")
+            .unwrap();
+
+        store.restore_history(deletion).unwrap();
+
+        assert_eq!(names(&store, "Perso"), ["B", "C", "A"]);
+        assert!(
+            store.trash().unwrap().is_empty(),
+            "A ne doit plus être dans la corbeille"
+        );
+
+        // Restaurer deux fois la même suppression ne duplique pas l'accès.
+        store.restore_history(deletion).unwrap();
+        assert_eq!(names(&store, "Perso"), ["B", "C", "A"]);
+    }
+
+    #[test]
+    fn restoring_a_modification_follows_the_entry_after_an_earlier_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        for name in ["A", "B", "C"] {
+            store.add_password("Perso".into(), named(name)).unwrap();
+        }
+        store
+            .update_password("Perso".into(), 2, named("C-modifie"))
+            .unwrap();
+        store.delete_password("Perso".into(), 0).unwrap();
+        let modification = store
+            .history()
+            .unwrap()
+            .iter()
+            .position(|record| record.action == "modification")
+            .unwrap();
+
+        store.restore_history(modification).unwrap();
+
+        assert_eq!(names(&store, "Perso"), ["B", "C"]);
+    }
+
+    #[test]
+    fn restoring_the_version_of_a_deleted_entry_is_added_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_password("Perso".into(), named("A")).unwrap();
+        store.add_password("Perso".into(), named("B")).unwrap();
+        store
+            .update_password("Perso".into(), 0, named("A-modifie"))
+            .unwrap();
+        store.delete_password("Perso".into(), 0).unwrap();
+        let modification = store
+            .history()
+            .unwrap()
+            .iter()
+            .position(|record| record.action == "modification")
+            .unwrap();
+
+        store.restore_history(modification).unwrap();
+
+        assert_eq!(names(&store, "Perso"), ["B", "A"]);
+    }
+
+    #[test]
+    fn renaming_a_category_keeps_existing_spaces_and_their_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_password("Perso".into(), named("X")).unwrap();
+        store.add_password("Pro".into(), named("Y")).unwrap();
+
+        assert!(matches!(
+            store.rename_category("Perso".into(), "Pro".into()),
+            Err(StoreError::AlreadyExists)
+        ));
+        assert_eq!(names(&store, "Pro"), ["Y"]);
+
+        store
+            .rename_category("Perso".into(), "Maison".into())
+            .unwrap();
+        assert!(store
+            .history()
+            .unwrap()
+            .iter()
+            .all(|record| record.categorie != "Perso"));
+    }
+
+    #[test]
+    fn importing_a_backup_merges_without_losing_or_duplicating_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_password("Perso".into(), named("Ancien")).unwrap();
+        let backup = store.export_backup("sauvegarde-1234".into()).unwrap();
+        store
+            .add_password("Perso".into(), named("Nouveau"))
+            .unwrap();
+        store.add_password("Pro".into(), named("Slack")).unwrap();
+        store.delete_category("Perso".into()).unwrap();
+        store
+            .add_password("Perso".into(), named("Nouveau"))
+            .unwrap();
+
+        let imported = store
+            .import_backup("sauvegarde-1234".into(), backup.clone())
+            .unwrap();
+
+        assert_eq!(names(&store, "Perso"), ["Nouveau", "Ancien"]);
+        assert_eq!(names(&store, "Pro"), ["Slack"]);
+        assert_eq!(imported["Perso"].len(), 2);
+
+        // Un second import de la même sauvegarde ne change rien.
+        store
+            .import_backup("sauvegarde-1234".into(), backup)
+            .unwrap();
+        assert_eq!(names(&store, "Perso"), ["Nouveau", "Ancien"]);
     }
 }

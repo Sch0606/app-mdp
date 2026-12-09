@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { Check, Eye, EyeOff, Hash, KeyRound, Minus, Plus, Sparkles, X } from 'lucide-react'
+import { Eye, EyeOff, Hash, KeyRound, Minus, Plus, Sparkles, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
 import { tauri } from '../../lib/tauri.js'
@@ -9,6 +9,13 @@ const blankEntry = { plateforme: '', email: '', mdp: '', site: '', notes: '', to
 const defaultGenerator = { length: 20, numbers: true, symbols: true, readable: false }
 const GENERATOR_MIN = 8
 const GENERATOR_MAX = 64
+const GENERATOR_PRESETS = [12, 16, 20, 32]
+function lengthToneFor(length) {
+  if (length < 12) return { level: 'weak', label: 'Court' }
+  if (length < 16) return { level: 'medium', label: 'Correct' }
+  if (length < 24) return { level: 'strong', label: 'Robuste' }
+  return { level: 'excellent', label: 'Très robuste' }
+}
 const generatorToggles = [
   { key: 'numbers', id: 'generator-numbers', label: 'Chiffres', hint: '0–9' },
   { key: 'symbols', id: 'generator-symbols', label: 'Symboles', hint: '!@#$' },
@@ -27,6 +34,7 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
   const [tagDraft, setTagDraft] = useState('')
   const [iconLoading, setIconLoading] = useState(false)
   const iconRequest = useRef(0)
+  const lastGenerated = useRef('')
 
   useEffect(() => {
     setForm(entry ? { ...blankEntry, ...entry, tags: entry.tags || [] } : blankEntry)
@@ -113,10 +121,24 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
     setGenerator((current) => ({ ...current, length }))
   }
 
-  async function generate() {
-    const password = await onGenerate(generator)
-    if (password) update('mdp', password)
+  async function generate(options = generator) {
+    const password = await onGenerate(options)
+    if (password) {
+      lastGenerated.current = password
+      update('mdp', password)
+    }
   }
+
+  const lengthTone = lengthToneFor(generator.length)
+  // Tant que le champ contient le dernier mot de passe généré, changer une
+  // option le régénère : l’utilisateur voit l’effet sans recliquer.
+  const autoRegen = Boolean(form.mdp) && form.mdp === lastGenerated.current
+
+  useEffect(() => {
+    if (!open || !autoRegen) return undefined
+    const timer = setTimeout(() => { generate(generator) }, 120)
+    return () => clearTimeout(timer)
+  }, [generator])
 
   useEffect(() => {
     let active = true
@@ -169,29 +191,38 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
                   </button>
                 </div>
               </label>
-              <button id="generer" className="secondary-button generator-button" type="button" onClick={generate}>
+              <button id="generer" className="secondary-button generator-button" type="button" onClick={() => generate()}>
                 <Sparkles size={16} /> Générer un mot de passe
               </button>
               <fieldset className="generator-options">
                 <legend className="sr-only">Options du générateur</legend>
-                <label className="generator-length-row" htmlFor="generator-length">
-                  <span>Longueur</span><output id="generator-length-value" htmlFor="generator-length">{generator.length}</output>
-                </label>
-                <div className="generator-length-control">
-                  <button type="button" className="generator-step" aria-label="Raccourcir d’un caractère" disabled={generator.length <= GENERATOR_MIN} onClick={() => setLength(generator.length - 1)}><Minus size={15} /></button>
-                  <input id="generator-length" type="range" min={GENERATOR_MIN} max={GENERATOR_MAX} value={generator.length} style={{ '--fill': `${((generator.length - GENERATOR_MIN) / (GENERATOR_MAX - GENERATOR_MIN)) * 100}%` }} onChange={(event) => setLength(event.target.value)} />
-                  <button type="button" className="generator-step" aria-label="Allonger d’un caractère" disabled={generator.length >= GENERATOR_MAX} onClick={() => setLength(generator.length + 1)}><Plus size={15} /></button>
+                <div className="generator-length-head">
+                  <label htmlFor="generator-length">Longueur</label>
+                  <span className={`generator-length-badge ${lengthTone.level}`}>
+                    <output id="generator-length-value" htmlFor="generator-length">{generator.length}</output>
+                    <small>{lengthTone.label}</small>
+                  </span>
                 </div>
-                <div className="generator-toggles">
+                <div className="generator-length-control">
+                  <button type="button" className="generator-step" aria-label="Raccourcir d’un caractère" disabled={generator.length <= GENERATOR_MIN} onClick={() => setLength(generator.length - 1)}><Minus size={14} /></button>
+                  <input id="generator-length" type="range" min={GENERATOR_MIN} max={GENERATOR_MAX} value={generator.length} aria-valuetext={`${generator.length} caractères`} style={{ '--fill': `${((generator.length - GENERATOR_MIN) / (GENERATOR_MAX - GENERATOR_MIN)) * 100}%` }} onChange={(event) => setLength(event.target.value)} />
+                  <button type="button" className="generator-step" aria-label="Allonger d’un caractère" disabled={generator.length >= GENERATOR_MAX} onClick={() => setLength(generator.length + 1)}><Plus size={14} /></button>
+                </div>
+                <div className="generator-presets" role="group" aria-label="Longueurs rapides">
+                  {GENERATOR_PRESETS.map((preset) => (
+                    <button key={preset} type="button" aria-pressed={generator.length === preset} onClick={() => setLength(preset)}>{preset}</button>
+                  ))}
+                </div>
+                <div className="generator-switches">
                   {generatorToggles.map(({ key, id, label, hint }) => (
-                    <label className="generator-chip" key={key} htmlFor={id}>
-                      <input id={id} type="checkbox" checked={generator[key]} onChange={(event) => setGenerator((current) => ({ ...current, [key]: event.target.checked }))} />
-                      <span className="generator-chip-check" aria-hidden="true"><Check size={12} strokeWidth={3} /></span>
-                      <span>{label}</span>
-                      <small>{hint}</small>
+                    <label className="generator-switch" key={key} htmlFor={id}>
+                      <span className="generator-switch-text"><span>{label}</span><small>{hint}</small></span>
+                      <input id={id} type="checkbox" role="switch" checked={generator[key]} onChange={(event) => setGenerator((current) => ({ ...current, [key]: event.target.checked }))} />
+                      <span className="generator-switch-track" aria-hidden="true"><span /></span>
                     </label>
                   ))}
                 </div>
+                {autoRegen && <p className="generator-note">Le mot de passe se met à jour avec les options.</p>}
               </fieldset>
               <div className="strength-line"><span>Force : {strength.label}</span><span className={`strength-dot ${strength.level}`} style={{ '--strength-score': `${strength.score}%` }} /></div>
               {strength.suggestions.length > 0 && <p className="strength-advice">{strength.suggestions[0]}</p>}

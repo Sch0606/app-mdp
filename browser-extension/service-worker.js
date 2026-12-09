@@ -102,6 +102,7 @@ async function handleMessage(message, sender) {
       message.payload?.username || rememberedUsername,
       message.payload?.password,
       message.payload?.createdAt,
+      message.payload?.previousPassword,
     )
     if (!candidate || !isCandidateFresh(candidate)) {
       throw { code: 'invalid_candidate', message: 'Identifiants temporaires invalides.' }
@@ -116,20 +117,27 @@ async function handleMessage(message, sender) {
     const candidate = await readPending(key)
     if (!candidate) return { pending: false }
     let action
+    let label
     try {
-      ;({ action } = await callApi('candidate-status', candidate))
+      ;({ action, label } = await callApi('candidate-status', candidate))
     } catch (error) {
+      // Compte introuvable ou ambigu : rien n’est proposé, et surtout pas un doublon.
+      if (error?.code === 'invalid_candidate') {
+        await clearPending(key)
+        return { pending: false }
+      }
       if (error?.code !== 'locked') throw error
+      const lockedAction = candidate.previousPassword ? 'update' : 'save'
       return {
         pending: true,
-        candidate: { ...buildPendingCandidateModel({ ...candidate, action: 'save' }), locked: true },
+        candidate: { ...buildPendingCandidateModel({ ...candidate, action: lockedAction }), locked: true },
       }
     }
     if (action === 'saved') {
       await clearPending(key)
       return { pending: false }
     }
-    return { pending: true, candidate: buildPendingCandidateModel({ ...candidate, action }) }
+    return { pending: true, candidate: buildPendingCandidateModel({ ...candidate, action, label }) }
   }
 
   if (message.type === 'save-pending-candidate') {

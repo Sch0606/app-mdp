@@ -4,7 +4,7 @@
   if (location.protocol !== 'https:') return
   globalThis.__claveAutofillLoaded = true
 
-  const { buildSuggestionModel, detectLoginFields, detectUsernameField, fillCredential, isLoginAction, shouldOfferSuggestion, suggestionAnchor, watchLoginCompletion } = await import(chrome.runtime.getURL('autofill-core.js'))
+  const { buildSuggestionModel, detectExplicitUsername, detectLoginFields, detectPasswordChange, detectUsernameField, fillCredential, isLoginAction, isPasswordChangeAction, shouldOfferSuggestion, suggestionAnchor, watchLoginCompletion } = await import(chrome.runtime.getURL('autofill-core.js'))
   let current = null
   let overlay = null
   let saveOverlay = null
@@ -67,6 +67,32 @@
     }
   }
 
+  // Formulaire de changement de mot de passe : le nouveau mot de passe est
+  // proposé, avec l’ancien pour que Clave retrouve l’entrée existante.
+  function passwordChangeIn(scope) {
+    const inputs = [...scope.querySelectorAll('input')]
+    const descriptors = inputs.map((field) => ({
+      type: field.type,
+      name: field.name,
+      id: field.id,
+      autocomplete: field.autocomplete,
+      placeholder: field.placeholder,
+      visible: visible(field),
+      value: field.value,
+    }))
+    const change = detectPasswordChange(descriptors)
+    if (!change) return null
+    let usernameIndex = detectExplicitUsername(descriptors)
+    // Sans ancien mot de passe (création de compte), l’identifiant est deviné
+    // comme pour une connexion ; avec, seul un identifiant déclaré par le site
+    // est retenu, l’ancien mot de passe suffisant à désigner le compte.
+    if (usernameIndex < 0 && !change.currentPassword) usernameIndex = detectUsernameField(descriptors)
+    return {
+      ...change,
+      username: usernameIndex >= 0 ? inputs[usernameIndex].value.trim() : '',
+    }
+  }
+
   // Un formulaire de connexion reste affiché tant qu’un mot de passe est visible ;
   // un simple champ e-mail (newsletter, recherche) ne doit pas bloquer la proposition.
   function pageHasVisibleLogin() {
@@ -101,7 +127,38 @@
     })
   }
 
-  async function stageLoginStep(scope, { offerSave = false } = {}) {
+  async function stageCandidate({ username, password, previousPassword = '' }, { offerSave = false } = {}) {
+    if (location.protocol !== 'https:' || !password) return
+    const signature = `${location.origin}
+${username}
+${password}
+${previousPassword}`
+    const now = Date.now()
+    if (lastStagedCandidate.signature !== signature || now - lastStagedCandidate.createdAt > 1_000) {
+      lastStagedCandidate = {
+        signature,
+        createdAt: now,
+        promise: chrome.runtime.sendMessage({
+          type: 'stage-candidate',
+          payload: { origin: location.origin, username, password, previousPassword, createdAt: now },
+        }).catch(() => null),
+      }
+    }
+    const response = await lastStagedCandidate.promise
+    if (offerSave && response?.ok) await checkPendingCandidate({ allowWhileLogin: true })
+    watchForLoginCompletion()
+  }
+
+  async function stageLoginStep(scope, options = {}) {
+    const change = passwordChangeIn(scope)
+    if (change) {
+      await stageCandidate({
+        username: change.username,
+        password: change.newPassword,
+        previousPassword: change.currentPassword,
+      }, options)
+      return
+    }
     const fields = loginFieldsIn(scope)
     const username = fields?.username?.value?.trim() || ''
     const password = fields?.password?.value || ''
@@ -113,22 +170,7 @@
       watchForLoginCompletion()
       return
     }
-    if (location.protocol !== 'https:' || !password) return
-    const signature = `${location.origin}\n${username}\n${password}`
-    const now = Date.now()
-    if (lastStagedCandidate.signature !== signature || now - lastStagedCandidate.createdAt > 1_000) {
-      lastStagedCandidate = {
-        signature,
-        createdAt: now,
-        promise: chrome.runtime.sendMessage({
-          type: 'stage-candidate',
-          payload: { origin: location.origin, username, password, createdAt: now },
-        }).catch(() => null),
-      }
-    }
-    const response = await lastStagedCandidate.promise
-    if (offerSave && response?.ok) await checkPendingCandidate({ allowWhileLogin: true })
-    watchForLoginCompletion()
+    await stageCandidate({ username, password }, options)
   }
 
   function ensureOverlay() {
@@ -261,11 +303,14 @@
         <div class="body">
           <strong>${candidate.action === 'update' ? 'Mettre à jour dans Clave ?' : 'Enregistrer dans Clave ?'}</strong>
           <span class="meta"></span>
-          <span class="message">${candidate.locked ? 'Déverrouillez votre coffre avant de continuer.' : candidate.action === 'update' ? 'Le mot de passe enregistré est différent.' : 'Ce compte n’est pas encore dans votre coffre.'}</span>
+          <span class="message">${candidate.locked ? 'Déverrouillez votre coffre avant de continuer.' : candidate.action === 'update' ? 'Le nouveau mot de passe remplacera l’ancien dans cette entrée.' : 'Ce compte n’est pas encore dans votre coffre.'}</span>
           <div class="actions"><button class="primary" type="button">${candidate.locked ? 'Ouvrir Clave' : candidate.action === 'update' ? 'Mettre à jour' : 'Enregistrer'}</button><button class="later" type="button">Plus tard</button></div>
         </div>
       </section>`
-    shadow.querySelector('.meta').textContent = `${candidate.username} · ${host}`
+    shadow.querySelector('.meta').textContent = [candidate.label, candidate.username, host]
+      .filter(Boolean)
+      .filter((value, index, values) => values.indexOf(value) === index)
+      .join(' · ')
     shadow.querySelector('.later').addEventListener('click', () => {
       chrome.runtime.sendMessage({ type: 'dismiss-pending-candidate' }).catch(() => {})
       removeSavePrompt()
@@ -290,7 +335,7 @@
     if (response?.ok) {
       shadow.querySelector('.actions').remove()
       message.className = 'message status'
-      message.textContent = 'Enregistré dans Clave.'
+      message.textContent = response.data?.action === 'update' ? 'Mot de passe mis à jour dans Clave.' : 'Enregistré dans Clave.'
       setTimeout(removeSavePrompt, 1_200)
       return
     }
@@ -435,7 +480,7 @@
       : null
     if (!action) return
     const scope = action.form || action.closest('form') || document
-    if (!isLoginAction({
+    const control = {
       tagName: action.tagName,
       type: action.type,
       role: action.getAttribute('role'),
@@ -443,7 +488,9 @@
       ariaLabel: action.getAttribute('aria-label'),
       id: action.id,
       name: action.getAttribute('name'),
-    })) return
+      value: action.value,
+    }
+    if (!isLoginAction(control) && !(isPasswordChangeAction(control) && passwordChangeIn(scope))) return
     stageLoginStep(scope, { offerSave: true })
   }, true)
 
@@ -452,7 +499,7 @@
     if (!input) return
     const scope = input.closest('form') || input.getRootNode()
     const fields = loginFieldsIn(scope)
-    if (input === fields?.username || input === fields?.password) {
+    if (input === fields?.username || input === fields?.password || (input.type === 'password' && passwordChangeIn(scope))) {
       stageLoginStep(scope, { offerSave: true })
     }
   }, true)

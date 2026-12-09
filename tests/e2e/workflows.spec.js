@@ -321,6 +321,20 @@ test('configure la longueur et les caracteres du generateur', async ({ page }) =
   expect(password).not.toMatch(/[Il1O0o]/)
 })
 
+test('regenere le mot de passe genere quand une option change', async ({ page }) => {
+  await page.locator('#new-access').click()
+  await page.locator('#generer').click()
+  await expect(page.locator('#mdp')).toHaveValue(/^.{20}$/)
+  await page.getByRole('group', { name: 'Longueurs rapides' }).getByRole('button', { name: '32' }).click()
+  await expect(page.locator('#generator-length-value')).toHaveText('32')
+  await expect(page.locator('#mdp')).toHaveValue(/^.{32}$/)
+
+  await page.locator('#mdp').fill('Saisi-a-la-main')
+  await page.locator('#generator-numbers').uncheck()
+  await page.waitForTimeout(300)
+  await expect(page.locator('#mdp')).toHaveValue('Saisi-a-la-main')
+})
+
 test('resout le favicon du site sans bloquer le formulaire', async ({ page }) => {
   await page.locator('#new-access').click()
   await page.locator('#plateforme').fill('Aternos')

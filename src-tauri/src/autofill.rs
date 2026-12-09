@@ -43,16 +43,43 @@ pub enum CandidateAction {
     Saved,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CredentialCandidate {
     pub origin: String,
+    /// Vide sur une page de changement de mot de passe sans champ identifiant :
+    /// le compte est alors retrouvé grâce à l’ancien mot de passe.
+    #[serde(default)]
     pub username: String,
     pub password: String,
+    /// Mot de passe actuel saisi dans un formulaire de changement de mot de passe.
+    #[serde(default)]
+    pub previous_password: String,
+}
+
+/// Décision prise pour une proposition d’enregistrement, avec l’entrée visée
+/// quand le compte existe déjà dans le coffre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CandidateResolution {
+    pub action: CandidateAction,
+    pub target: Option<(String, usize)>,
+    pub label: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
 struct CandidateStatusResponse {
     action: CandidateAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+}
+
+impl From<CandidateResolution> for CandidateStatusResponse {
+    fn from(resolution: CandidateResolution) -> Self {
+        Self {
+            action: resolution.action,
+            label: resolution.label,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -333,67 +360,201 @@ fn canonical_candidate_origin(value: &str) -> Result<(String, String), String> {
     Ok((url.to_string(), host))
 }
 
+/// Nom de service ramené à ses lettres et chiffres (« Epic Games » → « epicgames »).
+fn compact_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// Une entrée sans adresse exploitable (saisie à la main avec un simple nom)
+/// peut correspondre au site par son nom : « Epic Games Launcher » ↔
+/// `epicgames.com`. Le libellé du domaine doit être assez long pour ne pas
+/// rapprocher des noms sans rapport (`x.com`).
+fn name_matches_site(plateforme: &str, requested_host: &str) -> bool {
+    let domain = site_key(requested_host).unwrap_or_else(|| requested_host.to_string());
+    let label = compact_name(domain.split('.').next().unwrap_or_default());
+    label.len() >= 4 && compact_name(plateforme).contains(&label)
+}
+
+struct SiteAccount<'a> {
+    category: &'a str,
+    index: usize,
+    entry: &'a crate::store::PasswordEntry,
+    exact: bool,
+}
+
+/// Choisit le compte visé parmi ceux d’un même site.
+///
+/// * L’identifiant désigne le compte ; s’il est connu, l’ancien mot de passe
+///   (formulaire de changement) doit désigner le même compte, sinon la
+///   proposition est refusée plutôt que de risquer de modifier un autre compte.
+/// * Sans identifiant reconnu, seul un ancien mot de passe propre à un unique
+///   compte du site permet de l’identifier.
+/// * `strict` exige un seul compte possible (entrées rapprochées par leur nom).
+fn select_account<'a, 'b>(
+    accounts: &'b [SiteAccount<'a>],
+    username: &str,
+    previous_password: &str,
+    strict: bool,
+) -> Result<Option<&'b SiteAccount<'a>>, String> {
+    let by_username: Vec<usize> = (0..accounts.len())
+        .filter(|&i| {
+            !username.is_empty()
+                && accounts[i]
+                    .entry
+                    .email
+                    .trim()
+                    .eq_ignore_ascii_case(username)
+        })
+        .collect();
+    let by_previous: Vec<usize> = (0..accounts.len())
+        .filter(|&i| !previous_password.is_empty() && accounts[i].entry.mdp == previous_password)
+        .collect();
+
+    let chosen: Vec<usize> = if !by_username.is_empty() {
+        if by_previous.is_empty() {
+            by_username
+        } else {
+            let both: Vec<usize> = by_username
+                .iter()
+                .copied()
+                .filter(|i| by_previous.contains(i))
+                .collect();
+            if both.is_empty() {
+                return Err("ambiguous".to_string());
+            }
+            both
+        }
+    } else if by_previous.len() == 1 {
+        by_previous
+    } else if by_previous.len() > 1 {
+        return Err("ambiguous".to_string());
+    } else {
+        return Ok(None);
+    };
+
+    if strict && chosen.len() > 1 {
+        return Err("ambiguous".to_string());
+    }
+    // Plusieurs entrées pour le même identifiant : on privilégie l’adresse exacte,
+    // puis la première, et une seule entrée est modifiée.
+    let best = chosen
+        .iter()
+        .copied()
+        .find(|&i| accounts[i].exact)
+        .unwrap_or(chosen[0]);
+    Ok(Some(&accounts[best]))
+}
+
+/// Identifie le compte du coffre concerné par une connexion ou un changement de
+/// mot de passe, et l’action à proposer (enregistrer, mettre à jour, rien).
+pub fn resolve_candidate(
+    categories: &CategoryMap,
+    candidate: &CredentialCandidate,
+) -> Result<CandidateResolution, String> {
+    let username = candidate.username.trim();
+    let previous_password = candidate.previous_password.as_str();
+    if candidate.password.is_empty() || (username.is_empty() && previous_password.is_empty()) {
+        return Err("Identifiant ou mot de passe manquant.".to_string());
+    }
+    let (_, requested_host) = canonical_candidate_origin(&candidate.origin)?;
+
+    let mut by_site = Vec::new();
+    let mut by_name = Vec::new();
+    for (category, entries) in categories {
+        for (index, entry) in entries.iter().enumerate() {
+            let account = |exact| SiteAccount {
+                category,
+                index,
+                entry,
+                exact,
+            };
+            match normalized_host(&entry.site) {
+                Ok(host) if !entry.site.trim().is_empty() => {
+                    if site_matches(&entry.site, &requested_host) {
+                        by_site.push(account(host == requested_host));
+                    }
+                }
+                _ => {
+                    if name_matches_site(&entry.plateforme, &requested_host) {
+                        by_name.push(account(false));
+                    }
+                }
+            }
+        }
+    }
+
+    let target = match select_account(&by_site, username, previous_password, false)? {
+        Some(account) => Some(account),
+        None => select_account(&by_name, username, previous_password, true)?,
+    };
+
+    match target {
+        Some(account) => Ok(CandidateResolution {
+            action: if account.entry.mdp == candidate.password {
+                CandidateAction::Saved
+            } else {
+                CandidateAction::Update
+            },
+            target: Some((account.category.to_string(), account.index)),
+            label: Some(account.entry.plateforme.clone()),
+        }),
+        // Un nouveau compte ne peut être créé sans identifiant.
+        None if username.is_empty() => Err("Compte introuvable.".to_string()),
+        None => Ok(CandidateResolution {
+            action: CandidateAction::Save,
+            target: None,
+            label: None,
+        }),
+    }
+}
+
+#[cfg(test)]
 pub fn candidate_status(
     categories: &CategoryMap,
     origin: &str,
     username: &str,
     password: &str,
 ) -> Result<CandidateAction, String> {
-    if username.trim().is_empty() || password.is_empty() {
-        return Err("Identifiant ou mot de passe manquant.".to_string());
-    }
-    let (_, requested_host) = canonical_candidate_origin(origin)?;
-    for entries in categories.values() {
-        for entry in entries {
-            if !site_matches(&entry.site, &requested_host) {
-                continue;
-            }
-            if entry.email.trim().eq_ignore_ascii_case(username.trim()) {
-                return Ok(if entry.mdp == password {
-                    CandidateAction::Saved
-                } else {
-                    CandidateAction::Update
-                });
-            }
-        }
-    }
-    Ok(CandidateAction::Save)
+    resolve_candidate(
+        categories,
+        &CredentialCandidate {
+            origin: origin.to_string(),
+            username: username.to_string(),
+            password: password.to_string(),
+            previous_password: String::new(),
+        },
+    )
+    .map(|resolution| resolution.action)
 }
 
 pub fn candidate_status_from_store(
     store: &Mutex<PasswordStore>,
     candidate: &CredentialCandidate,
-) -> Result<CandidateAction, String> {
+) -> Result<CandidateResolution, String> {
     let categories = store
         .lock()
         .map_err(|_| "unavailable".to_string())?
         .load()
         .map_err(|_| "locked".to_string())?;
-    candidate_status(
-        &categories,
-        &candidate.origin,
-        &candidate.username,
-        &candidate.password,
-    )
+    resolve_candidate(&categories, candidate)
 }
 
 pub fn save_candidate(
     store: &Mutex<PasswordStore>,
     candidate: &CredentialCandidate,
-) -> Result<CandidateAction, String> {
+) -> Result<CandidateResolution, String> {
     let (site, host) = canonical_candidate_origin(&candidate.origin)?;
     let guard = store.lock().map_err(|_| "unavailable".to_string())?;
     let categories = guard.load().map_err(|_| "locked".to_string())?;
-    let action = candidate_status(
-        &categories,
-        &candidate.origin,
-        &candidate.username,
-        &candidate.password,
-    )?;
+    let resolution = resolve_candidate(&categories, candidate)?;
 
-    match action {
-        CandidateAction::Saved => Ok(action),
-        CandidateAction::Save => {
+    match (&resolution.action, &resolution.target) {
+        (CandidateAction::Saved, _) => Ok(resolution),
+        (CandidateAction::Save, None) => {
             guard
                 .add_password(
                     "Remplissage automatique".to_string(),
@@ -406,31 +567,26 @@ pub fn save_candidate(
                     },
                 )
                 .map_err(|error| error.to_string())?;
-            Ok(action)
+            Ok(resolution)
         }
-        CandidateAction::Update => {
-            for (category, entries) in &categories {
-                for (index, entry) in entries.iter().enumerate() {
-                    if site_matches(&entry.site, &host)
-                        && entry
-                            .email
-                            .trim()
-                            .eq_ignore_ascii_case(candidate.username.trim())
-                    {
-                        let mut updated = entry.clone();
-                        updated.mdp = candidate.password.clone();
-                        if updated.site.trim().is_empty() {
-                            updated.site = site;
-                        }
-                        guard
-                            .update_password(category.clone(), index, updated)
-                            .map_err(|error| error.to_string())?;
-                        return Ok(action);
-                    }
-                }
+        (CandidateAction::Update, Some((category, index))) => {
+            // Seul le mot de passe de l’entrée identifiée change : catégorie,
+            // libellé, notes, étiquettes et favori sont conservés.
+            let mut updated = categories
+                .get(category)
+                .and_then(|entries| entries.get(*index))
+                .cloned()
+                .ok_or_else(|| "Compte introuvable.".to_string())?;
+            updated.mdp = candidate.password.clone();
+            if updated.site.trim().is_empty() {
+                updated.site = site;
             }
-            Err("Compte introuvable.".to_string())
+            guard
+                .update_password(category.clone(), *index, updated)
+                .map_err(|error| error.to_string())?;
+            Ok(resolution)
         }
+        _ => Err("Compte introuvable.".to_string()),
     }
 }
 
@@ -727,9 +883,12 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 return;
             };
             match candidate_status_from_store(runtime.store.as_ref(), &payload) {
-                Ok(action) => {
-                    respond_json(request, 200, &CandidateStatusResponse { action }, &origin)
-                }
+                Ok(resolution) => respond_json(
+                    request,
+                    200,
+                    &CandidateStatusResponse::from(resolution),
+                    &origin,
+                ),
                 Err(code) if code == "locked" => respond_error(
                     request,
                     423,
@@ -758,8 +917,8 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 return;
             };
             match save_candidate(runtime.store.as_ref(), &payload) {
-                Ok(action) => {
-                    let status = CandidateStatusResponse { action };
+                Ok(resolution) => {
+                    let status = CandidateStatusResponse::from(resolution);
                     let _ = app.emit("vault-changed", status.clone());
                     respond_json(request, 200, &status, &origin)
                 }
@@ -793,7 +952,7 @@ mod tests {
 
     use super::{
         candidate_status, credential_for, matching_accounts, matching_accounts_from_store,
-        save_candidate, CandidateAction, CredentialCandidate,
+        resolve_candidate, save_candidate, CandidateAction, CredentialCandidate,
     };
 
     fn vault() -> CategoryMap {
@@ -1086,10 +1245,11 @@ mod tests {
             origin: "https://example.com".into(),
             username: "lea@example.fr".into(),
             password: "premier-secret".into(),
+            ..CredentialCandidate::default()
         };
 
         assert_eq!(
-            save_candidate(&store, &candidate).unwrap(),
+            save_candidate(&store, &candidate).unwrap().action,
             CandidateAction::Save
         );
         let created = store.lock().unwrap().load().unwrap();
@@ -1101,11 +1261,133 @@ mod tests {
 
         candidate.password = "second-secret".into();
         assert_eq!(
-            save_candidate(&store, &candidate).unwrap(),
+            save_candidate(&store, &candidate).unwrap().action,
             CandidateAction::Update
         );
         let updated = store.lock().unwrap().load().unwrap();
         assert_eq!(updated["Remplissage automatique"].len(), 1);
         assert_eq!(updated["Remplissage automatique"][0].mdp, "second-secret");
+    }
+
+    fn store_with(categories: CategoryMap) -> (tempfile::TempDir, Mutex<PasswordStore>) {
+        let directory = tempdir().unwrap();
+        let mut password_store = PasswordStore::new(
+            directory.path().join("vault.json"),
+            directory.path().join("key"),
+            directory.path().join("auth.json"),
+        );
+        password_store
+            .setup_master_password("correct horse battery staple".into())
+            .unwrap();
+        for (category, entries) in categories {
+            for entry in entries {
+                password_store
+                    .add_password(category.clone(), entry)
+                    .unwrap();
+            }
+        }
+        (directory, Mutex::new(password_store))
+    }
+
+    fn change(username: &str, previous: &str, password: &str) -> CredentialCandidate {
+        CredentialCandidate {
+            origin: "https://github.com".into(),
+            username: username.into(),
+            password: password.into(),
+            previous_password: previous.into(),
+        }
+    }
+
+    #[test]
+    fn password_change_updates_the_existing_entry_in_its_own_category() {
+        let (_directory, store) = store_with(vault());
+
+        let result = save_candidate(&store, &change("", "secret-travail", "nouveau")).unwrap();
+
+        assert_eq!(result.action, CandidateAction::Update);
+        assert_eq!(result.label.as_deref(), Some("GitHub travail"));
+        let saved = store.lock().unwrap().load().unwrap();
+        assert!(!saved.contains_key("Remplissage automatique"));
+        assert_eq!(saved["Personnel"].len(), 4);
+        assert_eq!(saved["Personnel"][1].mdp, "nouveau");
+        assert_eq!(saved["Personnel"][0].mdp, "secret-principal");
+    }
+
+    #[test]
+    fn password_change_only_touches_the_account_named_by_the_username() {
+        let (_directory, store) = store_with(vault());
+
+        save_candidate(&store, &change("LEA@work.fr ", "", "nouveau")).unwrap();
+
+        let saved = store.lock().unwrap().load().unwrap();
+        assert_eq!(saved["Personnel"][0].mdp, "secret-principal");
+        assert_eq!(saved["Personnel"][1].mdp, "nouveau");
+    }
+
+    #[test]
+    fn conflicting_or_ambiguous_password_changes_are_refused() {
+        let mut categories = vault();
+        // L’identifiant désigne un compte, l’ancien mot de passe un autre.
+        assert!(resolve_candidate(
+            &categories,
+            &change("lea@example.fr", "secret-travail", "nouveau")
+        )
+        .is_err());
+
+        // Deux comptes partagent l’ancien mot de passe et aucun identifiant n’est connu.
+        categories.get_mut("Personnel").unwrap()[1].mdp = "secret-principal".into();
+        assert!(
+            resolve_candidate(&categories, &change("", "secret-principal", "nouveau")).is_err()
+        );
+        // Ancien mot de passe inconnu et aucun identifiant : rien à créer.
+        assert!(resolve_candidate(&categories, &change("", "inconnu", "nouveau")).is_err());
+    }
+
+    #[test]
+    fn an_entry_saved_without_address_is_matched_by_its_name_and_username() {
+        let categories = BTreeMap::from([(
+            "Perso".to_string(),
+            vec![
+                PasswordEntry {
+                    plateforme: "Epic Games Launcher".into(),
+                    email: "lea@example.fr".into(),
+                    mdp: "ancien".into(),
+                    ..PasswordEntry::default()
+                },
+                PasswordEntry {
+                    plateforme: "Epic Games second".into(),
+                    email: "autre@example.fr".into(),
+                    mdp: "ancien".into(),
+                    ..PasswordEntry::default()
+                },
+            ],
+        )]);
+        let (_directory, store) = store_with(categories);
+        let candidate = CredentialCandidate {
+            origin: "https://store.epicgames.com".into(),
+            username: "lea@example.fr".into(),
+            password: "nouveau".into(),
+            ..CredentialCandidate::default()
+        };
+
+        assert_eq!(
+            save_candidate(&store, &candidate).unwrap().action,
+            CandidateAction::Update
+        );
+        let saved = store.lock().unwrap().load().unwrap();
+        assert!(!saved.contains_key("Remplissage automatique"));
+        assert_eq!(saved["Perso"][0].mdp, "nouveau");
+        assert_eq!(saved["Perso"][0].site, "https://store.epicgames.com/");
+        assert_eq!(saved["Perso"][1].mdp, "ancien");
+
+        // Un autre identifiant reste un nouveau compte.
+        let other = CredentialCandidate {
+            username: "nouveau@example.fr".into(),
+            ..candidate
+        };
+        assert_eq!(
+            save_candidate(&store, &other).unwrap().action,
+            CandidateAction::Save
+        );
     }
 }

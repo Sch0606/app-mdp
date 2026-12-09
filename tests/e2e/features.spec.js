@@ -56,6 +56,7 @@ async function installTauri(page, options = {}) {
           return structuredClone(vault)
         case 'charger_historique':
         case 'charger_corbeille': return []
+        case 'partager_acces': return { url: `${args.serveur}/s/CvkvOy5tROwLcTlbT9cabw#fQgeS3WxN9LJW1qEPNf-N-DHzfOq8D9gcl5zLYiwp-0`, expiresAt: 2_000_000_000_000 }
         default: return undefined
       }
     }
@@ -198,6 +199,34 @@ test('règle le verrouillage système et régénère le kit de secours', async (
   await page.locator('#create-recovery-kit').click()
   await expect(page.locator('#recovery-key-value')).toContainText('WXYZ-WXYZ')
   await expect(page.locator('.recovery-kit').locator('..').locator('..')).toContainText('L’ancienne ne fonctionne plus')
+})
+
+test('partage via le serveur officiel sans configuration, ou via son propre serveur', async ({ page }) => {
+  await installTauri(page)
+  await page.locator('.entry-row').first().click({ button: 'right' })
+  await page.locator('#entry-menu-share').click()
+  await expect(page.locator('#confirm-share')).toBeVisible()
+  await expect(page.locator('.share-server').first()).toHaveText('Service de partage de Clave')
+  await page.locator('#confirm-share').click()
+  await expect.poll(() => page.evaluate(() => window.__calls.find((item) => item.command === 'partager_acces')?.args.serveur))
+    .toBe('https://clave-share.clave-share.workers.dev')
+  // Lien affiché en version courte (sans la clé), copié en entier.
+  await expect(page.locator('#share-link-value')).toHaveText('clave-share.clave-share.workers.dev/s/CvkvOy…')
+  await page.locator('#copy-share-link').click()
+  await expect.poll(() => page.evaluate(() => window.__copied)).toContain('#fQgeS3WxN9LJW1qEPNf')
+  await page.locator('#close-share').click()
+
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Partage' }).click()
+  await expect(page.locator('#share-server-input')).toHaveCount(0)
+  await expect(page.locator('#share-hosting-guide')).toHaveCount(0)
+  await page.getByText('Options avancées').click()
+  await page.locator('#toggle-share-custom').check()
+  await expect(page.locator('#share-hosting-guide')).toBeVisible()
+  await page.locator('#share-server-input').fill('https://partage.exemple.fr/')
+  await page.locator('#save-share-server').click()
+  expect(await page.evaluate(() => [localStorage.getItem('clave-share-custom'), localStorage.getItem('clave-share-server')]))
+    .toEqual(['true', 'https://partage.exemple.fr'])
 })
 
 test('importe depuis un gestionnaire en conservant les dossiers', async ({ page }) => {
