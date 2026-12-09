@@ -84,8 +84,16 @@ test('identifie Touch ID et conserve le mot de passe comme solution de repli', a
   await installTauri(page, { biometricFailure: true, biometryType: 'TouchID' })
   await page.goto('/')
 
-  await page.getByRole('button', { name: 'Déverrouiller avec Touch ID' }).click()
+  await page.getByRole('button', { name: 'Déverrouiller avec Touch ID ou le mot de passe du Mac' }).click()
   await expect(page.getByRole('alert')).toContainText('Authentification annulée.')
   await expect(page.getByLabel('Mot de passe maître')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Déverrouiller', exact: true })).toBeVisible()
+})
+
+test('propose le mot de passe du Mac sur un Mac sans Touch ID', async ({ page }) => {
+  await installTauri(page, { biometryType: 'MacPassword' })
+  await page.goto('/')
+
+  await expect(page.getByRole('button', { name: 'Déverrouiller avec le mot de passe du Mac' })).toBeVisible()
+  await expect(page.getByLabel('Mot de passe maître')).toBeVisible()
 })
