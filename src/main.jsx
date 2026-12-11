@@ -7,6 +7,7 @@ import '@fontsource/geist-sans/700.css'
 import './style.css'
 import './ui.css'
 import { App } from './App.jsx'
+import { DesktopAutofillPopup } from './components/autofill/DesktopAutofillPopup.jsx'
 
 async function start() {
   if (import.meta.env.DEV && !window.__TAURI__) {
@@ -16,9 +17,11 @@ async function start() {
       installDemoTauri({ locked: demo === 'locked' })
     }
   }
+  // La fenêtre de suggestions du remplissage des applications partage le même point d’entrée.
+  const isAutofillPopup = new URLSearchParams(location.search).get('fenetre') === 'remplissage'
   createRoot(document.getElementById('root')).render(
     <React.StrictMode>
-      <App />
+      {isAutofillPopup ? <DesktopAutofillPopup /> : <App />}
     </React.StrictMode>,
   )
 }

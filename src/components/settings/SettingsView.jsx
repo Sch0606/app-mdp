@@ -65,6 +65,17 @@ const managerFormats = [
   ['LastPass', 'Options avancées › Exporter › fichier CSV'],
 ]
 
+// Précision propre au système pour le remplissage des applications de bureau.
+function desktopAutofillNote({ desktopPlatform, desktopEnabled, desktopNeedsPermission }) {
+  if (desktopPlatform === 'macos') {
+    return desktopEnabled && desktopNeedsPermission
+      ? 'Autorisation requise : Réglages Système › Confidentialité et sécurité › Accessibilité, puis cochez Clave.'
+      : 'macOS demande d’autoriser Clave dans Réglages Système › Accessibilité.'
+  }
+  if (desktopPlatform === 'linux') return 'Les applications doivent prendre en charge l’accessibilité (GTK, Qt, Electron). Sous Wayland, les suggestions s’affichent au centre de l’écran.'
+  return ''
+}
+
 export function SettingsView({ initialSection = 'security', preferences, biometry, autofill, systemLock, screenProtection, recoveryConfigured, version, updateStatus, updateAvailable, onClose, onPreference, onAction }) {
   const reduced = useReducedMotion()
   const [section, setSection] = useState(initialSection)
@@ -221,6 +232,16 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                     <li>Activez le <strong>Mode développeur</strong>, cliquez sur <strong>Charger l’extension non empaquetée</strong> et choisissez le dossier <strong>browser-extension</strong>.</li>
                     <li>Ouvrez les options de l’extension et collez-y le code de liaison.</li>
                   </ol>
+                  <div className="settings-switch desktop-autofill-setting">
+                    <label htmlFor="toggle-desktop-autofill">
+                      <strong>Remplissage des applications de bureau <span className="beta-badge">BETA</span></strong>
+                      <small>{autofill.desktopSupported
+                        ? 'Quand vous cliquez dans un champ e-mail ou mot de passe d’une application, Clave propose les identifiants enregistrés pour elle.'
+                        : 'Non disponible sur ce système.'}</small>
+                      {autofill.desktopSupported && desktopAutofillNote(autofill) && <small className="desktop-autofill-note">{desktopAutofillNote(autofill)}</small>}
+                    </label>
+                    <Switch id="toggle-desktop-autofill" checked={autofill.desktopEnabled} disabled={!autofill.desktopSupported} onChange={(checked) => onAction('set-desktop-autofill-enabled', checked)} />
+                  </div>
                 </article>
               )}
 

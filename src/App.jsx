@@ -83,7 +83,7 @@ export function App() {
   const [version, setVersion] = useState('')
   const [updateStatus, setUpdateStatus] = useState('Version installée.')
   const [pendingUpdate, setPendingUpdate] = useState(null)
-  const [autofill, setAutofill] = useState({ enabled: false, running: false, port: 32191, token: '' })
+  const [autofill, setAutofill] = useState({ enabled: false, running: false, port: 32191, token: '', desktopEnabled: false, desktopSupported: false, desktopNeedsPermission: false, desktopPlatform: '' })
   const [preferences, setPreferences] = useState(() => ({
     autoLockDelay: Number(localStorage.getItem('clave-auto-lock-delay') || 300000),
     clipboardDelay: Number(localStorage.getItem('clave-clipboard-clear-delay') || 30000),
@@ -723,6 +723,16 @@ export function App() {
           const status = await tauri.invoke('set_autofill_enabled', { enabled: payload })
           setAutofill(status)
           showToast(payload ? 'Remplissage automatique activé.' : 'Remplissage automatique désactivé.')
+          break
+        }
+        case 'set-desktop-autofill-enabled': {
+          const status = await tauri.invoke('set_desktop_autofill_enabled', { enabled: payload })
+          setAutofill(status)
+          if (payload && status.desktopNeedsPermission) {
+            showToast('Autorisez Clave dans Réglages Système › Confidentialité et sécurité › Accessibilité.')
+            break
+          }
+          showToast(payload ? 'Suggestions activées dans les applications de bureau.' : 'Suggestions désactivées dans les applications de bureau.')
           break
         }
         case 'set-system-lock': {
