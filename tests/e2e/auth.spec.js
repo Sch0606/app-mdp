@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test'
 
-async function installTauri(page, { biometricFailure = false, rawCancelFailure = false, biometryType = 'WindowsHello' } = {}) {
-  await page.addInitScript(({ biometricFailure, rawCancelFailure, biometryType }) => {
+async function installTauri(page, { biometricFailure = false, rawCancelFailure = false, biometryType = 'WindowsHello', holdBiometric = false } = {}) {
+  await page.addInitScript(({ biometricFailure, rawCancelFailure, biometryType, holdBiometric }) => {
     // Ces scénarios décrivent le thème clair ; le thème sombre est le défaut de l’app.
     if (localStorage.getItem('clave-dark-mode') === null) localStorage.setItem('clave-dark-mode', 'false')
     const invoke = async (command) => {
@@ -10,7 +10,12 @@ async function installTauri(page, { biometricFailure = false, rawCancelFailure =
         return { isAvailable: true, isEnabled: true, biometryType, error: null }
       }
       if (command === 'deverrouiller_biometrie') {
-        await new Promise((resolve) => setTimeout(resolve, 350))
+        // holdBiometric : l’appel natif reste en cours jusqu’à ce que le test le libère,
+        // pour vérifier l’animation sans dépendre de la vitesse de la machine.
+        await new Promise((resolve) => {
+          if (holdBiometric) window.__releaseBiometric = resolve
+          else setTimeout(resolve, 350)
+        })
         if (rawCancelFailure) throw '[Decryption failed - failed to decrypt data: Error { code: HRESULT(0xFFFFFFFF), message: "" }]'
         if (biometricFailure) throw new Error('Authentification annulée.')
         return { configured: true, unlocked: true }
@@ -27,7 +32,7 @@ async function installTauri(page, { biometricFailure = false, rawCancelFailure =
       process: { relaunch: async () => {} },
       app: { getVersion: async () => '0.3.0' },
     }
-  }, { biometricFailure, rawCancelFailure, biometryType })
+  }, { biometricFailure, rawCancelFailure, biometryType, holdBiometric })
 }
 
 test('deverrouille le coffre avec le mot de passe', async ({ page }) => {
@@ -47,7 +52,7 @@ test('deverrouille le coffre avec le mot de passe', async ({ page }) => {
 })
 
 test('anime le scan biométrique pendant l appel natif', async ({ page }) => {
-  await installTauri(page)
+  await installTauri(page, { holdBiometric: true })
   await page.goto('/')
 
   const scanner = page.getByTestId('biometric-scanner')
@@ -56,6 +61,7 @@ test('anime le scan biométrique pendant l appel natif', async ({ page }) => {
   await page.getByRole('button', { name: 'Déverrouiller avec Windows Hello' }).click()
   await expect(scanner).toHaveAttribute('data-state', 'scanning')
   await expect(page.getByText('Reconnaissance en cours')).toBeVisible()
+  await page.evaluate(() => window.__releaseBiometric())
   await expect(page.getByTestId('vault-workspace')).toBeVisible({ timeout: 2500 })
 })
 
