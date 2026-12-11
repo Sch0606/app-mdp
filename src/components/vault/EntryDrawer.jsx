@@ -1,10 +1,10 @@
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import { Eye, EyeOff, Hash, KeyRound, Sparkles, X } from '../ui/icons.js'
 import { useEffect, useRef, useState } from 'react'
 import { normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
 import { tauri } from '../../lib/tauri.js'
-import { softSpring } from '../../motion/presets.js'
 import { Slider, Switch } from '../ui/index.js'
+import { TagChip } from './TagChip.jsx'
 
 const blankEntry = { plateforme: '', email: '', mdp: '', site: '', notes: '', totp_secret: '', icon_url: '', tags: [] }
 const defaultGenerator = { length: 20, numbers: true, symbols: true, readable: false }
@@ -24,7 +24,7 @@ const generatorToggles = [
 ]
 const pendingStrength = { level: 'medium', label: 'Analyse', score: 0, suggestions: [] }
 
-export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
+export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGenerate }) {
   const reduced = useReducedMotion()
   const [form, setForm] = useState(blankEntry)
   const [visible, setVisible] = useState(false)
@@ -150,30 +150,21 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
     return () => { active = false }
   }, [form.mdp, form.plateforme, form.email, form.site, open])
 
+  const suggestions = tagDraft.trim()
+    ? knownTags.filter((tag) => tag.startsWith(tagDraft.trim().replace(/^#/, '').toLowerCase()) && !form.tags.includes(tag)).slice(0, 5)
+    : []
+
+  if (!open) return null
   return (
-    <AnimatePresence>
-      {open && (
-        <>
-          <motion.button
-            type="button"
-            className="drawer-backdrop"
-            aria-label="Fermer l’éditeur"
-            onClick={onClose}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: reduced ? 0.01 : 0.16 }}
-          />
-          <motion.aside
+          <motion.section
             className="entry-panel entry-drawer"
-            aria-label={entry ? 'Modifier l’accès' : 'Nouvel accès'}
-            initial={reduced ? { opacity: 0 } : { opacity: 0, x: 28 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={reduced ? { opacity: 0 } : { opacity: 0, x: 12 }}
-            transition={reduced ? { duration: 0.01 } : softSpring}
+            aria-label={entry?.plateforme ? 'Modifier l’accès' : 'Nouvel accès'}
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={reduced ? { duration: 0.01 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           >
             <header className="drawer-heading">
-              <h2>{entry ? 'Modifier l’accès' : 'Nouvel accès'}</h2>
+              <h2>{entry?.plateforme ? 'Modifier l’accès' : 'Nouvel accès'}</h2>
               <button className="icon-button" id="close-entry-drawer" type="button" onClick={onClose} aria-label="Fermer" title="Fermer">
                 <X size={19} />
               </button>
@@ -242,13 +233,19 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
                 <div className="tag-input">
                   <Hash size={15} aria-hidden="true" />
                   {form.tags.map((tag) => (
-                    <span className="tag-chip" key={tag}>
-                      #{tag}
+                    <TagChip className="tag-chip" key={tag} tag={tag}>
                       <button type="button" onClick={() => removeTag(tag)} aria-label={`Retirer l’étiquette ${tag}`}><X size={12} /></button>
-                    </span>
+                    </TagChip>
                   ))}
-                  <input id="entry-tags" value={tagDraft} onChange={(event) => setTagDraft(event.target.value)} onKeyDown={onTagKeyDown} onBlur={() => { if (tagDraft.trim()) commitTagDraft() }} placeholder={form.tags.length ? '' : 'travail, banque…'} />
+                  <input id="entry-tags" value={tagDraft} onChange={(event) => setTagDraft(event.target.value)} onKeyDown={onTagKeyDown} onBlur={() => { if (tagDraft.trim()) commitTagDraft() }} placeholder={form.tags.length ? '' : 'travail, banque…'} autoComplete="off" />
                 </div>
+                {suggestions.length > 0 && (
+                  <div className="tag-suggestions" role="group" aria-label="Étiquettes existantes">
+                    {suggestions.map((tag) => (
+                      <TagChip key={tag} tag={tag} as="button" type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => commitTagDraft(tag)} />
+                    ))}
+                  </div>
+                )}
               </div>
               <label><span>Notes</span><textarea id="entry-notes" rows="4" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label>
               <div className="drawer-actions">
@@ -256,9 +253,6 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
                 <button type="submit" className="primary-button btn-ajouter" disabled={!form.plateforme.trim() || !form.mdp || saving}>{saving ? 'Enregistrement…' : 'Enregistrer'}</button>
               </div>
             </form>
-          </motion.aside>
-        </>
-      )}
-    </AnimatePresence>
+          </motion.section>
   )
 }

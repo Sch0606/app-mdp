@@ -94,7 +94,7 @@ test('conserve les icônes de site lisibles en mode sombre', async ({ page }) =>
   await expect(avatar.locator('img')).toHaveCSS('filter', /drop-shadow/)
 })
 
-test('présente une modale sombre entièrement dans la fenêtre', async ({ page }) => {
+test('présente une tâche sombre entièrement dans la fenêtre', async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 720 })
   await page.addInitScript(() => localStorage.setItem('clave-dark-mode', 'true'))
   await installVault(page)
@@ -103,7 +103,8 @@ test('présente une modale sombre entièrement dans la fenêtre', async ({ page 
   await page.locator('.categories li button').first().click({ button: 'right' })
   await page.locator('#menu-rename').click()
   const layer = page.getByRole('dialog', { name: 'Renommer la catégorie' })
-  await expect(layer).toHaveAttribute('data-theme', 'dark')
+  await expect(layer).toBeVisible()
+  expect(await layer.evaluate((element) => element.closest('.clave-app')?.dataset.theme)).toBe('dark')
   const panel = page.locator('.dialog')
   await expect(panel).toBeVisible()
   const cancelContrast = await page.locator('#cancel-rename').evaluate((element) => {

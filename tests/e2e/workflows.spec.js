@@ -372,7 +372,7 @@ test('ferme une boîte de dialogue avec Echap', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: 'Renommer la catégorie' })).toHaveCount(0)
 })
 
-test('ouvre les boîtes de dialogue dans la couche native et restaure le focus', async ({ page }) => {
+test('ouvre les tâches dans la page, sans fenêtre modale, et restaure le focus', async ({ page }) => {
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Sauvegarde' }).click()
   const trigger = page.locator('#settings-export-vault')
@@ -382,8 +382,8 @@ test('ouvre les boîtes de dialogue dans la couche native et restaure le focus',
   const dialog = page.getByRole('dialog', { name: 'Créer une sauvegarde' })
   await expect(dialog).toBeVisible()
   await expect(page.locator('#backup-password')).toBeFocused()
-  await expect(dialog).toHaveJSProperty('open', true)
-  expect(await dialog.evaluate((element) => element.parentElement === document.body)).toBe(true)
+  expect(await dialog.evaluate((element) => element.parentElement?.id === 'task-slot')).toBe(true)
+  await expect(page.locator('dialog[open]')).toHaveCount(0)
 
   await page.locator('#cancel-backup').click()
   await expect(dialog).toHaveCount(0)

@@ -43,3 +43,13 @@ test('reset efface toutes les donnees sensibles en memoire', () => {
 
   assert.deepEqual(state, initialVaultState)
 })
+
+test('la sélection d’un accès suit le coffre et se vide quand l’accès disparaît', () => {
+  const loaded = vaultReducer(initialVaultState, { type: 'load', categories: { Perso: [{ plateforme: 'A' }, { plateforme: 'B' }] } })
+  const selected = vaultReducer(loaded, { type: 'select-entry', entry: { category: 'Perso', index: 1 } })
+  assert.deepEqual(selected.selected, { category: 'Perso', index: 1 })
+  const shrunk = vaultReducer(selected, { type: 'load', categories: { Perso: [{ plateforme: 'A' }] } })
+  assert.equal(shrunk.selected, null)
+  const other = vaultReducer({ ...selected, categories: { Perso: [], Travail: [] } }, { type: 'select-category', category: 'Travail' })
+  assert.equal(other.selected, null)
+})

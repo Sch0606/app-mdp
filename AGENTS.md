@@ -105,6 +105,10 @@ une version maison : adaptez-le.
      composant est chargée après `ui.css`).
 - Les modifications dans `reactbits/<Nom>/` restent minimales et sont signalées par un
   commentaire `// Adaptation Clave : …` pour pouvoir les reporter après une mise à jour.
+- **Pas de fenêtre modale.** Une tâche (renommer, sauvegarder, partager…) passe par
+  `overlays/Dialog.jsx`, qui l'affiche dans le point d'ancrage `#task-slot` de l'écran
+  courant (fiche de droite du coffre, haut des paramètres). Un accès se consulte et
+  s'édite dans la fiche de droite (`vault/EntryDetail.jsx`, `vault/EntryDrawer.jsx`).
 - Animations : `motion/react` (pas `framer-motion`). Respectez
   `prefers-reduced-motion` : les adaptateurs coupent déjà les animations décoratives.
 

@@ -112,6 +112,8 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
         <button className="primary-button settings-lock" id="settings-lock-now" type="button" onClick={() => onAction('lock')}><LockKeyhole size={16} /> Verrouiller</button>
       </header>
 
+      <div id="task-slot" className="task-slot settings-task-slot" />
+
       <div className="settings-shell">
         <nav className="settings-nav" aria-label="Sections des paramètres" style={{ '--selected-index': selectedIndex }}>
           {sections.map(([value, label, Icon]) => {
