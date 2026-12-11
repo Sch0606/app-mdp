@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Clock3, Copy, Eye, Globe, KeyRound, Link2, Lock, NotebookText, Server, UserRound } from 'lucide-react'
+import { AlertCircle, Check, Clock3, Copy, Eye, Globe, KeyRound, Link2, Lock, NotebookText, Server, UserRound } from '../ui/icons.js'
 import { useEffect, useState } from 'react'
 import { DelaySelector } from '../settings/DelaySelector.jsx'
 import { Dialog } from './Dialog.jsx'

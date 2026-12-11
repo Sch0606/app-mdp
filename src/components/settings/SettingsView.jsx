@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { ArrowLeft, BookOpen, CloudDownload, Copy, Download, Fingerprint, FileText, Globe2, Info, Keyboard, LifeBuoy, Link2, LockKeyhole, MonitorCog, RefreshCw, Shield, Sparkles, Upload } from 'lucide-react'
+import { ArrowLeft, BookOpen, CloudDownload, Copy, Download, Fingerprint, FileText, Globe2, Info, Keyboard, LifeBuoy, Link2, LockKeyhole, MonitorCog, RefreshCw, Shield, Sparkles, Upload } from '../ui/icons.js'
 import { useState } from 'react'
 import { motionProps, spring } from '../../motion/presets.js'
 import { DelaySelector } from './DelaySelector.jsx'

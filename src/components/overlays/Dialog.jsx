@@ -1,4 +1,4 @@
-import { X } from 'lucide-react'
+import { X } from '../ui/icons.js'
 import { ModalLayer } from './ModalLayer.jsx'
 
 export function Dialog({ open, className = '', title, description, children, onClose, actions, labelledBy, dismissible = true }) {

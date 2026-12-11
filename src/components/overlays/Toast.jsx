@@ -1,4 +1,4 @@
-import { CheckCircle2 } from 'lucide-react'
+import { CheckCircle2 } from '../ui/icons.js'
 import { SwipeToast } from '../ui/index.js'
 
 // Notification éphémère : SwipeToast (React Bits). Se ferme seule, au glissé ou avec Échap.

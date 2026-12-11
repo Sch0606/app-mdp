@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react';
-import { X } from 'lucide-react';
+import { X } from '../../icons.js';
 
 import './SwipeToast.css';
 

@@ -1,4 +1,4 @@
-import { Copy, Edit3, ExternalLink, KeyRound, Search, ShieldCheck, UserRound, X } from 'lucide-react'
+import { Copy, Edit3, ExternalLink, KeyRound, Search, ShieldCheck, UserRound, X } from '../ui/icons.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { normalizeText } from '../../lib/security.js'
 import { ModalLayer } from './ModalLayer.jsx'

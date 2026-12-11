@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Copy, Ellipsis, KeyRound, ShieldCheck, Star } from 'lucide-react'
+import { Copy, Ellipsis, KeyRound, ShieldCheck, Star } from '../ui/icons.js'
 import { memo, useEffect, useState } from 'react'
 import { tauri } from '../../lib/tauri.js'
 
@@ -116,7 +116,7 @@ const EntryRow = memo(function EntryRow({ entry, strength, reduced, animationInd
       {entry.totp_secret ? <TotpCode entry={entry} onCopy={onTotp} /> : <span className="entry-totp-spacer" />}
       <div className="entry-actions">
         <button className={`entry-favorite${entry.favorite ? ' active' : ''}`} type="button" onClick={() => onFavorite(entry)} aria-label={entry.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'} title={entry.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}>
-          <Star size={17} fill={entry.favorite ? 'currentColor' : 'none'} />
+          <Star size={17} weight={entry.favorite ? 'Filled' : 'Outline'} />
         </button>
         <button className="entry-copy icon-button" type="button" onClick={() => onCopy(entry.mdp, 'Mot de passe copié.')} aria-label={`Copier le mot de passe de ${entry.plateforme}`} title="Copier le mot de passe">
           <Copy size={17} />

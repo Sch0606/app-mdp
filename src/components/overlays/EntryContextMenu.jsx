@@ -1,4 +1,4 @@
-import { Copy, Link2, Pencil, Trash2, UserRound } from 'lucide-react'
+import { Copy, Link2, Pencil, Trash2, UserRound } from '../ui/icons.js'
 import { ContextMenu } from './ContextMenu.jsx'
 
 export function EntryContextMenu({ target, position, returnFocus, onClose, onEdit, onCopyPassword, onCopyEmail, onShare, onDelete }) {

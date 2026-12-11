@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from 'motion/react'
-import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy, ShieldCheck } from '../ui/icons.js'
 import { useState } from 'react'
 import { BiometricScanner } from './BiometricScanner.jsx'
 import { AuroraBackdrop, Beam } from '../ui/index.js'

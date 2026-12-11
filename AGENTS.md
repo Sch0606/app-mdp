@@ -99,7 +99,7 @@ une version maison : adaptez-le.
 - Pour ajouter un composant React Bits :
   1. `pnpm ui:add <Nom>` (variante JS + CSS ; `--dry-run` pour voir ce qui sera écrit) ;
   2. installer les dépendances signalées (`pnpm add …`) et remplacer `@hugeicons/*`
-     par `lucide-react`, l'unique jeu d'icônes du projet ;
+     par une icône de `components/ui/icons.js` (Reicon, poids Filled), l'unique jeu d'icônes du projet ;
   3. créer `components/ui/<Nom>.jsx` et l'exporter depuis `index.js` ;
   4. accorder ses classes dans `ui.css` (sélecteur à deux classes, car la CSS du
      composant est chargée après `ui.css`).

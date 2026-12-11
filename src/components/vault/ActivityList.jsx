@@ -1,4 +1,4 @@
-import { History, RotateCcw, Trash2, XCircle } from 'lucide-react'
+import { History, RotateCcw, Trash2, XCircle } from '../ui/icons.js'
 import { HoldToConfirm } from '../ui/index.js'
 
 const dateFormatter = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })

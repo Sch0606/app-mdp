@@ -1,4 +1,4 @@
-import { Copy, FileDown } from 'lucide-react'
+import { Copy, FileDown } from '../ui/icons.js'
 import { useEffect, useState } from 'react'
 import { downloadEmergencyKit, formatRecoveryKeyLines } from '../../lib/emergencyKit.js'
 import { Dialog } from './Dialog.jsx'

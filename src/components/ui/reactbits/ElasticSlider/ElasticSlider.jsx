@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Minus, Plus } from 'lucide-react';
+import { Minus, Plus } from '../../icons.js';
 import './ElasticSlider.css';
 
 const ROOT = 'elastic-slider';

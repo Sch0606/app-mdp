@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Check, ScanFace, X } from 'lucide-react'
+import { Check, ScanFace, X } from '../ui/icons.js'
 import { softSpring } from '../../motion/presets.js'
 
 const labels = {
