@@ -13,7 +13,7 @@ use aes_gcm::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::{rngs::OsRng, RngCore};
-use reqwest::{blocking::Client, header::CONTENT_TYPE};
+use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -162,7 +162,7 @@ pub fn share_entry(
     let endpoint = base
         .join("api/secrets")
         .map_err(|_| "Adresse du serveur de partage invalide.".to_string())?;
-    let response = Client::builder()
+    let response = crate::pq_tls::client_builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()

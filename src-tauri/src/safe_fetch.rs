@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use reqwest::{blocking::Client, header::CONTENT_TYPE, redirect::Policy};
+use reqwest::{header::CONTENT_TYPE, redirect::Policy};
 use url::Url;
 
 const MAX_REDIRECTS: usize = 4;
@@ -111,7 +111,7 @@ pub fn safe_get(
     let mut current = Url::parse(url).map_err(|_| "Adresse invalide.".to_string())?;
     for _ in 0..=MAX_REDIRECTS {
         let (host, address) = validate_target(&current)?;
-        let mut builder = Client::builder()
+        let mut builder = crate::pq_tls::client_builder()
             .redirect(Policy::none())
             .timeout(REQUEST_TIMEOUT)
             .connect_timeout(CONNECT_TIMEOUT)

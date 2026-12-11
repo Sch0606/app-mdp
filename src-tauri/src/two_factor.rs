@@ -10,7 +10,6 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use reqwest::blocking::Client;
 use serde_json::Value;
 
 const DIRECTORY_ENDPOINT: &str = "https://api.2fa.directory/v3/totp.json";
@@ -65,7 +64,7 @@ fn read_disk_cache(path: &Path, max_age: Option<Duration>) -> Option<Vec<String>
 }
 
 fn download() -> Result<Vec<String>, String> {
-    let response = Client::builder()
+    let response = crate::pq_tls::client_builder()
         .timeout(Duration::from_secs(10))
         .user_agent("Clave")
         .build()

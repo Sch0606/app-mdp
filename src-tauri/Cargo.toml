@@ -26,7 +26,9 @@ data-encoding = "2"
 csv = "1"
 quick-xml = "0.39"
 url = "2"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots-no-provider"] }
+# TLS post-quantique (X25519MLKEM768) : voir src/pq_tls.rs.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-biometry = "0.2"
 tauri-plugin-clipboard-manager = "2"
@@ -38,6 +40,7 @@ psl = "2"
 
 [dev-dependencies]
 tempfile = "3"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"

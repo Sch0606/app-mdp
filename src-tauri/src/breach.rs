@@ -11,7 +11,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use reqwest::blocking::Client;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
@@ -121,7 +120,7 @@ fn fetch_range(prefix: &str) -> Result<RangeMap, String> {
     if prefix.len() != PREFIX_LENGTH || !prefix.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("Préfixe de hachage invalide.".to_string());
     }
-    let client = Client::builder()
+    let client = crate::pq_tls::client_builder()
         .timeout(Duration::from_secs(8))
         .user_agent("Clave-password-manager")
         .build()
