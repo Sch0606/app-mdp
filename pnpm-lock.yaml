@@ -35,9 +35,6 @@ importers:
       border-beam:
         specifier: ^1.4.1
         version: 1.4.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
-      lucide-react:
-        specifier: ^1.30.0
-        version: 1.30.0(react@19.2.8)
       motion:
         specifier: ^15.0.2
         version: 15.0.2(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -47,6 +44,9 @@ importers:
       react-dom:
         specifier: ^19.2.8
         version: 19.2.8(react@19.2.8)
+      reicon-react:
+        specifier: ^1.2.7
+        version: 1.2.7(react@19.2.8)
     devDependencies:
       '@playwright/test':
         specifier: ^1.53.0
@@ -412,11 +412,6 @@ packages:
     resolution: {integrity: sha512-WkUDrojuJs0xkgGf2udWxa3yGBRxPtxUkB79i6aCZLRgc7PM8fZe9TosfPDcvEpQZbuFASnHYmRLBLUbmLOIIA==}
     engines: {node: '>= 12.0.0'}
 
-  lucide-react@1.30.0:
-    resolution: {integrity: sha512-tUIr2jXLbWpCkdtH8XP7P7YppM9ueWgTky99lpWDY6z5REs6B+O6ZQ3U5tHkUUY59ANyOv/PBcs8E4Fe3KO3eA==}
-    peerDependencies:
-      react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
-
   motion-dom@15.0.2:
     resolution: {integrity: sha512-fFpgpfgrANJ7Xp+MY7USe//PCHPXMsWOq7udKFP0qhNLsv8+r/vTm3qTMQZL5NWKNtxBltDUNvIA2UZMFCql9g==}
 
@@ -477,6 +472,11 @@ packages:
   react@19.2.8:
     resolution: {integrity: sha512-PWaYA1L/q9u2u7xYQi+Y3L3Yfnie7XyLeaJICV1MGD6LprsBxcAqGjYyr0eY3p+QdsA+x/Irkt4Qif8D63+Sbw==}
     engines: {node: '>=0.10.0'}
+
+  reicon-react@1.2.7:
+    resolution: {integrity: sha512-kQAKEUa0m731XJwR1BDWFHHVTdj308kkvy91+0ZFpXPmKJZZ98+cA1Kd/gPTnvofRv3iP2G04GWb6ID7I0tOmA==}
+    peerDependencies:
+      react: '>=16.8.0'
 
   rolldown@1.4.0:
     resolution: {integrity: sha512-Ta8smLdthVphb6Zmlyv4YisqDiIYDEbBq1YredOKKeZ2BiA20iQNdXH2Ox6k8y0g+sqH3JOu46rvnaU2MmO8nQ==}
@@ -755,10 +755,6 @@ snapshots:
       lightningcss-win32-arm64-msvc: 1.33.0
       lightningcss-win32-x64-msvc: 1.33.0
 
-  lucide-react@1.30.0(react@19.2.8):
-    dependencies:
-      react: 19.2.8
-
   motion-dom@15.0.2:
     dependencies:
       motion-utils: 15.0.0
@@ -801,6 +797,10 @@ snapshots:
       scheduler: 0.27.0
 
   react@19.2.8: {}
+
+  reicon-react@1.2.7(react@19.2.8):
+    dependencies:
+      react: 19.2.8
 
   rolldown@1.4.0:
     dependencies:

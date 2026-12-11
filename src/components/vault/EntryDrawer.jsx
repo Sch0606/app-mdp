@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Eye, EyeOff, Hash, KeyRound, Sparkles, X } from 'lucide-react'
+import { Eye, EyeOff, Hash, KeyRound, Sparkles, X } from '../ui/icons.js'
 import { useEffect, useRef, useState } from 'react'
 import { normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
 import { tauri } from '../../lib/tauri.js'

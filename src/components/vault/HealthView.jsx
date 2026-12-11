@@ -1,4 +1,4 @@
-import { AlertTriangle, CalendarClock, Copy, ExternalLink, Globe2, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
+import { AlertTriangle, CalendarClock, Copy, ExternalLink, Globe2, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion } from '../ui/icons.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage, tauri } from '../../lib/tauri.js'
 import { Card, CountUp } from '../ui/index.js'

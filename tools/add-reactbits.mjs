@@ -11,7 +11,7 @@
 // - écriture atomique : tout est écrit dans un dossier temporaire, puis renommé ;
 // - refuse d'écraser une copie existante sans --force, car ces fichiers portent des
 //   adaptations commentées « Adaptation Clave » ;
-// - signale les dépendances npm déclarées et les imports d'icônes à convertir vers lucide-react.
+// - signale les dépendances npm déclarées et les imports d'icônes à convertir vers components/ui/icons.js.
 
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -71,7 +71,7 @@ async function addComponent(name, have) {
   console.log(`\n${name}`)
   files.forEach((file) => console.log(`  ${dryRun ? 'écrirait' : 'écrit'} src/components/ui/reactbits/${name}/${file.name}`))
   if (missing.length) console.log(`  dépendances à installer : pnpm add ${missing.join(' ')}`)
-  if (iconFiles.length) console.log(`  à adapter : remplacer @hugeicons par lucide-react dans ${iconFiles.join(', ')}`)
+  if (iconFiles.length) console.log(`  à adapter : remplacer @hugeicons par components/ui/icons.js dans ${iconFiles.join(', ')}`)
   if (dryRun) return
 
   const temp = `${target}.tmp-${process.pid}`

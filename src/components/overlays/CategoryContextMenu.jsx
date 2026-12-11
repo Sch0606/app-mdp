@@ -1,4 +1,4 @@
-import { Pencil, Trash2 } from 'lucide-react'
+import { Pencil, Trash2 } from '../ui/icons.js'
 import { ContextMenu } from './ContextMenu.jsx'
 
 export function CategoryContextMenu({ target, position, returnFocus, onClose, onRename, onDelete }) {

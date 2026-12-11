@@ -1,4 +1,4 @@
-import { ShieldCheck } from 'lucide-react'
+import { ShieldCheck } from '../ui/icons.js'
 import { memo, useEffect, useState } from 'react'
 
 const pendingAudit = { weak: 0, reused: 0, stale: 0, score: 100, label: 'Analyse', averageStrength: 100, total: 0 }

@@ -1,5 +1,5 @@
 import { motion } from 'motion/react'
-import { FolderKey, LockKeyhole, Plus, Settings, ShieldCheck } from 'lucide-react'
+import { FolderKey, LockKeyhole, Plus, Settings, ShieldCheck } from '../ui/icons.js'
 import { memo } from 'react'
 import { spring } from '../../motion/presets.js'
 

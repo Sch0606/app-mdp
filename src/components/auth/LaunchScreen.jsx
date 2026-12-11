@@ -1,5 +1,5 @@
 import { motion, useReducedMotion } from 'motion/react'
-import { ShieldCheck } from 'lucide-react'
+import { ShieldCheck } from '../ui/icons.js'
 import { motionProps } from '../../motion/presets.js'
 import { DecryptedText, ShinyText } from '../ui/index.js'
 

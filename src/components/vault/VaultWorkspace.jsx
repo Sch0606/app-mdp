@@ -1,4 +1,4 @@
-import { Hash, LockKeyhole, Plus, Search, SlidersHorizontal, Star } from 'lucide-react'
+import { Hash, LockKeyhole, Plus, Search, SlidersHorizontal, Star } from '../ui/icons.js'
 import { memo, useCallback, useMemo } from 'react'
 import { collectTags, filterEntries } from '../../lib/security.js'
 import { EntryList } from './EntryList.jsx'
