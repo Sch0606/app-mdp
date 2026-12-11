@@ -19,6 +19,7 @@ export function installDemoTauri({ locked = false } = {}) {
     ],
   }
   let auth = { configured: true, unlocked: !locked, recovery_configured: true }
+  let autofill = { enabled: true, running: true, port: 32191, token: 'demo-pairing-token-1234', desktopEnabled: false, desktopSupported: true, desktopNeedsPermission: false, desktopPlatform: 'windows' }
   const listeners = new Map()
 
   const invoke = async (command, args = {}) => {
@@ -34,6 +35,9 @@ export function installDemoTauri({ locked = false } = {}) {
       case 'lock': auth = { ...auth, unlocked: false }; return structuredClone(auth)
       case 'verrouillage_systeme_status': return { supported: true, onSessionLock: true, onSleep: true }
       case 'protection_ecran_status': return { supported: true, enabled: true }
+      case 'autofill_status': return structuredClone(autofill)
+      case 'set_autofill_enabled': autofill = { ...autofill, enabled: args.enabled }; return structuredClone(autofill)
+      case 'set_desktop_autofill_enabled': autofill = { ...autofill, desktopEnabled: args.enabled }; return structuredClone(autofill)
       case 'verifier_fuites': return { compromised: [{ categorie: 'Perso', index: 1, count: 9_659_365 }], checked: 6, requests: 6 }
       case 'generer_totp': {
         const step = Math.floor(Date.now() / 30_000)

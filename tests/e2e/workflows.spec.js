@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
       { categorie: 'Perso', action: 'modified', entry: { ...vault.Perso[0], plateforme: 'Google recent' }, timestamp: 1_990_000, entry_index: 0 },
     ]
     const trash = [{ categorie: 'Perso', entry: { ...vault.Perso[0], plateforme: 'Compte supprimé' }, timestamp: 1_950_000 }]
-    let autofill = { enabled: false, running: true, port: 32191, token: 'pairing-token-initial' }
+    let autofill = { enabled: false, running: true, port: 32191, token: 'pairing-token-initial', desktopEnabled: false, desktopSupported: true, desktopNeedsPermission: false, desktopPlatform: 'linux' }
     const eventListeners = new Map()
     window.__calls = []
     window.open = (url) => { window.__opened = url }
@@ -46,6 +46,10 @@ test.beforeEach(async ({ page }) => {
       if (command === 'autofill_status') return structuredClone(autofill)
       if (command === 'set_autofill_enabled') {
         autofill = { ...autofill, enabled: args.enabled }
+        return structuredClone(autofill)
+      }
+      if (command === 'set_desktop_autofill_enabled') {
+        autofill = { ...autofill, desktopEnabled: args.enabled }
         return structuredClone(autofill)
       }
       if (command === 'rotate_autofill_token') {
@@ -165,12 +169,17 @@ test('active et appaire uniquement l extension navigateur', async ({ page }) => 
   await page.locator('#copy-autofill-token').click()
   await expect.poll(() => page.evaluate(() => window.__copied)).toBe('pairing-token-initial')
   await page.locator('#rotate-autofill-token').click()
+  await expect(page.getByText('BETA', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Sous Wayland, les suggestions s’affichent au centre/)).toBeVisible()
+  await page.locator('#toggle-desktop-autofill').check()
+  await expect(page.locator('#toggle-desktop-autofill')).toBeChecked()
 
   const calls = await page.evaluate(() => window.__calls.filter((call) => call.command.startsWith('autofill') || call.command.includes('autofill')))
   expect(calls.map((call) => call.command)).toEqual(expect.arrayContaining([
     'autofill_status',
     'set_autofill_enabled',
     'rotate_autofill_token',
+    'set_desktop_autofill_enabled',
   ]))
 })
 

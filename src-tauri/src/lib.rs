@@ -1,4 +1,5 @@
 mod autofill;
+mod desktop_autofill;
 #[cfg(any(target_os = "macos", test))]
 mod biometry_errors;
 mod breach;
@@ -113,6 +114,44 @@ fn set_autofill_enabled(
 #[tauri::command]
 fn rotate_autofill_token(state: State<AutofillRuntime>) -> Result<AutofillStatus, String> {
     state.rotate_token()
+}
+
+#[tauri::command]
+fn set_desktop_autofill_enabled(
+    app: AppHandle,
+    state: State<AutofillRuntime>,
+    enabled: bool,
+) -> Result<AutofillStatus, String> {
+    let status = state.set_desktop_enabled(enabled)?;
+    if !enabled {
+        desktop_autofill::hide_popup(&app);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+fn suggestion_application(
+    state: State<desktop_autofill::DesktopAutofill>,
+) -> Option<desktop_autofill::DesktopSuggestion> {
+    state.suggestion()
+}
+
+#[tauri::command]
+async fn remplir_application(app: AppHandle, category: String, index: usize) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || desktop_autofill::fill(&app, &category, index))
+        .await
+        .map_err(|_| "Le remplissage n’a pas pu se terminer.".to_string())?
+}
+
+#[tauri::command]
+fn ignorer_application(app: AppHandle) {
+    desktop_autofill::hide_popup(&app);
+}
+
+#[tauri::command]
+fn ouvrir_clave_depuis_application(app: AppHandle) {
+    desktop_autofill::hide_popup(&app);
+    show_main_window(&app);
 }
 
 #[derive(serde::Serialize)]
@@ -1581,6 +1620,8 @@ pub fn run() {
                 unlock_guard: Mutex::new(UnlockGuard::default()),
             });
             app.manage(autofill_runtime);
+            app.manage(desktop_autofill::DesktopAutofill::default());
+            desktop_autofill::start(app.handle().clone());
 
             let system_lock_runtime =
                 SystemLockRuntime::new(app_dir.join("system_lock.json"), store.clone());
@@ -1682,6 +1723,11 @@ pub fn run() {
             autofill_status,
             set_autofill_enabled,
             rotate_autofill_token,
+            set_desktop_autofill_enabled,
+            suggestion_application,
+            remplir_application,
+            ignorer_application,
+            ouvrir_clave_depuis_application,
             verifier_fuites,
             domaines_2fa,
             partager_acces,

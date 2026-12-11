@@ -100,12 +100,23 @@ pub struct AutofillStatus {
     pub running: bool,
     pub port: u16,
     pub token: String,
+    /// Suggestions dans les champs des applications de bureau (BETA).
+    pub desktop_enabled: bool,
+    /// Faux sur les systèmes où ce remplissage n’existe pas encore.
+    pub desktop_supported: bool,
+    /// Vrai tant que le système n’a pas autorisé Clave (macOS : Accessibilité).
+    pub desktop_needs_permission: bool,
+    /// `windows`, `macos` ou `linux` : adapte les explications de l’interface.
+    pub desktop_platform: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AutofillConfig {
     enabled: bool,
     token: String,
+    #[serde(default)]
+    desktop_enabled: bool,
 }
 
 #[derive(Clone)]
@@ -224,7 +235,7 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// Hôte d’une entrée du coffre (le schéma n’est pas imposé : une entrée saisie
 /// sans `https://` reste utilisable, mais seule une page HTTPS pourra la recevoir).
-fn normalized_host(value: &str) -> Result<String, String> {
+pub(crate) fn normalized_host(value: &str) -> Result<String, String> {
     let trimmed = value.trim();
     let with_scheme = if trimmed.contains("://") {
         trimmed.to_string()
@@ -279,7 +290,7 @@ fn registrable_domain(host: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn site_key(host: &str) -> Option<String> {
+pub(crate) fn site_key(host: &str) -> Option<String> {
     let domain = registrable_domain(host)?;
     Some(
         SIGN_IN_ALIASES
@@ -386,7 +397,7 @@ fn canonical_candidate_origin(value: &str) -> Result<(String, String), String> {
 }
 
 /// Nom de service ramené à ses lettres et chiffres (« Epic Games » → « epicgames »).
-fn compact_name(value: &str) -> String {
+pub(crate) fn compact_name(value: &str) -> String {
     value
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -624,6 +635,7 @@ impl AutofillRuntime {
             .unwrap_or_else(|| AutofillConfig {
                 enabled: false,
                 token: fresh_token(),
+                desktop_enabled: false,
             });
         let runtime = Self {
             config_path,
@@ -646,7 +658,38 @@ impl AutofillRuntime {
             running: self.running.load(Ordering::Relaxed),
             port: AUTOFILL_PORT,
             token: config.token.clone(),
+            desktop_enabled: config.desktop_enabled
+                && crate::desktop_autofill::SUPPORTED,
+            desktop_supported: crate::desktop_autofill::SUPPORTED,
+            desktop_needs_permission: config.desktop_enabled
+                && crate::desktop_autofill::needs_permission(false),
+            desktop_platform: std::env::consts::OS,
         })
+    }
+
+    pub fn desktop_enabled(&self) -> bool {
+        crate::desktop_autofill::SUPPORTED
+            && self.config.lock().is_ok_and(|config| config.desktop_enabled)
+    }
+
+    pub fn set_desktop_enabled(&self, enabled: bool) -> Result<AutofillStatus, String> {
+        if enabled && !crate::desktop_autofill::SUPPORTED {
+            return Err("Le remplissage des applications n’est pas encore disponible sur ce système.".to_string());
+        }
+        self.config
+            .lock()
+            .map_err(|_| "Configuration de remplissage indisponible.".to_string())?
+            .desktop_enabled = enabled;
+        self.persist()?;
+        if enabled {
+            // macOS : affiche la demande d’accès à l’accessibilité si besoin.
+            crate::desktop_autofill::needs_permission(true);
+        }
+        self.status()
+    }
+
+    pub fn store(&self) -> &Arc<Mutex<PasswordStore>> {
+        &self.store
     }
 
     pub fn set_enabled(&self, enabled: bool) -> Result<AutofillStatus, String> {
