@@ -3,8 +3,9 @@
 // l'importe que sous `import.meta.env.DEV`.
 
 export function installDemoTauri({ locked = false } = {}) {
-  const now = Date.now()
-  const day = 86_400_000
+  // Le coffre stocke ses dates en secondes.
+  const now = Math.floor(Date.now() / 1000)
+  const day = 86_400
   const vault = {
     Perso: [
       { plateforme: 'GitHub', email: 'dev@example.fr', mdp: 'Long-secret-42!Unique', site: 'https://github.com', notes: 'Compte principal', totp_secret: 'JBSWY3DPEHPK3PXP', tags: ['dev'], favorite: true, updated_at: now - 2 * day },
@@ -34,10 +35,14 @@ export function installDemoTauri({ locked = false } = {}) {
       case 'verrouillage_systeme_status': return { supported: true, onSessionLock: true, onSleep: true }
       case 'protection_ecran_status': return { supported: true, enabled: true }
       case 'verifier_fuites': return { compromised: [{ categorie: 'Perso', index: 1, count: 9_659_365 }], checked: 6, requests: 6 }
+      case 'generer_totp': {
+        const step = Math.floor(Date.now() / 30_000)
+        return { code: String((step * 7919) % 1_000_000).padStart(6, '0'), remaining: 30 - Math.floor(Date.now() / 1000) % 30 }
+      }
       case 'charger_historique':
       case 'charger_corbeille': return []
       case 'ajouter':
-        ;(vault[args.categorie] ||= []).push({ plateforme: args.plateforme, email: args.email, mdp: args.mdp, site: args.site, notes: args.notes, totp_secret: args.totpSecret, tags: args.tags, updated_at: Date.now() })
+        ;(vault[args.categorie] ||= []).push({ plateforme: args.plateforme, email: args.email, mdp: args.mdp, site: args.site, notes: args.notes, totp_secret: args.totpSecret, tags: args.tags, updated_at: Math.floor(Date.now() / 1000) })
         return undefined
       default: return undefined
     }

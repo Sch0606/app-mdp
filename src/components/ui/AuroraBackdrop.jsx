@@ -16,8 +16,9 @@ export function AuroraBackdrop() {
         color2={light ? '#8fd3bb' : '#74d8b6'}
         speed={reduced ? 0 : 0.35}
         brightness={light ? 1 : 0.9}
-        bandHeight={0.42}
-        bandSpread={0.9}
+        bandHeight={0.55}
+        bandSpread={1.35}
+        tilt={-0.18}
         noiseAmplitude={0.8}
         spectrum={0}
         enableMouseInteraction={false}

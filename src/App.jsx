@@ -19,6 +19,7 @@ const ShareDialog = lazy(() => import('./components/overlays/ShareDialog.jsx').t
 const RecoveryKitDialog = lazy(() => import('./components/overlays/RecoveryKitDialog.jsx').then((module) => ({ default: module.RecoveryKitDialog })))
 const ImportPreviewDialog = lazy(() => import('./components/overlays/ImportPreviewDialog.jsx').then((module) => ({ default: module.ImportPreviewDialog })))
 const EntryDrawer = lazy(() => import('./components/vault/EntryDrawer.jsx').then((module) => ({ default: module.EntryDrawer })))
+const EntryDetail = lazy(() => import('./components/vault/EntryDetail.jsx').then((module) => ({ default: module.EntryDetail })))
 const SettingsView = lazy(() => import('./components/settings/SettingsView.jsx').then((module) => ({ default: module.SettingsView })))
 const VaultWorkspace = lazy(() => import('./components/vault/VaultWorkspace.jsx').then((module) => ({ default: module.VaultWorkspace })))
 
@@ -403,6 +404,7 @@ export function App() {
           }],
         }
         dispatch({ type: 'load', categories: next })
+        dispatch({ type: 'select-entry', entry: { category, index: next[category].length - 1 } })
         showToast('Accès ajouté.')
       } else {
         await tauri.invoke('modifier', { ...payload, index })
@@ -411,6 +413,7 @@ export function App() {
           ? { ...entry, ...payload, categorie: undefined, totp_secret: payload.totpSecret, icon_url: payload.iconUrl, updated_at: Math.floor(Date.now() / 1000) }
           : entry)
         dispatch({ type: 'load', categories: { ...vault.categories, [category]: entries } })
+        dispatch({ type: 'select-entry', entry: { category, index } })
         showToast('Accès modifié.')
       }
       setDrawer(null)
@@ -431,6 +434,9 @@ export function App() {
   async function deleteEntry(target) {
     const session = sessionGeneration.current
     setEntryMenu(null)
+    setDrawer(null)
+    setShareTarget(null)
+    dispatch({ type: 'select-entry', entry: null })
     setCommandOpen(false)
     try {
       const result = await tauri.invoke('supprimer_acces', { categorie: target.category, index: target.index })
@@ -559,6 +565,7 @@ export function App() {
     clearTimeout(inactivityTimer.current)
     clearTimeout(biometricResetTimer.current)
     setDrawer(null)
+    setShareTarget(null)
     setEntryMenu(null)
     setCategoryMenu(null)
     setCategoryDialog(null)
@@ -856,15 +863,38 @@ export function App() {
       }
       case 'new-entry': {
         const entry = payload?.generate ? { mdp: await generatePassword() } : null
+        dispatch({ type: 'set-view', view: 'access' })
+        dispatch({ type: 'select-entry', entry: null })
+        setShareTarget(null)
         setDrawer({ category: vault.activeCategory, index: null, entry })
         break
       }
-      case 'edit-entry': setDrawer({ category: payload.category, index: payload.index, entry: payload }); break
+      case 'edit-entry':
+        if (payload.category !== vault.activeCategory) dispatch({ type: 'select-category', category: payload.category })
+        dispatch({ type: 'set-view', view: 'access' })
+        dispatch({ type: 'select-entry', entry: payload })
+        setShareTarget(null)
+        setDrawer({ category: payload.category, index: payload.index, entry: payload })
+        break
+      case 'select-entry':
+        setDrawer(null)
+        setShareTarget(null)
+        dispatch({ type: 'select-entry', entry: payload })
+        if (payload) tauri.invoke('marquer_consulte', { categorie: payload.category, index: payload.index }).catch(() => {})
+        break
+      case 'share-entry': setDrawer(null); setShareTarget(payload); break
+      case 'delete-entry': await deleteEntry(payload); break
+      case 'open-site': {
+        // Uniquement une adresse http(s) normalisée, jamais la saisie brute.
+        const site = normalizeSiteUrl(payload.site)
+        if (site) await tauri.openUrl(site).catch(() => window.open(site, '_blank', 'noopener,noreferrer'))
+        break
+      }
       case 'change-password-on-site': {
         try {
           const url = await tauri.invoke('url_changement_mot_de_passe', { site: payload.site })
           await tauri.openUrl(url)
-          setDrawer({ category: payload.category, index: payload.index, entry: payload })
+          await handleVaultAction('edit-entry', payload)
           showToast(url.includes('/.well-known/change-password')
             ? 'Le site est ouvert. Changez-y votre mot de passe, puis enregistrez le nouveau dans Clave.'
             : 'Ce site ne publie pas de page de changement : sa page d’accueil a été ouverte.')
@@ -957,6 +987,7 @@ export function App() {
     if (!entry) return
     if (action === 'edit') {
       dispatch({ type: 'select-category', category: entry.category })
+      dispatch({ type: 'select-entry', entry })
       setDrawer({ category: entry.category, index: entry.index, entry })
       setCommandOpen(false)
       tauri.invoke('marquer_consulte', { categorie: entry.category, index: entry.index }).catch(() => {})
@@ -988,7 +1019,25 @@ export function App() {
     }
   }
 
+  // Précharge l'espace de travail pendant que l'écran de verrouillage est affiché :
+  // au déverrouillage, il apparaît sans écran vide intermédiaire.
+  useEffect(() => {
+    if (phase !== 'locked') return
+    const idle = window.requestIdleCallback || ((callback) => setTimeout(callback, 300))
+    idle(() => {
+      import('./components/vault/VaultWorkspace.jsx')
+      import('./components/vault/EntryDetail.jsx')
+    })
+  }, [phase])
+
   const stableVaultAction = useEventCallback(handleVaultAction)
+  const knownTags = useMemo(() => [...new Set(Object.values(vault.categories).flat().flatMap((entry) => entry.tags || []))].sort(), [vault.categories])
+  const selectedEntry = vault.selected ? vault.categories[vault.selected.category]?.[vault.selected.index] : null
+  const detailPane = drawer
+    ? <EntryDrawer key={`edit-${drawer.category}-${drawer.index ?? 'new'}`} open entry={drawer.entry} knownTags={knownTags} onClose={() => setDrawer(null)} onSave={saveEntry} onGenerate={generatePassword} />
+    : selectedEntry
+      ? <EntryDetail key={`view-${vault.selected.category}-${vault.selected.index}`} entry={{ ...selectedEntry, category: vault.selected.category, index: vault.selected.index }} onAction={stableVaultAction} />
+      : null
   const menuTarget = entryMenu?.target
   const commandEntries = useMemo(() => allEntries(vault.categories), [vault.categories])
 
@@ -1017,7 +1066,7 @@ export function App() {
               {screen === 'vault' ? (
                 <motion.div key="vault-screen" {...motionProps(reduced)}>
                   <Suspense fallback={null}>
-                    <VaultWorkspace state={vault} activityItems={activityItems[vault.view] || emptyActivityItems} showToolbarLock={preferences.showToolbarLock} onAction={stableVaultAction} />
+                    <VaultWorkspace state={vault} activityItems={activityItems[vault.view] || emptyActivityItems} showToolbarLock={preferences.showToolbarLock} detail={detailPane} onAction={stableVaultAction} />
                   </Suspense>
                 </motion.div>
               ) : (
@@ -1045,22 +1094,15 @@ export function App() {
       </AnimatePresence>
 
       <Suspense fallback={null}>
-      <EntryDrawer
-        open={Boolean(drawer)}
-        entry={drawer?.entry}
-        onClose={() => setDrawer(null)}
-        onSave={saveEntry}
-        onGenerate={generatePassword}
-      />
       <EntryContextMenu
         target={menuTarget}
         position={entryMenu?.position || { x: 0, y: 0 }}
         returnFocus={entryMenu?.returnFocus}
         onClose={() => setEntryMenu(null)}
-        onEdit={() => { setDrawer({ category: menuTarget.category, index: menuTarget.index, entry: menuTarget }); setEntryMenu(null) }}
+        onEdit={() => { handleVaultAction('edit-entry', menuTarget); setEntryMenu(null) }}
         onCopyPassword={() => { copySecure(menuTarget.mdp, 'Mot de passe copié.'); setEntryMenu(null) }}
         onCopyEmail={() => { copySecure(menuTarget.email, 'Identifiant copié.'); setEntryMenu(null) }}
-        onShare={() => { setShareTarget(menuTarget); setEntryMenu(null) }}
+        onShare={() => { handleVaultAction('select-entry', menuTarget); setShareTarget(menuTarget); setEntryMenu(null) }}
         onDelete={() => deleteEntry(menuTarget)}
       />
       <CategoryContextMenu

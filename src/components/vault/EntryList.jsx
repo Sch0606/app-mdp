@@ -1,125 +1,50 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Copy, Ellipsis, KeyRound, ShieldCheck, Star } from '../ui/icons.js'
+import { Check, Copy, Ellipsis, KeyRound, Star } from '../ui/icons.js'
 import { memo, useEffect, useState } from 'react'
-import { tauri } from '../../lib/tauri.js'
+import { EntryAvatar, TotpCode } from './entryParts.jsx'
+import { TagChip } from './TagChip.jsx'
+import { useFlash } from '../../hooks/useFlash.js'
 
-const iconCache = new Map()
-
-function initials(value = '') {
-  return value.trim().slice(0, 2).toUpperCase() || '--'
-}
-
-function formatTotp(code = '') {
-  return code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code
-}
-
-function EntryAvatar({ entry }) {
-  const [failed, setFailed] = useState(false)
-  const [resolvedIcon, setResolvedIcon] = useState('')
-
-  useEffect(() => {
-    setFailed(false)
-    setResolvedIcon('')
-    if (entry.icon_url || !entry.site) return undefined
-    let active = true
-    const cacheKey = `${entry.site}\u0000${entry.plateforme}`
-    let request = iconCache.get(cacheKey)
-    if (!request) {
-      request = tauri.invoke('resoudre_icone_site', { site: entry.site, service: entry.plateforme })
-        .then((result) => result?.iconUrl || '')
-        .catch(() => '')
-      iconCache.set(cacheKey, request)
-    }
-    request
-      .then((result) => {
-        if (active) setResolvedIcon(result)
-      })
-    return () => { active = false }
-  }, [entry.icon_url, entry.plateforme, entry.site])
-
-  const iconUrl = entry.icon_url || resolvedIcon
-  if (iconUrl && !failed) {
-    return (
-      <span className="entry-avatar entry-avatar-with-image">
-        <img className="entry-avatar-image" src={iconUrl} alt="" onError={() => setFailed(true)} />
-      </span>
-    )
-  }
-  return <span className="entry-avatar">{initials(entry.plateforme)}</span>
-}
-
-function TotpCode({ entry, onCopy }) {
-  const [totp, setTotp] = useState(null)
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
-
-  useEffect(() => {
-    let active = true
-    let refreshTimer
-    let tickTimer
-
-    async function refresh() {
-      try {
-        const result = await tauri.invoke('generer_totp', { secret: entry.totp_secret })
-        if (!active) return
-        const current = Math.floor(Date.now() / 1000)
-        setNow(current)
-        setTotp({ ...result, expiresAt: current + Math.max(Number(result?.remaining) || 0, 1) })
-        refreshTimer = setTimeout(refresh, Math.max(Number(result?.remaining) || 30, 1) * 1000)
-      } catch (_) {
-        if (active) refreshTimer = setTimeout(refresh, 30000)
-      }
-    }
-
-    refresh()
-    tickTimer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
-    return () => {
-      active = false
-      clearTimeout(refreshTimer)
-      clearInterval(tickTimer)
-    }
-  }, [entry.totp_secret])
-
-  const remaining = Math.max(0, (totp?.expiresAt || now) - now)
-  return (
-    <button className="entry-totp-code" type="button" onClick={() => onCopy(entry)} aria-label={`Copier le code temporaire de ${entry.plateforme}`} title="Copier le code temporaire">
-      <ShieldCheck className="entry-totp-shield" size={17} strokeWidth={2.2} />
-      <span className="entry-totp-pill">{formatTotp(totp?.code) || '2FA'}</span>
-      <small>{remaining} s</small>
-    </button>
-  )
-}
-
-const EntryRow = memo(function EntryRow({ entry, strength, reduced, animationIndex, onEdit, onCopy, onFavorite, onTotp, onMenu }) {
-  const entryKey = `${entry.category}-${entry.index}`
+const EntryRow = memo(function EntryRow({ entry, strength, reduced, animationIndex, selected, copied, onSelect, onEdit, onCopy, onFavorite, onTotp, onMenu }) {
   return (
     <motion.article
-      className="entry-row"
+      layout={reduced ? false : 'position'}
+      className={`entry-row${selected ? ' selected' : ''}`}
       data-category={entry.category}
       data-index={entry.index}
+      aria-current={selected ? 'true' : undefined}
       initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -3 }}
-      transition={{ duration: reduced ? 0.01 : 0.18, delay: reduced ? 0 : Math.min(animationIndex, 9) * 0.018 }}
+      exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.98, transition: { duration: 0.12 } }}
+      transition={{ duration: reduced ? 0.01 : 0.22, ease: [0.22, 1, 0.36, 1], delay: reduced ? 0 : Math.min(animationIndex, 10) * 0.016 }}
       onContextMenu={(event) => { event.preventDefault(); onMenu(event, entry) }}
       onDoubleClick={() => onEdit(entry)}
     >
+      {selected && <motion.span className="entry-row-selection" layoutId={reduced ? undefined : 'entry-row-selection'} transition={{ type: 'spring', stiffness: 520, damping: 42 }} aria-hidden="true" />}
+      <button className="entry-open" type="button" onClick={() => onSelect(entry)} aria-label={`Afficher ${entry.plateforme}`} />
       <EntryAvatar entry={entry} />
       <div className="entry-summary">
         <strong>{entry.plateforme}</strong>
         <span className="entry-meta">
           <span>{entry.email || 'Sans identifiant'}</span>
           <span className={`strength-badge ${strength?.level || 'medium'}`}>{strength?.label || 'Analyse'}</span>
-          {entry.tags?.slice(0, 3).map((tag) => <span className="entry-tag" key={tag}>#{tag}</span>)}
-          {entry.tags?.length > 3 && <span className="entry-tag">+{entry.tags.length - 3}</span>}
+          {entry.tags?.slice(0, 2).map((tag) => <TagChip key={tag} tag={tag} className="entry-tag" />)}
+          {entry.tags?.length > 2 && <span className="entry-tag entry-tag-more">+{entry.tags.length - 2}</span>}
         </span>
       </div>
-      {entry.totp_secret ? <TotpCode entry={entry} onCopy={onTotp} /> : <span className="entry-totp-spacer" />}
+      {entry.totp_secret ? <TotpCode entry={entry} onCopy={onTotp} /> : null}
       <div className="entry-actions">
-        <button className={`entry-favorite${entry.favorite ? ' active' : ''}`} type="button" onClick={() => onFavorite(entry)} aria-label={entry.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'} title={entry.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}>
-          <Star size={17} weight={entry.favorite ? 'Filled' : 'Outline'} />
+        <button className={`entry-favorite${entry.favorite ? ' active' : ''}`} type="button" onClick={() => onFavorite(entry)} aria-label={entry.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'} aria-pressed={Boolean(entry.favorite)} title={entry.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}>
+          <motion.span key={entry.favorite ? 'on' : 'off'} initial={reduced || !entry.favorite ? false : { scale: 0.4, rotate: -30 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: 'spring', stiffness: 600, damping: 18 }}>
+            <Star size={17} weight={entry.favorite ? 'Filled' : 'Outline'} />
+          </motion.span>
         </button>
-        <button className="entry-copy icon-button" type="button" onClick={() => onCopy(entry.mdp, 'Mot de passe copié.')} aria-label={`Copier le mot de passe de ${entry.plateforme}`} title="Copier le mot de passe">
-          <Copy size={17} />
+        <button className={`entry-copy icon-button${copied ? ' is-done' : ''}`} type="button" onClick={() => onCopy(entry.mdp, 'Mot de passe copié.', entry)} aria-label={`Copier le mot de passe de ${entry.plateforme}`} title="Copier le mot de passe">
+          <AnimatePresence mode="popLayout" initial={false}>
+            <motion.span key={copied ? 'done' : 'copy'} initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6 }} transition={{ duration: reduced ? 0 : 0.14 }}>
+              {copied ? <Check size={17} /> : <Copy size={17} />}
+            </motion.span>
+          </AnimatePresence>
         </button>
         <button className="entry-more icon-button" type="button" onClick={(event) => onMenu(event, entry)} aria-label={`Actions pour ${entry.plateforme}`} title="Actions">
           <Ellipsis size={19} />
@@ -129,8 +54,13 @@ const EntryRow = memo(function EntryRow({ entry, strength, reduced, animationInd
   )
 })
 
-export function EntryList({ entries, strengthEntries = entries, onEdit, onCopy, onFavorite, onTotp, onMenu, onNew }) {
+export function EntryList({ entries, strengthEntries = entries, selected, onSelect, onEdit, onCopy, onFavorite, onTotp, onMenu, onNew }) {
   const reduced = useReducedMotion()
+  const [copiedKey, flashCopied] = useFlash()
+  const copy = (value, message, entry) => {
+    onCopy(value, message)
+    if (entry) flashCopied(`${entry.category}-${entry.index}`)
+  }
   const [strengths, setStrengths] = useState(new Map())
 
   useEffect(() => {
@@ -161,7 +91,7 @@ export function EntryList({ entries, strengthEntries = entries, onEdit, onCopy, 
 
   return (
     <div id="liste-mdp" className="entry-list">
-      <AnimatePresence initial={false}>
+      <AnimatePresence initial={false} mode="popLayout">
         {entries.map((entry, visibleIndex) => {
           const totpKey = `${entry.category}-${entry.index}`
           const strength = strengths.get(totpKey)
@@ -172,8 +102,11 @@ export function EntryList({ entries, strengthEntries = entries, onEdit, onCopy, 
               strength={strength}
               reduced={reduced}
               animationIndex={visibleIndex}
+              selected={selected?.category === entry.category && selected?.index === entry.index}
+              copied={copiedKey === totpKey}
+              onSelect={onSelect}
               onEdit={onEdit}
-              onCopy={onCopy}
+              onCopy={copy}
               onFavorite={onFavorite}
               onTotp={onTotp}
               onMenu={onMenu}

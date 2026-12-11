@@ -4,6 +4,8 @@ export const initialVaultState = Object.freeze({
   query: '',
   filter: 'all',
   view: 'access',
+  // Accès affiché dans la fiche de droite : { category, index } ou null.
+  selected: null,
 })
 
 export function vaultReducer(state, action) {
@@ -15,11 +17,16 @@ export function vaultReducer(state, action) {
       const activeCategory = Object.hasOwn(categories, state.activeCategory)
         ? state.activeCategory
         : Object.keys(categories)[0]
-      return { ...state, categories, activeCategory }
+      const selected = state.selected
+        && activeCategory === state.selected.category
+        && categories[state.selected.category]?.[state.selected.index]
+        ? state.selected
+        : null
+      return { ...state, categories, activeCategory, selected }
     }
     case 'select-category':
       return Object.hasOwn(state.categories, action.category)
-        ? { ...state, activeCategory: action.category, view: 'access', query: '', filter: 'all' }
+        ? { ...state, activeCategory: action.category, view: 'access', query: '', filter: 'all', selected: null }
         : state
     case 'set-query':
       return { ...state, query: action.query }
@@ -27,6 +34,8 @@ export function vaultReducer(state, action) {
       return { ...state, filter: action.filter }
     case 'set-view':
       return { ...state, view: action.view }
+    case 'select-entry':
+      return { ...state, selected: action.entry ? { category: action.entry.category, index: action.entry.index } : null }
     case 'reset':
       return initialVaultState
     default:

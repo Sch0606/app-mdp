@@ -15,6 +15,14 @@ function AuthBrand() {
   )
 }
 
+// L'écran entier (aurore comprise) s'efface au déverrouillage : rien ne reste affiché
+// derrière l'espace de travail.
+function shellMotion(reduced) {
+  return reduced
+    ? { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: 0.01 } }
+    : { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0, scale: 1.015, transition: { duration: 0.22, ease: [0.4, 0, 1, 1] } }, transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] } }
+}
+
 export function LockScreen({ configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
   const reduced = useReducedMotion()
   const [password, setPassword] = useState('')
@@ -45,9 +53,9 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
 
   if (recovering) {
     return (
-      <main className="auth-shell">
+      <motion.main className="auth-shell" {...shellMotion(reduced)}>
         <AuroraBackdrop />
-        <Beam active={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
+        <Beam active busy={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
           <AuthBrand />
           <div className="auth-heading">
             <p>Kit de secours</p>
@@ -78,14 +86,14 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
           </form>
         </motion.section></Beam>
         <p className="auth-footnote">Votre clé de récupération restera valable ensuite.</p>
-      </main>
+      </motion.main>
     )
   }
 
   return (
-    <main className="auth-shell">
+    <motion.main className="auth-shell" {...shellMotion(reduced)}>
         <AuroraBackdrop />
-      <Beam active={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
+      <Beam active busy={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
         <AuthBrand />
         <div className="auth-heading">
           <h1>{configured ? 'Déverrouiller Clave' : 'Créer votre coffre'}</h1>
@@ -131,6 +139,6 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
         </form>
       </motion.section></Beam>
       <p className="auth-footnote">Vos mots de passe restent sur cet appareil.</p>
-    </main>
+    </motion.main>
   )
 }
