@@ -16,7 +16,8 @@
     "icons": "tauri icon src-tauri/icons/icon.png",
     "check": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:e2e": "playwright test",
-    "test:unit": "node --test tests/unit/*.test.js"
+    "test:unit": "node --test tests/unit/*.test.js",
+    "ui:add": "node tools/add-reactbits.mjs"
   },
   "dependencies": {
     "@fontsource/geist-sans": "^5.3.0",
