@@ -1,7 +1,8 @@
-import { motion, useReducedMotion } from 'framer-motion'
+import { motion, useReducedMotion } from 'motion/react'
 import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { BiometricScanner } from './BiometricScanner.jsx'
+import { AuroraBackdrop, Beam } from '../ui/index.js'
 import { motionProps } from '../../motion/presets.js'
 import { biometryMethodLabel } from '../../lib/biometry.js'
 
@@ -23,6 +24,7 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
   const [recoveryError, setRecoveryError] = useState('')
   const canUseBiometry = biometry?.isAvailable && biometry?.isEnabled
   const authMethod = biometryMethodLabel(biometry?.biometryType) || 'la biométrie'
+  const verifying = busy || biometricState === 'scanning'
 
   function submit(event) {
     event.preventDefault()
@@ -44,7 +46,8 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
   if (recovering) {
     return (
       <main className="auth-shell">
-        <motion.section className="auth-panel" {...motionProps(reduced)}>
+        <AuroraBackdrop />
+        <Beam active={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
           <AuthBrand />
           <div className="auth-heading">
             <p>Kit de secours</p>
@@ -73,7 +76,7 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
             </button>
             <button className="text-button auth-link" id="cancel-recovery" type="button" onClick={() => { setRecovering(false); setRecoveryError('') }}><ArrowLeft size={15} /> Retour au mot de passe</button>
           </form>
-        </motion.section>
+        </motion.section></Beam>
         <p className="auth-footnote">Votre clé de récupération restera valable ensuite.</p>
       </main>
     )
@@ -81,7 +84,8 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
 
   return (
     <main className="auth-shell">
-      <motion.section className="auth-panel" {...motionProps(reduced)}>
+        <AuroraBackdrop />
+      <Beam active={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
         <AuthBrand />
         <div className="auth-heading">
           <h1>{configured ? 'Déverrouiller Clave' : 'Créer votre coffre'}</h1>
@@ -125,7 +129,7 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
             <button className="text-button auth-link" id="forgot-password" type="button" onClick={() => setRecovering(true)}>Mot de passe oublié ?</button>
           )}
         </form>
-      </motion.section>
+      </motion.section></Beam>
       <p className="auth-footnote">Vos mots de passe restent sur cet appareil.</p>
     </main>
   )

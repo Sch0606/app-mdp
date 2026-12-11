@@ -1,4 +1,4 @@
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Check, ScanFace, X } from 'lucide-react'
 import { softSpring } from '../../motion/presets.js'
 

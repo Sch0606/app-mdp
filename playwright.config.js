@@ -8,7 +8,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   use: { baseURL: 'http://127.0.0.1:4173' },
   webServer: {
-    command: 'npm run web:build && npm run web:preview',
+    command: 'pnpm run web:build && pnpm run web:preview',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: true,
   },

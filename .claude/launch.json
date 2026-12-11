@@ -6,6 +6,13 @@
       "runtimeExecutable": "python",
       "runtimeArgs": ["-m", "http.server", "4180", "--bind", "0.0.0.0", "--directory", "website"],
       "port": 4180
+    },
+    {
+      "name": "app-web",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": ["exec", "vite", "--port", "1430"],
+      "port": 1430,
+      "autoPort": false
     }
   ]
 }

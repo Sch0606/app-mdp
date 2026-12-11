@@ -1,15 +1,9 @@
-export function DelaySelector({ name, className, value, options, onChange }) {
-  const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value))
+import { Select } from '../ui/index.js'
 
+export function DelaySelector({ name, className, value, options, onChange, ariaLabel }) {
   return (
-    <div className={`delay-options ${className}`} role="radiogroup" style={{ '--selected-index': selectedIndex }}>
-      <span className="delay-selection" aria-hidden="true" />
-      {options.map((option) => (
-        <label key={option.value}>
-          <input type="radio" name={name} value={option.value} checked={option.value === value} onChange={() => onChange(option.value)} />
-          <span>{option.label}</span>
-        </label>
-      ))}
+    <div className={`delay-select ${className}`} data-name={name} data-value={value}>
+      <Select ariaLabel={ariaLabel} options={options} value={value} onChange={onChange} />
     </div>
   )
 }

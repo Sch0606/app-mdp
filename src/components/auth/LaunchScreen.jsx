@@ -1,6 +1,7 @@
-import { motion, useReducedMotion } from 'framer-motion'
+import { motion, useReducedMotion } from 'motion/react'
 import { ShieldCheck } from 'lucide-react'
 import { motionProps } from '../../motion/presets.js'
+import { DecryptedText, ShinyText } from '../ui/index.js'
 
 export function LaunchScreen() {
   const reduced = useReducedMotion()
@@ -16,8 +17,12 @@ export function LaunchScreen() {
       <div className="launch-emblem" aria-hidden="true">
         <ShieldCheck size={28} strokeWidth={1.8} />
       </div>
-      <strong>Clave</strong>
-      <span>Ouverture du coffre chiffré</span>
+      <strong>
+        {reduced ? 'Clave' : <DecryptedText text="Clave" animateOn="view" sequential speed={45} useOriginalCharsOnly={false} encryptedClassName="launch-cipher" />}
+      </strong>
+      <span>
+        {reduced ? 'Ouverture du coffre chiffré' : <ShinyText text="Ouverture du coffre chiffré" color="var(--text-2)" shineColor="var(--text)" speed={1.6} />}
+      </span>
       <div className="launch-track" aria-hidden="true">
         <motion.span
           initial={{ scaleX: 0 }}

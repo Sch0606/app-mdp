@@ -190,35 +190,25 @@ test('garde chaque activite dans le bon onglet pendant une navigation rapide', a
   await expect(page.locator('.activity-row')).not.toContainText('Google ancien')
 })
 
-test('anime l indicateur sans rester bloque entre deux onglets', async ({ page }) => {
+test('l indicateur d onglet rejoint l onglet actif', async ({ page }) => {
   await page.getByRole('tab', { name: 'Corbeille' }).click()
-  await page.waitForTimeout(30)
-
-  const animationStarted = await page.evaluate(() => {
-    const accessTab = document.querySelectorAll('.vault-tab')[0]
-    const trashTab = document.querySelectorAll('.vault-tab')[3]
-    const indicator = document.querySelector('.vault-tab-selection')
-    if (!accessTab || !trashTab || !indicator) return false
-    const accessRect = accessTab.getBoundingClientRect()
-    const trashRect = trashTab.getBoundingClientRect()
-    const indicatorRect = indicator.getBoundingClientRect()
-    return indicatorRect.left > accessRect.left + 1 && indicatorRect.left < trashRect.left - 1
-  })
-  expect(animationStarted).toBe(true)
-
   await page.getByRole('tab', { name: 'Historique' }).click()
-  await page.waitForTimeout(20)
   await page.getByRole('tab', { name: 'Accès' }).click()
-  await page.waitForTimeout(220)
+  await expect(page.getByRole('tab', { name: 'Accès' })).toHaveAttribute('aria-selected', 'true')
 
-  const indicatorIsAligned = await page.evaluate(() => {
-    const activeRect = document.querySelector('.vault-tab.active')?.getBoundingClientRect()
-    const indicatorRect = document.querySelector('.vault-tab-selection')?.getBoundingClientRect()
-    return Boolean(activeRect && indicatorRect
-      && Math.abs(activeRect.left - indicatorRect.left) < 1
-      && Math.abs(activeRect.width - indicatorRect.width) < 1)
-  })
-  expect(indicatorIsAligned).toBe(true)
+  // Le pouce de RubberSegment se dessine par clip-path : il doit finir calé sur l'onglet actif.
+  await expect.poll(() => page.evaluate(() => {
+    const track = document.querySelector('.vault-tabs')
+    const thumb = track?.querySelector('.rubber-segment__thumb')
+    const active = track?.querySelector('[role="tab"][aria-selected="true"]')
+    if (!thumb || !active) return false
+    const inset = /inset\(([\d.]+)px ([\d.]+)px/.exec(thumb.style.clipPath)
+    if (!inset) return false
+    const trackRect = thumb.getBoundingClientRect()
+    const activeRect = active.getBoundingClientRect()
+    const right = Number(inset[2])
+    return Math.abs((trackRect.right - right) - activeRect.right) < 2
+  })).toBe(true)
 })
 
 test('la palette restaure le focus au champ de recherche', async ({ page }) => {
@@ -310,7 +300,10 @@ test('copie un code TOTP depuis la ligne d accès', async ({ page }) => {
 
 test('configure la longueur et les caracteres du generateur', async ({ page }) => {
   await page.locator('#new-access').click()
-  await page.locator('#generator-length').fill('28')
+  const length = page.getByRole('slider', { name: 'Longueur' })
+  await length.focus()
+  for (let step = 0; step < 8; step += 1) await length.press('ArrowRight')
+  await expect(page.locator('#generator-length-value')).toHaveText('28')
   await page.locator('#generator-symbols').uncheck()
   await page.locator('#generator-readable').check()
   await page.locator('#generer').click()
@@ -498,4 +491,21 @@ test('affiche un message clair si le manifeste de mise a jour est absent', async
   await page.locator('#check-update').click()
 
   await expect(page.locator('#update-status')).toContainText('Aucune mise à jour publiée')
+})
+
+test('ne vide la corbeille qu apres un appui maintenu', async ({ page }) => {
+  await page.getByRole('tab', { name: 'Corbeille' }).click()
+  const button = page.locator('#empty-trash')
+  await expect(button).toBeVisible()
+  const emptied = () => page.evaluate(() => window.__calls.some((call) => call.command === 'vider_corbeille'))
+
+  await button.click()
+  await page.waitForTimeout(400)
+  expect(await emptied()).toBe(false)
+
+  await button.hover()
+  await page.mouse.down()
+  await page.waitForTimeout(1900)
+  await page.mouse.up()
+  await expect.poll(emptied).toBe(true)
 })
