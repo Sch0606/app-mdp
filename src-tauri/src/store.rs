@@ -310,10 +310,7 @@ impl PasswordStore {
         let auth = Self::build_auth_file(&password, &vault_key, Some(recovery))?;
         self.write_auth_file(&auth)?;
         self.set_vault_key(vault_key);
-
-        if self.key_file.exists() {
-            fs::remove_file(&self.key_file)?;
-        }
+        self.erase_legacy_key_copy();
 
         Ok(recovery_key)
     }
@@ -363,6 +360,7 @@ impl PasswordStore {
         let rebuilt = Self::build_auth_file(&new_password, &vault_key, Some(slot))?;
         self.write_auth_file(&rebuilt)?;
         self.set_vault_key(vault_key);
+        self.erase_legacy_key_copy();
         Ok(())
     }
 
@@ -392,6 +390,7 @@ impl PasswordStore {
         }
 
         self.set_vault_key(vault_key);
+        self.erase_legacy_key_copy();
         Ok(())
     }
 
@@ -420,6 +419,7 @@ impl PasswordStore {
                 other => other,
             });
         }
+        self.erase_legacy_key_copy();
         Ok(())
     }
 
@@ -1351,6 +1351,43 @@ impl PasswordStore {
             .map_err(|_| StoreError::InvalidKey)?;
         Ok(Some(bytes.try_into().map_err(|_| StoreError::InvalidKey)?))
     }
+
+    /// Les versions sans mot de passe maître gardaient la clé du coffre en clair
+    /// dans `secret.key`. Une copie restée sur le disque ouvrirait le coffre sans
+    /// mot de passe : elle est écrasée puis supprimée dès que le coffre est ouvert.
+    /// Un fichier qui ne contient pas la clé du coffre est laissé en place.
+    fn erase_legacy_key_copy(&self) {
+        let Some(vault_key) = self.vault_key.as_ref() else {
+            return;
+        };
+        let mut legacy = match self.load_legacy_key() {
+            Ok(Some(key)) => Some(key),
+            _ => return,
+        };
+        let same = legacy.as_ref().is_some_and(|key| {
+            // Comparaison sans arrêt anticipé.
+            key.iter()
+                .zip(vault_key)
+                .fold(0u8, |difference, (left, right)| difference | (left ^ right))
+                == 0
+        });
+        Self::wipe(&mut legacy);
+        if same {
+            if let Err(error) = erase_file(&self.key_file) {
+                eprintln!("Ancienne clé du coffre impossible à supprimer : {error}");
+            }
+        }
+    }
+}
+
+/// Écrase le contenu d’un fichier avant de le supprimer.
+fn erase_file(path: &Path) -> std::io::Result<()> {
+    let length = fs::metadata(path)?.len() as usize;
+    let mut file = fs::OpenOptions::new().write(true).open(path)?;
+    file.write_all(&vec![0u8; length])?;
+    file.sync_all()?;
+    drop(file);
+    fs::remove_file(path)
 }
 
 impl Drop for PasswordStore {
@@ -1710,6 +1747,58 @@ mod tests {
 
         assert!(dir.path().join("auth.json").exists());
         assert!(!key_file.exists());
+    }
+
+    /// Copie en clair de la clé restée à côté d’un coffre déjà protégé
+    /// (version antérieure, suppression échouée) : effacée à l’ouverture.
+    fn vault_with_leftover_key(path: &Path) -> (PathBuf, [u8; 32]) {
+        let key_file = path.join("secret.key");
+        let key = PasswordStore::generate_key();
+        fs::write(&key_file, STANDARD.encode(key)).unwrap();
+        store_in(path)
+            .setup_master_password("mot-de-passe-solide".to_string())
+            .unwrap();
+        fs::write(&key_file, STANDARD.encode(key)).unwrap();
+        (key_file, key)
+    }
+
+    #[test]
+    fn leftover_legacy_key_is_erased_when_the_vault_is_unlocked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key_file, _) = vault_with_leftover_key(dir.path());
+
+        store_in(dir.path())
+            .unlock("mot-de-passe-solide".to_string())
+            .unwrap();
+
+        assert!(!key_file.exists());
+    }
+
+    #[test]
+    fn leftover_legacy_key_is_erased_after_a_biometric_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (key_file, key) = vault_with_leftover_key(dir.path());
+
+        store_in(dir.path())
+            .unlock_with_vault_key(&STANDARD.encode(key))
+            .unwrap();
+
+        assert!(!key_file.exists());
+    }
+
+    #[test]
+    fn key_file_that_does_not_open_the_vault_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = dir.path().join("secret.key");
+        let _store = unlocked_store(dir.path());
+        let other = STANDARD.encode(PasswordStore::generate_key());
+        fs::write(&key_file, &other).unwrap();
+
+        store_in(dir.path())
+            .unlock("mot-de-passe-solide".to_string())
+            .unwrap();
+
+        assert_eq!(fs::read_to_string(&key_file).unwrap(), other);
     }
 
     #[test]
