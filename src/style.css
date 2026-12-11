@@ -1234,7 +1234,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
 .beta-badge { display: inline-flex; align-items: center; height: 18px; margin-left: 6px; padding: 0 6px; border-radius: var(--r-xs); color: var(--accent-text); background: var(--accent-soft); font-size: 10px; font-weight: 700; letter-spacing: .06em; vertical-align: 1px; }
 
 /* Fenêtre de suggestions du remplissage des applications (BETA) */
-.desktop-autofill-body { overflow: hidden; background: var(--surface); }
+.desktop-autofill-body { overflow: hidden; background: var(--surface); user-select: none; cursor: default; }
 .desktop-autofill { display: grid; grid-template-rows: 44px auto 1fr; height: 100vh; padding: 0 5px 5px; color: var(--text); background: var(--surface); font-size: 13px; }
 .desktop-autofill-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px 0 9px; color: var(--text-2); font-size: 12px; }
 .desktop-autofill-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

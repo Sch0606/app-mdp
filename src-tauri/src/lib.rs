@@ -116,15 +116,19 @@ fn rotate_autofill_token(state: State<AutofillRuntime>) -> Result<AutofillStatus
     state.rotate_token()
 }
 
+/// Asynchrone : sous Windows, créer une fenêtre depuis une commande
+/// synchrone bloque l’application.
 #[tauri::command]
-fn set_desktop_autofill_enabled(
+async fn set_desktop_autofill_enabled(
     app: AppHandle,
-    state: State<AutofillRuntime>,
+    state: State<'_, AutofillRuntime>,
     enabled: bool,
 ) -> Result<AutofillStatus, String> {
     let status = state.set_desktop_enabled(enabled)?;
-    if !enabled {
-        desktop_autofill::hide_popup(&app);
+    if enabled {
+        desktop_autofill::prepare_popup(&app);
+    } else {
+        desktop_autofill::close_popup(&app);
     }
     Ok(status)
 }

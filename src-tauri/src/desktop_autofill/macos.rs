@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use super::{classify_field, FieldKind, FieldRect, FocusChange, FocusedField, PopupWindow};
+use super::{classify_field, FieldKind, FieldRect, FocusChange, FocusedField};
 
 pub const SUPPORTED: bool = true;
 
@@ -93,7 +93,8 @@ extern "C" {
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, key_down: bool) -> CFTypeRef;
+    fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, key_down: bool)
+        -> CFTypeRef;
     fn CGEventKeyboardSetUnicodeString(event: CFTypeRef, length: usize, text: *const u16);
     fn CGEventPost(tap: u32, event: CFTypeRef);
 }
@@ -130,7 +131,13 @@ impl Drop for Owned {
 
 fn cf_string(value: &str) -> Owned {
     let string = unsafe {
-        CFStringCreateWithBytes(std::ptr::null(), value.as_ptr(), value.len() as isize, UTF8, 0)
+        CFStringCreateWithBytes(
+            std::ptr::null(),
+            value.as_ptr(),
+            value.len() as isize,
+            UTF8,
+            0,
+        )
     };
     Owned(string)
 }
@@ -144,7 +151,10 @@ fn rust_string(value: CFTypeRef) -> Option<String> {
     if unsafe { CFStringGetCString(value, buffer.as_mut_ptr(), size, UTF8) } == 0 {
         return None;
     }
-    let end = buffer.iter().position(|byte| *byte == 0).unwrap_or(buffer.len());
+    let end = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
     Some(String::from_utf8_lossy(&buffer[..end]).into_owned())
 }
 
@@ -244,11 +254,17 @@ fn field_kind(element: CFTypeRef) -> Option<FieldKind> {
         }
     }
     let secure = string_attribute(element, "AXSubrole").as_deref() == Some("AXSecureTextField");
-    let name = ["AXTitle", "AXDescription", "AXPlaceholderValue", "AXIdentifier", "AXHelp"]
-        .iter()
-        .filter_map(|name| string_attribute(element, name))
-        .collect::<Vec<_>>()
-        .join(" ");
+    let name = [
+        "AXTitle",
+        "AXDescription",
+        "AXPlaceholderValue",
+        "AXIdentifier",
+        "AXHelp",
+    ]
+    .iter()
+    .filter_map(|name| string_attribute(element, name))
+    .collect::<Vec<_>>()
+    .join(" ");
     classify_field(&name, secure)
 }
 
@@ -256,10 +272,15 @@ fn field_rect(element: CFTypeRef) -> FieldRect {
     let mut point = CGPoint::default();
     let mut size = CGSize::default();
     let known = unsafe {
-        attribute(element, "AXPosition")
-            .is_some_and(|value| AXValueGetValue(value.0, AX_VALUE_CG_POINT, (&mut point as *mut CGPoint).cast()) != 0)
-            && attribute(element, "AXSize")
-                .is_some_and(|value| AXValueGetValue(value.0, AX_VALUE_CG_SIZE, (&mut size as *mut CGSize).cast()) != 0)
+        attribute(element, "AXPosition").is_some_and(|value| {
+            AXValueGetValue(
+                value.0,
+                AX_VALUE_CG_POINT,
+                (&mut point as *mut CGPoint).cast(),
+            ) != 0
+        }) && attribute(element, "AXSize").is_some_and(|value| {
+            AXValueGetValue(value.0, AX_VALUE_CG_SIZE, (&mut size as *mut CGSize).cast()) != 0
+        })
     };
     if !known {
         return FieldRect::default();
@@ -270,7 +291,6 @@ fn field_rect(element: CFTypeRef) -> FieldRect {
         width: size.width,
         height: size.height,
         physical: false,
-        scale: 1.0,
     }
 }
 
@@ -297,7 +317,9 @@ pub fn watch(
             }
             thread::sleep(Duration::from_millis(300));
 
-            let Some(app) = attribute(system.0, "AXFocusedApplication") else { continue };
+            let Some(app) = attribute(system.0, "AXFocusedApplication") else {
+                continue;
+            };
             let Some(pid) = pid_of(app.0) else { continue };
             // Clave lui-même (clic dans la fenêtre de suggestions) : on garde
             // la suggestion en cours.
@@ -337,16 +359,15 @@ pub fn watch(
     });
 }
 
-pub fn show_popup(window: &PopupWindow, rect: &FieldRect, rows: usize) {
-    super::place_popup(window, rect, rows);
-}
-
 fn type_text(text: &str) -> Result<(), String> {
     let units: Vec<u16> = text.encode_utf16().collect();
     for chunk in units.chunks(16) {
         for key_down in [true, false] {
-            let event = Owned::new(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, key_down) })
-                .ok_or_else(|| "macOS a refusé la saisie dans cette application.".to_string())?;
+            let event =
+                Owned::new(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, key_down) })
+                    .ok_or_else(|| {
+                        "macOS a refusé la saisie dans cette application.".to_string()
+                    })?;
             unsafe {
                 CGEventKeyboardSetUnicodeString(event.0, chunk.len(), chunk.as_ptr());
                 CGEventPost(HID_EVENT_TAP, event.0);

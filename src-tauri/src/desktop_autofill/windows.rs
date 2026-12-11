@@ -1,49 +1,46 @@
 //! Windows : champ repéré par MSAA (événement de focus), valeur tapée au
-//! clavier tant que l’application visée reste au premier plan.
+//! clavier dans l’application visée, ramenée au premier plan si besoin.
 
 use std::{
     mem::{size_of, ManuallyDrop},
     sync::OnceLock,
     thread,
+    time::{Duration, Instant},
 };
 
 use windows::{
-    core::PWSTR,
+    core::{Interface, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, HWND, POINT},
-        Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+        Foundation::{CloseHandle, HWND},
         System::{
-            Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+            Com::{CoInitializeEx, IDispatch, COINIT_APARTMENTTHREADED},
             Threading::{
                 GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
                 PROCESS_QUERY_LIMITED_INFORMATION,
             },
-            Variant::{VARIANT, VT_I4},
+            Variant::{VariantClear, VARIANT, VT_DISPATCH, VT_I4},
         },
         UI::{
             Accessibility::{
-                AccessibleObjectFromEvent, IAccessible, SetWinEventHook, HWINEVENTHOOK,
-                ROLE_SYSTEM_TEXT,
+                AccessibleChildren, AccessibleObjectFromEvent, IAccessible, SetWinEventHook,
+                HWINEVENTHOOK, ROLE_SYSTEM_TEXT,
             },
-            HiDpi::GetDpiForWindow,
             Input::KeyboardAndMouse::{
                 SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
                 KEYEVENTF_UNICODE, VIRTUAL_KEY,
             },
             WindowsAndMessaging::{
-                DispatchMessageW, GetAncestor, GetForegroundWindow, GetMessageW, GetWindowTextW,
-                GetWindowThreadProcessId, SetWindowPos, TranslateMessage, EVENT_OBJECT_FOCUS,
-                GA_ROOT, HWND_TOPMOST, MSG, STATE_SYSTEM_PROTECTED, STATE_SYSTEM_READONLY,
-                SWP_NOACTIVATE, SWP_SHOWWINDOW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+                DispatchMessageW, GetAncestor, GetForegroundWindow, GetMessageW, GetWindowLongW,
+                GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow, TranslateMessage,
+                EVENT_OBJECT_FOCUS, GA_ROOT, GWL_EXSTYLE, MSG, STATE_SYSTEM_PROTECTED,
+                STATE_SYSTEM_READONLY, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+                WS_EX_NOACTIVATE,
             },
         },
     },
 };
 
-use super::{
-    classify_field, popup_height, FieldRect, FocusChange, FocusedField, PopupWindow, POPUP_GAP,
-    POPUP_WIDTH,
-};
+use super::{classify_field, is_ignored_program, FieldKind, FieldRect, FocusChange, FocusedField};
 
 pub const SUPPORTED: bool = true;
 
@@ -52,6 +49,17 @@ pub type Target = isize;
 
 /// État « grisé » d’un objet accessible (oleacc.h).
 const STATE_SYSTEM_UNAVAILABLE: u32 = 0x1;
+/// L’objet lui-même, et non l’un de ses éléments simples.
+const CHILDID_SELF: i32 = 0;
+/// Chromium, Electron et CEF signalent souvent le focus sur le document :
+/// nombre de sauts `accFocus` suivis pour atteindre le champ.
+const FOCUS_HOPS: usize = 4;
+/// Recherche d’un champ mot de passe voisin : ancêtres remontés, profondeur
+/// explorée sous chacun et nombre d’éléments lus au plus.
+const NEIGHBOUR_ANCESTORS: usize = 3;
+const NEIGHBOUR_DEPTH: usize = 2;
+const NEIGHBOUR_BUDGET: usize = 80;
+const NEIGHBOUR_MAX_CHILDREN: i32 = 50;
 
 struct Watcher {
     is_enabled: Box<dyn Fn() -> bool + Send + Sync>,
@@ -65,7 +73,13 @@ pub fn watch(
     is_enabled: Box<dyn Fn() -> bool + Send + Sync>,
     on_change: Box<dyn Fn(FocusChange) + Send + Sync>,
 ) {
-    if WATCHER.set(Watcher { is_enabled, on_change }).is_err() {
+    if WATCHER
+        .set(Watcher {
+            is_enabled,
+            on_change,
+        })
+        .is_err()
+    {
         return;
     }
     thread::spawn(|| unsafe {
@@ -95,6 +109,18 @@ pub fn needs_permission(_prompt: bool) -> bool {
     false
 }
 
+/// VARIANT libéré à la fin de sa portée (références COM, chaînes).
+struct OwnedVariant(VARIANT);
+
+impl Drop for OwnedVariant {
+    fn drop(&mut self) {
+        // SAFETY : le VARIANT appartient à cette enveloppe et n’est plus lu.
+        unsafe {
+            let _ = VariantClear(&mut self.0);
+        }
+    }
+}
+
 fn child_variant(child: i32) -> VARIANT {
     let mut variant = VARIANT::default();
     // SAFETY : un VARIANT de type VT_I4 n’utilise que le champ `lVal`.
@@ -114,7 +140,191 @@ fn variant_i32(variant: &VARIANT) -> Option<i32> {
     }
 }
 
-fn program_of(hwnd: HWND) -> Option<(u32, String)> {
+fn variant_accessible(variant: &VARIANT) -> Option<IAccessible> {
+    // SAFETY : le type est vérifié avant de lire l’union ; la référence est
+    // clonée, le VARIANT garde la sienne jusqu’à sa libération.
+    unsafe {
+        let inner: &ManuallyDrop<_> = &variant.Anonymous.Anonymous;
+        if inner.vt != VT_DISPATCH {
+            return None;
+        }
+        let dispatch: Option<IDispatch> = (*inner.Anonymous.pdispVal).clone();
+        dispatch?.cast::<IAccessible>().ok()
+    }
+}
+
+/// Élément accessible : un objet, ou l’un de ses éléments simples.
+#[derive(Clone)]
+struct Element {
+    object: IAccessible,
+    child: i32,
+}
+
+impl Element {
+    fn id(&self) -> VARIANT {
+        child_variant(self.child)
+    }
+
+    fn role(&self) -> Option<u32> {
+        let role = OwnedVariant(unsafe { self.object.get_accRole(&self.id()) }.ok()?);
+        variant_i32(&role.0).map(|role| role as u32)
+    }
+
+    fn state(&self) -> Option<u32> {
+        let state = OwnedVariant(unsafe { self.object.get_accState(&self.id()) }.ok()?);
+        variant_i32(&state.0).map(|state| state as u32)
+    }
+
+    fn name(&self) -> String {
+        unsafe { self.object.get_accName(&self.id()) }
+            .map(|name| name.to_string())
+            .unwrap_or_default()
+    }
+
+    fn description(&self) -> String {
+        unsafe { self.object.get_accDescription(&self.id()) }
+            .map(|description| description.to_string())
+            .unwrap_or_default()
+    }
+
+    fn is_text(&self) -> bool {
+        self.role() == Some(ROLE_SYSTEM_TEXT)
+    }
+
+    fn is_password(&self) -> bool {
+        self.is_text()
+            && self
+                .state()
+                .is_some_and(|state| state & STATE_SYSTEM_PROTECTED != 0)
+    }
+
+    /// Élément qui a réellement le focus sous celui-ci, s’il en signale un.
+    fn focused_descendant(&self) -> Option<Element> {
+        if self.child != CHILDID_SELF {
+            return None;
+        }
+        let focus = OwnedVariant(unsafe { self.object.accFocus() }.ok()?);
+        if let Some(object) = variant_accessible(&focus.0) {
+            return Some(Element {
+                object,
+                child: CHILDID_SELF,
+            });
+        }
+        let child = variant_i32(&focus.0).filter(|child| *child != CHILDID_SELF)?;
+        // Un enfant peut être un objet complet ou un élément simple.
+        match unsafe { self.object.get_accChild(&child_variant(child)) }
+            .ok()
+            .and_then(|dispatch| dispatch.cast::<IAccessible>().ok())
+        {
+            Some(object) => Some(Element {
+                object,
+                child: CHILDID_SELF,
+            }),
+            None => Some(Element {
+                object: self.object.clone(),
+                child,
+            }),
+        }
+    }
+
+    fn parent(&self) -> Option<IAccessible> {
+        if self.child != CHILDID_SELF {
+            return Some(self.object.clone());
+        }
+        unsafe { self.object.accParent() }
+            .ok()?
+            .cast::<IAccessible>()
+            .ok()
+    }
+
+    fn location(&self) -> Option<FieldRect> {
+        let (mut left, mut top, mut width, mut height) = (0, 0, 0, 0);
+        unsafe {
+            self.object
+                .accLocation(&mut left, &mut top, &mut width, &mut height, &self.id())
+        }
+        .ok()?;
+        (width > 0 && height > 0).then(|| FieldRect {
+            x: f64::from(left),
+            y: f64::from(top),
+            width: f64::from(width),
+            height: f64::from(height),
+            physical: true,
+        })
+    }
+}
+
+/// Cherche un champ mot de passe sous `container`, sans dépasser `budget`.
+fn contains_password(container: &IAccessible, depth: usize, budget: &mut usize) -> bool {
+    let count = unsafe { container.accChildCount() }
+        .unwrap_or(0)
+        .clamp(0, NEIGHBOUR_MAX_CHILDREN);
+    if count == 0 {
+        return false;
+    }
+    let mut raw: Vec<VARIANT> = (0..count).map(|_| VARIANT::default()).collect();
+    let mut obtained = 0i32;
+    let listed = unsafe { AccessibleChildren(container, 0, &mut raw, &mut obtained) }.is_ok();
+    let children: Vec<OwnedVariant> = raw.into_iter().map(OwnedVariant).collect();
+    if !listed {
+        return false;
+    }
+    for child in children.iter().take(obtained.max(0) as usize) {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        let element = match variant_accessible(&child.0) {
+            Some(object) => Element {
+                object,
+                child: CHILDID_SELF,
+            },
+            None => match variant_i32(&child.0) {
+                Some(id) => Element {
+                    object: container.clone(),
+                    child: id,
+                },
+                None => continue,
+            },
+        };
+        if element.is_password() {
+            return true;
+        }
+        if depth > 1
+            && element.child == CHILDID_SELF
+            && contains_password(&element.object, depth - 1, budget)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Vrai si un champ mot de passe se trouve dans le même formulaire : sert à
+/// reconnaître un champ identifiant que l’application n’a pas nommé.
+fn near_password_field(field: &Element) -> bool {
+    let mut budget = NEIGHBOUR_BUDGET;
+    let mut ancestor = field.parent();
+    for _ in 0..NEIGHBOUR_ANCESTORS {
+        let Some(container) = ancestor else {
+            return false;
+        };
+        if contains_password(&container, NEIGHBOUR_DEPTH, &mut budget) {
+            return true;
+        }
+        if budget == 0 {
+            return false;
+        }
+        ancestor = Element {
+            object: container,
+            child: CHILDID_SELF,
+        }
+        .parent();
+    }
+    false
+}
+
+fn program_of(hwnd: HWND) -> Option<String> {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     if pid == 0 {
@@ -124,18 +334,35 @@ fn program_of(hwnd: HWND) -> Option<(u32, String)> {
     let mut buffer = [0u16; 1024];
     let mut size = buffer.len() as u32;
     let result = unsafe {
-        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size)
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        )
     };
     unsafe {
         let _ = CloseHandle(process);
     }
     result.ok()?;
     let path = String::from_utf16_lossy(&buffer[..size as usize]);
-    let stem = std::path::Path::new(&path)
-        .file_stem()?
-        .to_string_lossy()
-        .to_string();
-    Some((pid, stem))
+    Some(
+        std::path::Path::new(&path)
+            .file_stem()?
+            .to_string_lossy()
+            .to_string(),
+    )
+}
+
+fn never_activates(hwnd: HWND) -> bool {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+    style & WS_EX_NOACTIVATE.0 != 0
+}
+
+fn process_id(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
 }
 
 fn window_title(hwnd: HWND) -> String {
@@ -144,47 +371,49 @@ fn window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..length])
 }
 
-fn focused_field(hwnd: HWND, object: i32, child: i32) -> Option<(super::FieldKind, FieldRect)> {
+fn focused_field(hwnd: HWND, object: i32, child: i32) -> Option<(FieldKind, FieldRect)> {
     let mut accessible: Option<IAccessible> = None;
     let mut variant = VARIANT::default();
     unsafe {
-        AccessibleObjectFromEvent(hwnd, object as u32, child as u32, &mut accessible, &mut variant)
+        AccessibleObjectFromEvent(
+            hwnd,
+            object as u32,
+            child as u32,
+            &mut accessible,
+            &mut variant,
+        )
     }
     .ok()?;
-    let accessible = accessible?;
-    let child = variant_i32(&variant).unwrap_or(0);
-    let target = child_variant(child);
-
-    let role = unsafe { accessible.get_accRole(&target) }.ok()?;
-    if variant_i32(&role)? as u32 != ROLE_SYSTEM_TEXT {
+    let variant = OwnedVariant(variant);
+    let mut element = Element {
+        object: accessible?,
+        child: variant_i32(&variant.0).unwrap_or(CHILDID_SELF),
+    };
+    // Fenêtre ou document signalé à la place du champ (applications
+    // Chromium, Electron et CEF, fenêtre qui reprend le premier plan) : on
+    // descend jusqu’à l’élément qui a vraiment le focus.
+    for _ in 0..FOCUS_HOPS {
+        if element.is_text() {
+            break;
+        }
+        element = element.focused_descendant()?;
+    }
+    if !element.is_text() {
         return None;
     }
-    let state = variant_i32(&unsafe { accessible.get_accState(&target) }.ok()?)? as u32;
+    let state = element.state()?;
     if state & (STATE_SYSTEM_READONLY | STATE_SYSTEM_UNAVAILABLE) != 0 {
         return None;
     }
-    let name = unsafe { accessible.get_accName(&target) }
-        .map(|name| name.to_string())
-        .unwrap_or_default();
-    let kind = classify_field(&name, state & STATE_SYSTEM_PROTECTED != 0)?;
-
-    let (mut left, mut top, mut width, mut height) = (0, 0, 0, 0);
-    unsafe { accessible.accLocation(&mut left, &mut top, &mut width, &mut height, &target) }.ok()?;
-    if width <= 0 || height <= 0 {
-        return None;
-    }
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    Some((
-        kind,
-        FieldRect {
-            x: f64::from(left),
-            y: f64::from(top),
-            width: f64::from(width),
-            height: f64::from(height),
-            physical: true,
-            scale: if dpi == 0 { 1.0 } else { f64::from(dpi) / 96.0 },
-        },
-    ))
+    let name = element.name();
+    let label = if name.trim().is_empty() {
+        element.description()
+    } else {
+        name
+    };
+    let kind = classify_field(&label, state & STATE_SYSTEM_PROTECTED != 0)
+        .or_else(|| near_password_field(&element).then_some(FieldKind::Username))?;
+    Some((kind, element.location()?))
 }
 
 unsafe extern "system" fn on_focus(
@@ -206,62 +435,37 @@ unsafe extern "system" fn on_focus(
     }
     let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
     let root = if root.is_invalid() { hwnd } else { root };
-    let Some((pid, program)) = program_of(root) else { return };
-    // Fenêtres de Clave (vues web comprises, rattachées à sa fenêtre
-    // principale) : ignorées sans masquer la suggestion en cours.
-    if pid == unsafe { GetCurrentProcessId() } {
+    // Fenêtres de Clave (vues web comprises, rattachées à ses fenêtres). La
+    // fenêtre de suggestions ne prend jamais l’activation : un clic dedans ne
+    // la masque pas. La fenêtre principale, elle, met fin à la suggestion.
+    if process_id(root) == unsafe { GetCurrentProcessId() } {
+        if !never_activates(root) {
+            (watcher.on_change)(FocusChange::Elsewhere);
+        }
         return;
     }
-    let change = match focused_field(hwnd, object, child) {
-        Some((kind, rect)) => FocusChange::Field(FocusedField {
-            target: root.0 as isize,
-            root: root.0 as isize,
-            title: window_title(root),
-            program,
-            kind,
-            rect,
-        }),
-        None => FocusChange::Elsewhere,
+    // Le programme est celui qui possède le champ : une application du
+    // Microsoft Store vit dans une fenêtre d’ApplicationFrameHost.
+    let program = program_of(hwnd).or_else(|| program_of(root));
+    let change = match program {
+        Some(program) if !is_ignored_program(&program) => {
+            match focused_field(hwnd, object, child) {
+                Some((kind, rect)) => FocusChange::Field(FocusedField {
+                    target: root.0 as isize,
+                    root: root.0 as isize,
+                    title: window_title(root),
+                    program,
+                    kind,
+                    rect,
+                }),
+                None => FocusChange::Elsewhere,
+            }
+        }
+        // Navigateur, Clave, invite du système, ou programme illisible
+        // (application lancée en administrateur).
+        _ => FocusChange::Elsewhere,
     };
     (watcher.on_change)(change);
-}
-
-/// Place la fenêtre de suggestions sous le champ (au-dessus s’il n’y a pas
-/// la place), sans lui donner le focus.
-pub fn show_popup(window: &PopupWindow, rect: &FieldRect, rows: usize) {
-    let Ok(raw) = window.hwnd() else { return };
-    let popup = HWND(raw.0 as _);
-    let width = (POPUP_WIDTH * rect.scale).round() as i32;
-    let height = (popup_height(rows) * rect.scale).round() as i32;
-    let gap = (POPUP_GAP * rect.scale).round() as i32;
-    let (left, top, bottom) = (rect.x as i32, rect.y as i32, (rect.y + rect.height) as i32);
-
-    let mut x = left;
-    let mut y = bottom + gap;
-    let monitor = unsafe { MonitorFromPoint(POINT { x: left, y: top }, MONITOR_DEFAULTTONEAREST) };
-    let mut info = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        let area = info.rcWork;
-        if y + height > area.bottom {
-            y = top - height - gap;
-        }
-        x = x.clamp(area.left, (area.right - width).max(area.left));
-        y = y.max(area.top);
-    }
-    unsafe {
-        let _ = SetWindowPos(
-            popup,
-            Some(HWND_TOPMOST),
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
 }
 
 fn type_text(text: &str) -> Result<(), String> {
@@ -290,12 +494,26 @@ fn type_text(text: &str) -> Result<(), String> {
     }
 }
 
-/// Tape la valeur dans le champ, seulement si l’application visée est
-/// toujours au premier plan.
+fn is_foreground(target: Target) -> bool {
+    unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }.0 as isize == target
+}
+
+/// Tape la valeur dans le champ. Si un clic dans la fenêtre de suggestions a
+/// fait passer Clave au premier plan, l’application visée y revient d’abord :
+/// Windows lui rend alors le focus de son champ.
 pub fn fill(target: &Target, value: &str) -> Result<(), String> {
-    let foreground = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) };
-    if foreground.0 as isize != *target {
-        return Err("L’application visée n’est plus au premier plan.".to_string());
+    if !is_foreground(*target) {
+        unsafe {
+            let _ = SetForegroundWindow(HWND(*target as _));
+        }
+        let deadline = Instant::now() + Duration::from_millis(600);
+        while !is_foreground(*target) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        if !is_foreground(*target) {
+            return Err("L’application visée n’est plus au premier plan.".to_string());
+        }
+        thread::sleep(Duration::from_millis(80));
     }
     type_text(value)
 }
