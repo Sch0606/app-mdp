@@ -102,7 +102,7 @@ test('présente une modale sombre entièrement dans la fenêtre', async ({ page 
 
   await page.locator('.categories li button').first().click({ button: 'right' })
   await page.locator('#menu-rename').click()
-  const layer = page.getByRole('dialog', { name: 'Renommer l’espace' })
+  const layer = page.getByRole('dialog', { name: 'Renommer la catégorie' })
   await expect(layer).toHaveAttribute('data-theme', 'dark')
   const panel = page.locator('.dialog')
   await expect(panel).toBeVisible()

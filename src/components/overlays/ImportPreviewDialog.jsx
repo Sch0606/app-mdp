@@ -13,9 +13,9 @@ export function ImportPreviewDialog({ entries, onClose, onConfirm }) {
   return (
     <Dialog
       open={entries.length > 0}
-      title="Accès détectés"
+      title="Accès trouvés"
       labelledBy="import-preview-title"
-      description="Sélectionnez les accès à importer, puis supprimez le fichier exporté : il est en clair."
+      description="Cochez les accès à importer. Supprimez ensuite le fichier : il n’est pas protégé."
       onClose={onClose}
       actions={<><button className="secondary-button" id="cancel-import-preview" type="button" onClick={onClose}>Annuler</button><button className="primary-button" id="confirm-import-preview" type="button" disabled={!selected.length} onClick={() => onConfirm(selected.map((index) => entries[index]))}>Importer {selected.length} accès</button></>}
     >

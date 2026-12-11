@@ -6,28 +6,60 @@ const USERNAME_PREFIX = 'claveUsername:'
 
 chrome.storage.session.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })
 
-async function callApi(route, payload = {}) {
-  const { pairingToken = '' } = await chrome.storage.local.get('pairingToken')
-  if (!pairingToken) throw { code: 'not_paired', message: 'Appairez d’abord l’extension avec Clave.' }
+const encoder = new TextEncoder()
 
+function toHex(bytes) {
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export async function hmacHex(secret, message) {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  return toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(message))))
+}
+
+function constantTimeEqual(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string' || left.length !== right.length) return false
+  let difference = 0
+  for (let index = 0; index < left.length; index += 1) difference |= left.charCodeAt(index) ^ right.charCodeAt(index)
+  return difference === 0
+}
+
+async function post(route, body, headers = {}) {
   let response
   try {
     response = await fetch(`${API_BASE}/${route}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Clave-Token': pairingToken,
-      },
-      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body,
       cache: 'no-store',
     })
   } catch (_) {
     throw { code: 'offline', message: 'Lancez l’application Clave pour continuer.' }
   }
-
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw { code: data.code || 'request_failed', message: data.message || 'Clave ne peut pas répondre.' }
   return data
+}
+
+// Le jeton d’appairage ne quitte jamais l’extension. Le service local doit d’abord
+// prouver qu’il le connaît (HMAC sur notre défi) : un programme qui aurait pris le
+// port de Clave ne reçoit ni le jeton, ni aucun identifiant. Chaque requête est
+// ensuite signée avec un défi à usage unique fourni par Clave.
+async function callApi(route, payload = {}) {
+  const { pairingToken = '' } = await chrome.storage.local.get('pairingToken')
+  if (!pairingToken) throw { code: 'not_paired', message: 'Appairez d’abord l’extension avec Clave.' }
+
+  const clientNonce = toHex(crypto.getRandomValues(new Uint8Array(24)))
+  const hello = await post('hello', JSON.stringify({ clientNonce }))
+  const serverNonce = typeof hello.serverNonce === 'string' ? hello.serverNonce : ''
+  const expected = await hmacHex(pairingToken, `clave-server-v1|${clientNonce}|${serverNonce}`)
+  if (!serverNonce || !constantTimeEqual(expected, hello.proof)) {
+    throw { code: 'untrusted_server', message: 'Le service local ne prouve pas être Clave. Vérifiez l’appairage.' }
+  }
+
+  const body = JSON.stringify(payload)
+  const signature = await hmacHex(pairingToken, `clave-client-v1|${serverNonce}|/v1/${route}|${body}`)
+  return post(route, body, { 'X-Clave-Nonce': serverNonce, 'X-Clave-Auth': signature })
 }
 
 function pendingKey(sender) {
@@ -57,8 +89,17 @@ function senderOrigin(sender) {
   return origin
 }
 
+// Identifiants servis au cadre principal, ou à une iframe de même origine que lui.
+function fillingOrigin(sender) {
+  const origin = senderOrigin(sender)
+  if (!sender?.frameId) return origin
+  const topOrigin = canonicalOrigin(sender?.tab?.url || '')
+  if (topOrigin !== origin) throw { code: 'cross_origin_frame', message: 'Clave ne remplit pas les cadres tiers.' }
+  return origin
+}
+
 function withSenderOrigin(payload, sender) {
-  return { ...(payload || {}), origin: senderOrigin(sender) }
+  return { ...(payload || {}), origin: fillingOrigin(sender) }
 }
 
 async function clearPending(key) {

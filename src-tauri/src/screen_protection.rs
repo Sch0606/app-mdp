@@ -96,7 +96,7 @@ impl ScreenProtectionRuntime {
             fs::create_dir_all(parent)
                 .map_err(|error| format!("Enregistrement du réglage impossible: {error}"))?;
         }
-        fs::write(&self.config_path, raw)
+        crate::store::write_private_file(&self.config_path, raw.as_bytes())
             .map_err(|error| format!("Enregistrement du réglage impossible: {error}"))?;
         if let Ok(mut config) = self.config.lock() {
             *config = next;

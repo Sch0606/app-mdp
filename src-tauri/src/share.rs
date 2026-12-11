@@ -23,6 +23,9 @@ pub const MIN_TTL_SECONDS: u64 = 5 * 60;
 pub const MAX_TTL_SECONDS: u64 = 7 * 24 * 60 * 60;
 const KEY_LENGTH: usize = 32;
 const NONCE_LENGTH: usize = 12;
+/// Le texte clair est complété par des espaces (ignorés par `JSON.parse`) jusqu’au
+/// multiple suivant : la taille du lien ne trahit plus la longueur du mot de passe.
+const PADDING_BLOCK: usize = 256;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -81,8 +84,10 @@ pub fn build_payload(entry: &PasswordEntry, options: &ShareOptions) -> SharePayl
 
 /// Renvoie `(texte chiffré, clé)` encodés en base64url : `nonce || chiffré || tag`.
 pub fn encrypt_payload(payload: &SharePayload) -> Result<(String, String), String> {
-    let plaintext = serde_json::to_vec(payload)
+    let mut plaintext = serde_json::to_vec(payload)
         .map_err(|_| "Le contenu n’a pas pu être préparé.".to_string())?;
+    let padded = plaintext.len().div_ceil(PADDING_BLOCK) * PADDING_BLOCK;
+    plaintext.resize(padded, b' ');
     let mut key = [0u8; KEY_LENGTH];
     let mut nonce = [0u8; NONCE_LENGTH];
     OsRng.fill_bytes(&mut key);
@@ -282,5 +287,24 @@ mod tests {
         let mut opts = options();
         opts.ttl_seconds = MAX_TTL_SECONDS + 1;
         assert!(share_entry("https://example.com", &entry(), opts).is_err());
+    }
+
+    #[test]
+    fn ciphertext_length_does_not_reveal_the_password_length() {
+        let entry = |password: &str| PasswordEntry {
+            plateforme: "Exemple".into(),
+            mdp: password.into(),
+            ..PasswordEntry::default()
+        };
+        let options = ShareOptions {
+            ttl_seconds: MIN_TTL_SECONDS,
+            include_username: false,
+            include_url: false,
+            include_notes: false,
+        };
+        let (short, _) = encrypt_payload(&build_payload(&entry("a"), &options)).unwrap();
+        let (long, _) =
+            encrypt_payload(&build_payload(&entry(&"b".repeat(60)), &options)).unwrap();
+        assert_eq!(short.len(), long.len());
     }
 }

@@ -55,7 +55,7 @@ test('anime le scan biométrique pendant l appel natif', async ({ page }) => {
   await expect(page.getByText('Windows Hello')).toBeVisible()
   await page.getByRole('button', { name: 'Déverrouiller avec Windows Hello' }).click()
   await expect(scanner).toHaveAttribute('data-state', 'scanning')
-  await expect(page.getByText('Analyse en cours')).toBeVisible()
+  await expect(page.getByText('Reconnaissance en cours')).toBeVisible()
   await expect(page.getByTestId('vault-workspace')).toBeVisible({ timeout: 2500 })
 })
 

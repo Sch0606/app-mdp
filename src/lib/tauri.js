@@ -30,6 +30,8 @@ export const tauri = {
     }
   },
   openUrl(url) {
+    // Seules les adresses web s’ouvrent : jamais file:, javascript: ni schéma d’application.
+    if (!/^https?:\/\//i.test(String(url || ''))) return Promise.reject(new Error('Adresse non prise en charge.'))
     const api = getTauri()
     if (api.opener?.openUrl) return api.opener.openUrl(url)
     return api.core.invoke('plugin:opener|open_url', { url })

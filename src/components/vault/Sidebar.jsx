@@ -1,13 +1,18 @@
 import { motion } from 'framer-motion'
-import { FolderKey, LockKeyhole, Plus, Settings } from 'lucide-react'
+import { FolderKey, LockKeyhole, Plus, Settings, ShieldCheck } from 'lucide-react'
 import { memo } from 'react'
 import { spring } from '../../motion/presets.js'
 
 export const Sidebar = memo(function Sidebar({ categories, activeCategory, onSelect, onCategoryMenu, onAdd, onSettings, onLock }) {
   return (
     <aside className="sidebar">
-      <nav className="categories" aria-label="Espaces">
-        <p className="section-label">Espaces</p>
+      <div className="sidebar-brand">
+        <span className="sidebar-brand-mark" aria-hidden="true"><ShieldCheck size={17} strokeWidth={2} /></span>
+        <span><strong>Clave</strong><small>Vos mots de passe</small></span>
+      </div>
+
+      <nav className="categories" aria-label="Catégories">
+        <p className="section-label">Catégories</p>
         <ul>
           {Object.keys(categories).map((category) => {
             const active = category === activeCategory
@@ -25,9 +30,9 @@ export const Sidebar = memo(function Sidebar({ categories, activeCategory, onSel
         </ul>
       </nav>
 
-      <button id="add-categorie" className="sidebar-create" type="button" onClick={onAdd} title="Créer un espace">
+      <button id="add-categorie" className="sidebar-create" type="button" onClick={onAdd} title="Créer une catégorie">
         <Plus size={17} />
-        <span>Créer</span>
+        <span>Nouvelle catégorie</span>
       </button>
 
       <div className="sidebar-footer">

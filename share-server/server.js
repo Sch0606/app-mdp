@@ -134,7 +134,9 @@ function readJson(request) {
 
 function clientAddress(request, trustProxy) {
   if (trustProxy) {
-    const forwarded = String(request.headers['x-forwarded-for'] || '').split(',')[0].trim()
+    // La dernière valeur est celle ajoutée par le proxy de confiance (Caddy) ;
+    // les précédentes viennent du client et peuvent être falsifiées.
+    const forwarded = String(request.headers['x-forwarded-for'] || '').split(',').at(-1).trim()
     if (forwarded) return forwarded
   }
   return request.socket.remoteAddress || 'unknown'

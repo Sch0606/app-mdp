@@ -2,7 +2,7 @@ const tabs = [
   ['access', 'Accès'],
   ['health', 'Santé'],
   ['history', 'Historique'],
-  ['trash', 'Poubelle'],
+  ['trash', 'Corbeille'],
 ]
 
 export function VaultTabs({ view, onChange }) {

@@ -20,7 +20,7 @@ export const SecurityTools = memo(function SecurityTools({ entries, onOpen }) {
       <span className="security-summary-icon"><ShieldCheck size={17} /></span>
       <span className="security-summary-copy">
         <strong>{audit.score}/100</strong>
-        <small>{alerts ? `${alerts} alerte${alerts > 1 ? 's' : ''}` : 'Coffre sain'}</small>
+        <small>{alerts ? `${alerts} alerte${alerts > 1 ? 's' : ''}` : 'Tout va bien'}</small>
       </span>
     </button>
   )

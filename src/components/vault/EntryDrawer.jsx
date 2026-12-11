@@ -19,7 +19,7 @@ function lengthToneFor(length) {
 const generatorToggles = [
   { key: 'numbers', id: 'generator-numbers', label: 'Chiffres', hint: '0–9' },
   { key: 'symbols', id: 'generator-symbols', label: 'Symboles', hint: '!@#$' },
-  { key: 'readable', id: 'generator-readable', label: 'Lisible', hint: 'Sans 0/O, 1/l' },
+  { key: 'readable', id: 'generator-readable', label: 'Facile à lire', hint: 'Sans 0/O, 1/l' },
 ]
 const pendingStrength = { level: 'medium', label: 'Analyse', score: 0, suggestions: [] }
 
@@ -172,15 +172,15 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
             transition={reduced ? { duration: 0.01 } : softSpring}
           >
             <header className="drawer-heading">
-              <div><p className="section-label">Coffre</p><h2>{entry ? 'Modifier l’accès' : 'Nouvel accès'}</h2></div>
+              <h2>{entry ? 'Modifier l’accès' : 'Nouvel accès'}</h2>
               <button className="icon-button" id="close-entry-drawer" type="button" onClick={onClose} aria-label="Fermer" title="Fermer">
                 <X size={19} />
               </button>
             </header>
 
             <form onSubmit={submit}>
-              <label><span>Service</span><input id="plateforme" value={form.plateforme} onChange={(event) => update('plateforme', event.target.value)} placeholder="Gmail" autoFocus /></label>
-              <label><span>Identifiant</span><input id="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="nom@exemple.com" /></label>
+              <label><span>Nom du site ou de l’application</span><input id="plateforme" value={form.plateforme} onChange={(event) => update('plateforme', event.target.value)} placeholder="Gmail" autoFocus /></label>
+              <label><span>Identifiant ou e-mail</span><input id="email" value={form.email} onChange={(event) => update('email', event.target.value)} placeholder="nom@exemple.com" /></label>
               <label>
                 <span>Mot de passe</span>
                 <div className="drawer-secret">
@@ -226,12 +226,12 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
               </fieldset>
               <div className="strength-line"><span>Force : {strength.label}</span><span className={`strength-dot ${strength.level}`} style={{ '--strength-score': `${strength.score}%` }} /></div>
               {strength.suggestions.length > 0 && <p className="strength-advice">{strength.suggestions[0]}</p>}
-              <label><span>Site web</span><input id="entry-site" type="text" inputMode="url" value={form.site} onChange={(event) => update('site', event.target.value)} placeholder="exemple.com ou https://exemple.com" /></label>
+              <label><span>Adresse du site</span><input id="entry-site" type="text" inputMode="url" value={form.site} onChange={(event) => update('site', event.target.value)} placeholder="exemple.com ou https://exemple.com" /></label>
               <div className="site-icon-preview" aria-live="polite">
                 {iconPreview.iconUrl ? <img src={iconPreview.iconUrl} alt="" onError={onIconError} /> : <span className={iconLoading ? 'is-loading' : undefined}>{iconPreview.fallbackLabel}</span>}
-                <small>{iconLoading ? 'Recherche de l’icône…' : iconPreview.iconUrl ? 'Icône du site détectée' : form.site.trim() ? 'Aucune icône trouvée : initiales utilisées' : 'Icône par défaut'}</small>
+                <small>{iconLoading ? 'Recherche de l’icône…' : iconPreview.iconUrl ? 'Icône du site détectée' : form.site.trim() ? 'Aucune icône trouvée : les initiales seront affichées' : 'Icône par défaut'}</small>
               </div>
-              <label><span>Code 2FA / OTP</span><input id="entry-totp" value={form.totp_secret} onChange={(event) => update('totp_secret', event.target.value)} placeholder="Clé Base32 ou otpauth://" /></label>
+              <label><span>Code de double vérification (facultatif)</span><input id="entry-totp" value={form.totp_secret} onChange={(event) => update('totp_secret', event.target.value)} placeholder="Clé secrète donnée par le site" /></label>
               <div className="tag-field">
                 <label htmlFor="entry-tags">Étiquettes</label>
                 <div className="tag-input">

@@ -99,7 +99,7 @@ impl SystemLockRuntime {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let raw = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
-        fs::write(&self.config_path, raw).map_err(|error| error.to_string())?;
+        crate::store::write_private_file(&self.config_path, raw.as_bytes()).map_err(|error| error.to_string())?;
         self.status()
     }
 

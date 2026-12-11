@@ -104,7 +104,7 @@ export function App() {
   useEffect(() => {
     const theme = preferences.darkMode ? 'dark' : 'light'
     document.documentElement.dataset.theme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', preferences.darkMode ? '#0a0d0c' : '#eef5f2')
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', preferences.darkMode ? '#0a0d0c' : '#f6f7f6')
   }, [preferences.darkMode])
 
   useEffect(() => {
@@ -441,7 +441,7 @@ export function App() {
         const entries = vault.categories[target.category].filter((_, index) => index !== target.index)
         dispatch({ type: 'load', categories: { ...vault.categories, [target.category]: entries } })
       }
-      showToast('Accès placé dans la poubelle.')
+      showToast('Accès placé dans la corbeille.')
     } catch (cause) {
       showToast(errorMessage(cause))
     }
@@ -496,8 +496,8 @@ export function App() {
   async function addCategory() {
     const session = sessionGeneration.current
     let number = 1
-    while (Object.hasOwn(vault.categories, `Espace ${number}`)) number += 1
-    const category = `Espace ${number}`
+    while (Object.hasOwn(vault.categories, `Catégorie ${number}`)) number += 1
+    const category = `Catégorie ${number}`
     try {
       await tauri.invoke('ajouter_categorie', { categorie: category })
       if (!isCurrentSession(session)) return
@@ -514,7 +514,7 @@ export function App() {
     const newName = categoryDialog?.value?.trim()
     if (!oldName || !newName) return
     if (newName !== oldName && Object.hasOwn(vault.categories, newName)) {
-      showToast('Cet espace existe déjà.')
+      showToast('Cette catégorie existe déjà.')
       return
     }
     try {
@@ -525,7 +525,7 @@ export function App() {
         delete next[oldName]
         dispatch({ type: 'load', categories: next })
         if (vault.activeCategory === oldName) queueMicrotask(() => dispatch({ type: 'select-category', category: newName }))
-        showToast('Espace renommé.')
+        showToast('Catégorie renommée.')
       }
       setCategoryDialog(null)
     } catch (cause) {
@@ -545,7 +545,7 @@ export function App() {
       if (!Object.keys(fallback).length) fallback.Perso = []
       dispatch({ type: 'load', categories: result && typeof result === 'object' ? result : fallback })
       setCategoryDialog(null)
-      showToast('Espace supprimé.')
+      showToast('Catégorie supprimée.')
     } catch (cause) {
       showToast(errorMessage(cause))
     }
@@ -583,7 +583,7 @@ export function App() {
     try {
       await tauri.invoke('lock')
     } catch (cause) {
-      if (isCurrentSession(lockSession)) setError(errorMessage(cause, 'Le verrouillage natif a echoue.'))
+      if (isCurrentSession(lockSession)) setError(errorMessage(cause, 'Le verrouillage a échoué.'))
     }
   }
 
@@ -653,13 +653,13 @@ export function App() {
         case 'enable-biometry': {
           const status = await tauri.invoke('activer_biometrie', { password: payload })
           setBiometry(status)
-          showToast('Biométrie activée.')
+          showToast('Déverrouillage rapide activé.')
           break
         }
         case 'disable-biometry': {
           const status = await tauri.invoke('desactiver_biometrie')
           setBiometry(status)
-          showToast('Biométrie désactivée.')
+          showToast('Déverrouillage rapide désactivé.')
           break
         }
         case 'change-password': {
@@ -667,7 +667,7 @@ export function App() {
           const nextBiometry = await tauri.invoke('biometrie_status').catch(() => biometry)
           setBiometry(nextBiometry)
           showToast(biometry.isEnabled && !nextBiometry.isEnabled
-            ? 'Mot de passe modifié. Réactivez la biométrie.'
+            ? 'Mot de passe modifié. Réactivez le déverrouillage rapide.'
             : 'Mot de passe maître modifié.')
           break
         }
@@ -694,7 +694,7 @@ export function App() {
           }
           break
         case 'record-hotkey': {
-          showToast('Appuyez sur la combinaison de verrouillage.')
+          showToast('Appuyez sur les touches à utiliser pour verrouiller.')
           document.addEventListener('keydown', function capture(event) {
             event.preventDefault()
             // Les touches de modification seules ne terminent pas la capture.
@@ -739,14 +739,14 @@ export function App() {
         case 'copy-autofill-token':
           await copySecure(
             autofill.token,
-            'Code d’appairage copié, effacé dans 30 s. Renouvelez-le après l’appairage.',
+            'Code de liaison copié. Il sera effacé du presse-papiers dans 30 s.',
             { maxClearDelay: 30_000 },
           )
           break
         case 'rotate-autofill-token': {
           const status = await tauri.invoke('rotate_autofill_token')
           setAutofill(status)
-          showToast('Nouveau code créé. Reconnectez l’extension.')
+          showToast('Nouveau code créé. Collez-le à nouveau dans l’extension.')
           break
         }
         default: break
@@ -773,7 +773,7 @@ export function App() {
         link.download = `clave-backup-${new Date().toISOString().slice(0, 10)}.json`
         link.click()
         URL.revokeObjectURL(url)
-        showToast('Sauvegarde exportée.')
+        showToast('Sauvegarde créée.')
       } else {
         const data = await tauri.invoke('importer', { password, backupJson: backupDialog.content })
         if (!isCurrentSession(session)) return
@@ -811,7 +811,7 @@ export function App() {
       }
       setImportPreview(detectedEntries)
     } catch (cause) {
-      showToast(errorMessage(cause, 'Import impossible. Vérifiez le fichier exporté depuis votre navigateur ou gestionnaire.'))
+      showToast(errorMessage(cause, 'Import impossible. Vérifiez le fichier enregistré depuis votre navigateur ou votre application.'))
     }
   }
 
@@ -866,7 +866,7 @@ export function App() {
           await tauri.openUrl(url)
           setDrawer({ category: payload.category, index: payload.index, entry: payload })
           showToast(url.includes('/.well-known/change-password')
-            ? 'Page de changement ouverte. Générez un nouveau mot de passe ici, puis enregistrez-le.'
+            ? 'Le site est ouvert. Changez-y votre mot de passe, puis enregistrez le nouveau dans Clave.'
             : 'Ce site ne publie pas de page de changement : sa page d’accueil a été ouverte.')
         } catch (cause) {
           showToast(errorMessage(cause, 'Le site n’a pas pu être ouvert.'))
@@ -943,7 +943,7 @@ export function App() {
         await tauri.invoke('vider_corbeille')
         if (!isCurrentSession(session)) break
         setActivityItems((current) => ({ ...current, trash: [] }))
-        showToast('Poubelle vidée.')
+        showToast('Corbeille vidée.')
         break
       }
       case 'add-category': await addCategory(); break
@@ -978,7 +978,8 @@ export function App() {
       return
     }
     if (action === 'open-site') {
-      const site = normalizeSiteUrl(entry.site) || entry.site
+      // Uniquement une adresse http(s) normalisée, jamais la saisie brute.
+      const site = normalizeSiteUrl(entry.site)
       if (site) {
         window.open(site, '_blank', 'noopener,noreferrer')
         setCommandOpen(false)
@@ -1072,7 +1073,7 @@ export function App() {
       />
       <Dialog
         open={categoryDialog?.type === 'rename'}
-        title="Renommer l’espace"
+        title="Renommer la catégorie"
         labelledBy="rename-title"
         onClose={() => setCategoryDialog(null)}
         actions={<><button className="secondary-button" id="cancel-rename" type="button" onClick={() => setCategoryDialog(null)}>Annuler</button><button className="primary-button" id="confirm-rename" type="button" onClick={renameCategory}>Renommer</button></>}
@@ -1081,9 +1082,9 @@ export function App() {
       </Dialog>
       <Dialog
         open={categoryDialog?.type === 'delete'}
-        title="Supprimer cet espace ?"
+        title="Supprimer cette catégorie ?"
         labelledBy="delete-title"
-        description={`Les accès de « ${categoryDialog?.category || ''} » seront placés dans la poubelle.`}
+        description={`Les accès de « ${categoryDialog?.category || ''} » seront placés dans la corbeille.`}
         onClose={() => setCategoryDialog(null)}
         actions={<><button className="secondary-button" id="cancel-delete" type="button" onClick={() => setCategoryDialog(null)}>Annuler</button><button className="danger-button" id="confirm-delete" type="button" onClick={deleteCategory}>Supprimer</button></>}
       />

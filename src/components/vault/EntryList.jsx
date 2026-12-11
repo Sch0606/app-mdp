@@ -152,7 +152,7 @@ export function EntryList({ entries, strengthEntries = entries, onEdit, onCopy, 
         <div className="empty-vault">
           <span><KeyRound size={26} /></span>
           <h3>Aucun accès ici</h3>
-          <p>Ajoutez votre premier accès ou changez le filtre actif.</p>
+          <p>Ajoutez votre premier accès, ou retirez le filtre sélectionné.</p>
           <button className="primary-button" id="empty-new-access" type="button" onClick={onNew}>Ajouter un accès</button>
         </div>
       </div>

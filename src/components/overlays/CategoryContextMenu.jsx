@@ -6,7 +6,7 @@ export function CategoryContextMenu({ target, position, returnFocus, onClose, on
     <ContextMenu
       id="category-menu"
       open={Boolean(target)}
-      label="Actions de l’espace"
+      label="Actions de la catégorie"
       position={position}
       returnFocus={returnFocus}
       onClose={onClose}

@@ -114,7 +114,7 @@ export function ShareDialog({ target, server, official = false, onShare, onCopy,
         <ul className="share-facts">
           <li><Eye size={14} aria-hidden="true" /> Détruit dès la première ouverture</li>
           <li><Clock3 size={14} aria-hidden="true" /> Expire le {formatExpiry(link.expiresAt)}</li>
-          <li><Lock size={14} aria-hidden="true" /> Clave ne garde aucune copie de ce lien</li>
+          <li><Lock size={14} aria-hidden="true" /> Clave ne garde aucune copie</li>
         </ul>
       </div>
     )
@@ -129,14 +129,14 @@ export function ShareDialog({ target, server, official = false, onShare, onCopy,
     )
     actions = <>
       <button className="secondary-button" id="cancel-share" type="button" onClick={onClose}>Annuler</button>
-      <button className="primary-button" id="configure-share" type="button" onClick={onConfigure}>Configurer le serveur</button>
+      <button className="primary-button" id="configure-share" type="button" onClick={onConfigure}>Saisir l’adresse</button>
     </>
   } else {
     description = 'Choisissez ce que la personne verra. Tout est chiffré sur cet appareil avant l’envoi.'
     body = (
       <div className="share-options">
         <fieldset className="share-fields">
-          <legend>Contenu du lien</legend>
+          <legend>Ce que la personne verra</legend>
           <ShareField icon={<KeyRound size={15} />} label="Mot de passe" checked locked />
           <ShareField id="share-include-username" icon={<UserRound size={15} />} label="Identifiant" value={target?.email?.trim()} checked={options.includeUsername} onChange={toggle('includeUsername')} />
           <ShareField id="share-include-url" icon={<Globe size={15} />} label="Site" value={target?.site?.trim()} checked={options.includeUrl} onChange={toggle('includeUrl')} />
@@ -148,7 +148,7 @@ export function ShareDialog({ target, server, official = false, onShare, onCopy,
         </div>
         {error && <p className="share-error" id="share-error" role="alert"><AlertCircle size={15} aria-hidden="true" /> {error}</p>}
         <p className="share-server"><Server size={13} aria-hidden="true" /> {official ? 'Service de partage de Clave' : serverHost(server)}</p>
-        <p className="share-server">Le lien n’est sûr que si ce serveur est de confiance : pour un secret sensible, le destinataire peut utiliser le déchiffreur hors ligne.</p>
+        <p className="share-server">Le contenu est illisible pour le serveur : seule la personne qui ouvre le lien peut le lire.</p>
       </div>
     )
     actions = <>
