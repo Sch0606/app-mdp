@@ -1,4 +1,5 @@
 import { History, RotateCcw, Trash2, XCircle } from 'lucide-react'
+import { HoldToConfirm } from '../ui/index.js'
 
 const dateFormatter = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -33,13 +34,18 @@ export function ActivityList({ mode, items, onAction }) {
             ) : (
               <div className="activity-actions">
                 <button className="secondary-button restore-entry" data-index={index} type="button" aria-label="Restaurer l’accès" onClick={() => onAction('restore-trash', index)}><RotateCcw size={15} /> Restaurer</button>
-                <button className="icon-button delete-trash" data-index={index} type="button" aria-label="Supprimer définitivement" onClick={() => onAction('delete-trash', index)}><XCircle size={18} /></button>
+                <HoldToConfirm className="delete-trash" ariaLabel="Supprimer définitivement" icon={<XCircle size={15} />} doneLabel="Supprimé" onConfirm={() => onAction('delete-trash', index)}>Supprimer</HoldToConfirm>
               </div>
             )}
           </article>
         )
       })}
-      {mode === 'trash' && <button className="text-button empty-trash-button" id="empty-trash" type="button" onClick={() => onAction('empty-trash')}>Vider définitivement la corbeille</button>}
+      {mode === 'trash' && (
+        <div className="empty-trash-row">
+          <small>Maintenez le bouton pour confirmer : les accès effacés ne pourront plus être récupérés.</small>
+          <HoldToConfirm id="empty-trash" className="empty-trash-button" icon={<Trash2 size={15} />} doneLabel="Corbeille vidée" holdTime={1600} onConfirm={() => onAction('empty-trash')}>Vider la corbeille</HoldToConfirm>
+        </div>
+      )}
     </div>
   )
 }

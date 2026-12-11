@@ -1,6 +1,7 @@
 import { AlertTriangle, CalendarClock, Copy, ExternalLink, Globe2, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage, tauri } from '../../lib/tauri.js'
+import { Card, CountUp } from '../ui/index.js'
 
 const STALE_WINDOW_SECONDS = 90 * 24 * 60 * 60
 const pendingAudit = { weak: 0, reused: 0, stale: 0, score: 100, label: 'Analyse', total: 0 }
@@ -47,7 +48,7 @@ function comparedValue(entry, field) {
 function DuplicateCard({ pairs, onAction, onDismiss }) {
   const [compared, setCompared] = useState('')
   return (
-    <section className="health-card duplicate-card" id="duplicate-card">
+    <Card className="health-card duplicate-card" id="duplicate-card">
       <header>
         <span><Copy size={18} /></span>
         <div>
@@ -100,7 +101,7 @@ function DuplicateCard({ pairs, onAction, onDismiss }) {
       ) : (
         <p className="health-empty">Aucun doublon détecté.</p>
       )}
-    </section>
+    </Card>
   )
 }
 
@@ -257,19 +258,19 @@ export function HealthView({ entries, onAction }) {
 
   return (
     <div className="health-view" id="health-view">
-      <section className="health-hero" aria-label="Santé du coffre">
+      <Card className="health-hero" role="region" aria-label="Santé du coffre">
         <span className="health-hero-icon"><ShieldCheck size={24} /></span>
         <div>
           <p className="section-label">Santé du coffre</p>
-          <h2>{audit.score}/100</h2>
+          <h2><CountUp to={audit.score} duration={0.9} />/100</h2>
           <span>{audit.label} · {totalIssues ? `${totalIssues} point${totalIssues > 1 ? 's' : ''} à vérifier` : 'Aucune action urgente'}</span>
         </div>
-      </section>
+      </Card>
 
       <div className="health-grid">
         <DuplicateCard pairs={visibleDuplicates} onAction={onAction} onDismiss={dismissDuplicate} />
         {issues.map((issue) => (
-          <section className="health-card" key={issue.id}>
+          <Card className="health-card" key={issue.id}>
             <header>
               <span>{issue.icon}</span>
               <div>
@@ -309,7 +310,7 @@ export function HealthView({ entries, onAction }) {
             ) : (
               <p className="health-empty">{issue.pending ? 'Vérification des sites compatibles…' : issue.id === 'totp' && twoFactor.status === 'error' ? 'Aucune recommandation sans l’annuaire 2FA.' : issue.breach ? `Aucune fuite connue parmi ${breach.checked} mot${breach.checked > 1 ? 's' : ''} de passe vérifié${breach.checked > 1 ? 's' : ''}.` : 'Aucun problème détecté.'}</p>
             )}
-          </section>
+          </Card>
         ))}
       </div>
     </div>

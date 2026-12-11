@@ -1,8 +1,9 @@
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ArrowLeft, BookOpen, CloudDownload, Copy, Download, Fingerprint, FileText, Globe2, Info, Keyboard, LifeBuoy, Link2, LockKeyhole, MonitorCog, RefreshCw, Shield, Sparkles, Upload } from 'lucide-react'
 import { useState } from 'react'
 import { motionProps, spring } from '../../motion/presets.js'
 import { DelaySelector } from './DelaySelector.jsx'
+import { Switch } from '../ui/index.js'
 import { displayHotkey, isMac } from '../../lib/hotkeys.js'
 import { biometryMethodTitle } from '../../lib/biometry.js'
 
@@ -19,6 +20,7 @@ const sections = [
 const lockOptions = [
   { value: 0, label: 'Jamais' },
   { value: 60000, label: '1 min' },
+  { value: 300000, label: '5 min' },
   { value: 600000, label: '10 min' },
   { value: 1800000, label: '30 min' },
 ]
@@ -132,24 +134,15 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                     <div><p className="section-label">Verrouillage</p><h2>Protection automatique</h2></div>
                     <fieldset className="settings-field" id="auto-lock-delay">
                       <legend>Verrouiller si je n’utilise pas Clave pendant</legend>
-                      <DelaySelector name="auto-lock-delay" className="auto-lock-options" value={preferences.autoLockDelay} options={lockOptions} onChange={(value) => onPreference('autoLockDelay', value)} />
+                      <DelaySelector ariaLabel="Délai de verrouillage automatique" name="auto-lock-delay" className="auto-lock-options" value={preferences.autoLockDelay} options={lockOptions} onChange={(value) => onPreference('autoLockDelay', value)} />
                     </fieldset>
                     <fieldset className="settings-field" id="clipboard-clear-delay">
                       <legend>Effacer un mot de passe copié après</legend>
-                      <DelaySelector name="clipboard-clear-delay" className="clipboard-delay-options" value={preferences.clipboardDelay} options={clipboardOptions} onChange={(value) => onPreference('clipboardDelay', value)} />
+                      <DelaySelector ariaLabel="Délai d’effacement du presse-papiers" name="clipboard-clear-delay" className="clipboard-delay-options" value={preferences.clipboardDelay} options={clipboardOptions} onChange={(value) => onPreference('clipboardDelay', value)} />
                     </fieldset>
-                    <label className="settings-switch">
-                      <span><strong>Quand je verrouille l’ordinateur</strong><small>{systemLock.supported ? `Le coffre se ferme aussi quand vous verrouillez l’ordinateur (${isMac ? '⌃⌘Q' : 'Win+L'})` : 'Non disponible sur ce système'}</small></span>
-                      <input id="toggle-lock-on-session" type="checkbox" checked={systemLock.onSessionLock} disabled={!systemLock.supported} onChange={(event) => onAction('set-system-lock', { ...systemLock, onSessionLock: event.target.checked })} />
-                    </label>
-                    <label className="settings-switch">
-                      <span><strong>Quand l’ordinateur se met en veille</strong><small>{systemLock.supported ? isMac ? 'Le coffre se ferme en cas de veille ou quand vous rabattez l’écran' : 'Le coffre se ferme en cas de veille ou quand vous rabattez l’écran' : 'Non disponible sur ce système'}</small></span>
-                      <input id="toggle-lock-on-sleep" type="checkbox" checked={systemLock.onSleep} disabled={!systemLock.supported} onChange={(event) => onAction('set-system-lock', { ...systemLock, onSleep: event.target.checked })} />
-                    </label>
-                    <label className="settings-switch">
-                      <span><strong>Cacher Clave sur les captures d’écran</strong><small>{screenProtection?.supported ? 'Clave apparaît en noir sur les captures et les partages d’écran (Discord, Teams, Zoom). Désactivez-le pour filmer votre écran.' : 'Non disponible sur ce système'}</small></span>
-                      <input id="toggle-screen-protection" type="checkbox" checked={Boolean(screenProtection?.enabled)} disabled={!screenProtection?.supported} onChange={(event) => onAction('set-screen-protection', event.target.checked)} />
-                    </label>
+                    <div className="settings-switch"><label htmlFor="toggle-lock-on-session"><strong>Quand je verrouille l’ordinateur</strong><small>{systemLock.supported ? `Le coffre se ferme aussi quand vous verrouillez l’ordinateur (${isMac ? '⌃⌘Q' : 'Win+L'})` : 'Non disponible sur ce système'}</small></label><Switch id="toggle-lock-on-session" checked={systemLock.onSessionLock} disabled={!systemLock.supported} onChange={(checked) => onAction('set-system-lock', { ...systemLock, onSessionLock: checked })} /></div>
+                    <div className="settings-switch"><label htmlFor="toggle-lock-on-sleep"><strong>Quand l’ordinateur se met en veille</strong><small>{systemLock.supported ? isMac ? 'Le coffre se ferme en cas de veille ou quand vous rabattez l’écran' : 'Le coffre se ferme en cas de veille ou quand vous rabattez l’écran' : 'Non disponible sur ce système'}</small></label><Switch id="toggle-lock-on-sleep" checked={systemLock.onSleep} disabled={!systemLock.supported} onChange={(checked) => onAction('set-system-lock', { ...systemLock, onSleep: checked })} /></div>
+                    <div className="settings-switch"><label htmlFor="toggle-screen-protection"><strong>Cacher Clave sur les captures d’écran</strong><small>{screenProtection?.supported ? 'Clave apparaît en noir sur les captures et les partages d’écran (Discord, Teams, Zoom). Désactivez-le pour filmer votre écran.' : 'Non disponible sur ce système'}</small></label><Switch id="toggle-screen-protection" checked={Boolean(screenProtection?.enabled)} disabled={!screenProtection?.supported} onChange={(checked) => onAction('set-screen-protection', checked)} /></div>
                   </article>
 
                   <form className="settings-card" id="recovery-kit-form" onSubmit={submitRecoveryKit}>
@@ -195,14 +188,8 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
               {section === 'interface' && (
                 <article className="settings-card settings-card-wide">
                   <div><p className="section-label">Interface</p><h2>Affichage</h2></div>
-                  <label className="settings-switch">
-                    <span><strong>Bouton cadenas</strong><small>Afficher un bouton pour verrouiller à côté de « Nouvel accès »</small></span>
-                    <input id="toggle-toolbar-lock" type="checkbox" checked={preferences.showToolbarLock} onChange={(event) => onPreference('showToolbarLock', event.target.checked)} />
-                  </label>
-                  <label className="settings-switch">
-                    <span><strong>Mode sombre</strong><small>Fond sombre, plus reposant pour les yeux le soir</small></span>
-                    <input id="toggle-dark-mode" type="checkbox" checked={preferences.darkMode} onChange={(event) => onPreference('darkMode', event.target.checked)} />
-                  </label>
+                  <div className="settings-switch"><label htmlFor="toggle-toolbar-lock"><strong>Bouton cadenas</strong><small>Afficher un bouton pour verrouiller à côté de « Nouvel accès »</small></label><Switch id="toggle-toolbar-lock" checked={preferences.showToolbarLock} onChange={(checked) => onPreference('showToolbarLock', checked)} /></div>
+                  <div className="settings-switch"><label htmlFor="toggle-dark-mode"><strong>Mode sombre</strong><small>Fond sombre, plus reposant pour les yeux le soir</small></label><Switch id="toggle-dark-mode" checked={preferences.darkMode} onChange={(checked) => onPreference('darkMode', checked)} /></div>
                 </article>
               )}
 
@@ -215,10 +202,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                     </span>
                   </div>
                   <p className="settings-copy">Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent tout seuls sur les pages de connexion.</p>
-                  <label className="settings-switch">
-                    <span><strong>Autoriser l’extension Clave</strong><small>Le navigateur peut demander vos identifiants à Clave sur cet ordinateur</small></span>
-                    <input id="toggle-autofill" type="checkbox" checked={autofill.enabled} disabled={!autofill.running} onChange={(event) => onAction('set-autofill-enabled', event.target.checked)} />
-                  </label>
+                  <div className="settings-switch"><label htmlFor="toggle-autofill"><strong>Autoriser l’extension Clave</strong><small>Le navigateur peut demander vos identifiants à Clave sur cet ordinateur</small></label><Switch id="toggle-autofill" checked={autofill.enabled} disabled={!autofill.running} onChange={(checked) => onAction('set-autofill-enabled', checked)} /></div>
                   <div className="pairing-panel">
                     <div>
                       <span>Code de liaison</span>
@@ -304,10 +288,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                   <p className="settings-copy">Quand vous partagez un accès, Clave crée un lien qui ne s’ouvre qu’une seule fois. Le contenu est verrouillé sur cet ordinateur avant l’envoi vers {preferences.shareCustomServer ? 'votre propre serveur' : 'le service de partage de Clave'} : même le serveur ne peut pas le lire. Il est effacé dès la première ouverture, ou au bout de 7 jours au plus.</p>
                   <details className="share-advanced" open={preferences.shareCustomServer}>
                     <summary>Options avancées (utilisateurs expérimentés)</summary>
-                    <label className="settings-switch">
-                      <span><strong>Utiliser mon propre serveur</strong><small>Pour héberger vous-même les liens au lieu d’utiliser le service de Clave</small></span>
-                      <input id="toggle-share-custom" type="checkbox" checked={preferences.shareCustomServer} onChange={(event) => onPreference('shareCustomServer', event.target.checked)} />
-                    </label>
+                    <div className="settings-switch"><label htmlFor="toggle-share-custom"><strong>Utiliser mon propre serveur</strong><small>Pour héberger vous-même les liens au lieu d’utiliser le service de Clave</small></label><Switch id="toggle-share-custom" checked={preferences.shareCustomServer} onChange={(checked) => onPreference('shareCustomServer', checked)} /></div>
                     {preferences.shareCustomServer && (
                       <form className="settings-form" onSubmit={submitShareServer}>
                         <label className="dialog-field"><span>Adresse du serveur</span><input id="share-server-input" type="url" inputMode="url" placeholder="https://partage.exemple.fr" value={shareServer} onChange={(event) => setShareServer(event.target.value)} /></label>

@@ -1,9 +1,10 @@
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
-import { Eye, EyeOff, Hash, KeyRound, Minus, Plus, Sparkles, X } from 'lucide-react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { Eye, EyeOff, Hash, KeyRound, Sparkles, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
 import { tauri } from '../../lib/tauri.js'
 import { softSpring } from '../../motion/presets.js'
+import { Slider, Switch } from '../ui/index.js'
 
 const blankEntry = { plateforme: '', email: '', mdp: '', site: '', notes: '', totp_secret: '', icon_url: '', tags: [] }
 const defaultGenerator = { length: 20, numbers: true, symbols: true, readable: false }
@@ -204,9 +205,14 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
                   </span>
                 </div>
                 <div className="generator-length-control">
-                  <button type="button" className="generator-step" aria-label="Raccourcir d’un caractère" disabled={generator.length <= GENERATOR_MIN} onClick={() => setLength(generator.length - 1)}><Minus size={14} /></button>
-                  <input id="generator-length" type="range" min={GENERATOR_MIN} max={GENERATOR_MAX} value={generator.length} aria-valuetext={`${generator.length} caractères`} style={{ '--fill': `${((generator.length - GENERATOR_MIN) / (GENERATOR_MAX - GENERATOR_MIN)) * 100}%` }} onChange={(event) => setLength(event.target.value)} />
-                  <button type="button" className="generator-step" aria-label="Allonger d’un caractère" disabled={generator.length >= GENERATOR_MAX} onClick={() => setLength(generator.length + 1)}><Plus size={14} /></button>
+                  <Slider
+                    ariaLabel="Longueur"
+                    value={generator.length}
+                    min={GENERATOR_MIN}
+                    max={GENERATOR_MAX}
+                    formatValue={(value) => `${Math.round(value)} caractères`}
+                    onChange={setLength}
+                  />
                 </div>
                 <div className="generator-presets" role="group" aria-label="Longueurs rapides">
                   {GENERATOR_PRESETS.map((preset) => (
@@ -215,11 +221,10 @@ export function EntryDrawer({ open, entry, onClose, onSave, onGenerate }) {
                 </div>
                 <div className="generator-switches">
                   {generatorToggles.map(({ key, id, label, hint }) => (
-                    <label className="generator-switch" key={key} htmlFor={id}>
-                      <span className="generator-switch-text"><span>{label}</span><small>{hint}</small></span>
-                      <input id={id} type="checkbox" role="switch" checked={generator[key]} onChange={(event) => setGenerator((current) => ({ ...current, [key]: event.target.checked }))} />
-                      <span className="generator-switch-track" aria-hidden="true"><span /></span>
-                    </label>
+                    <div className="generator-switch" key={key}>
+                      <label className="generator-switch-text" htmlFor={id}><span>{label}</span><small>{hint}</small></label>
+                      <Switch id={id} label={label} checked={generator[key]} onChange={(checked) => setGenerator((current) => ({ ...current, [key]: checked }))} />
+                    </div>
                   ))}
                 </div>
                 {autoRegen && <p className="generator-note">Le mot de passe se met à jour avec les options.</p>}

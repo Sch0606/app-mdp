@@ -1,4 +1,4 @@
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { LaunchScreen } from './components/auth/LaunchScreen.jsx'
 import { LockScreen } from './components/auth/LockScreen.jsx'
@@ -295,7 +295,7 @@ export function App() {
   function showToast(message) {
     setToast(message)
     clearTimeout(toastTimer.current)
-    toastTimer.current = setTimeout(() => setToast(''), 2400)
+    toastTimer.current = setTimeout(() => setToast(''), 3200)
   }
 
   function isCurrentSession(token) {
@@ -1111,7 +1111,7 @@ export function App() {
         onAction={handleCommandAction}
       />
       </Suspense>
-      <Toast message={toast} />
+      <Toast message={toast} onDismiss={() => setToast('')} />
     </div>
   )
 }

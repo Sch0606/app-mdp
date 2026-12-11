@@ -1,0 +1,59 @@
+// Pont Tauri simulé pour travailler l'interface dans un navigateur (`pnpm web:dev`, puis
+// ouvrir /?demo ou /?demo=locked). Jamais inclus dans un build de production : main.jsx ne
+// l'importe que sous `import.meta.env.DEV`.
+
+export function installDemoTauri({ locked = false } = {}) {
+  const now = Date.now()
+  const day = 86_400_000
+  const vault = {
+    Perso: [
+      { plateforme: 'GitHub', email: 'dev@example.fr', mdp: 'Long-secret-42!Unique', site: 'https://github.com', notes: 'Compte principal', totp_secret: 'JBSWY3DPEHPK3PXP', tags: ['dev'], favorite: true, updated_at: now - 2 * day },
+      { plateforme: 'Banque', email: 'moi@example.fr', mdp: 'password', site: 'https://banque.fr', notes: '', totp_secret: '', tags: ['finances'], favorite: false, updated_at: now - 400 * day },
+      { plateforme: 'Netflix', email: 'moi@example.fr', mdp: 'password', site: 'https://netflix.com', notes: '', totp_secret: '', tags: [], favorite: false, updated_at: now - 30 * day },
+      { plateforme: 'Apple', email: 'moi@icloud.com', mdp: 'q7#Vb2!mZr9$LxPw', site: 'https://apple.com', notes: '', totp_secret: '', tags: [], favorite: true, updated_at: now - 5 * day },
+    ],
+    Travail: [
+      { plateforme: 'GitLab', email: 'dev@entreprise.fr', mdp: 'Tres-Long-Unique-2026!', site: 'https://gitlab.com', notes: '', totp_secret: '', tags: ['dev'], favorite: false, updated_at: now - 9 * day },
+      { plateforme: 'Figma', email: 'design@entreprise.fr', mdp: 'Fg-2026!secure', site: 'https://figma.com', notes: '', totp_secret: '', tags: [], favorite: false, updated_at: now - 60 * day },
+    ],
+  }
+  let auth = { configured: true, unlocked: !locked, recovery_configured: true }
+  const listeners = new Map()
+
+  const invoke = async (command, args = {}) => {
+    switch (command) {
+      case 'auth_status': return structuredClone(auth)
+      case 'biometrie_status': return { isAvailable: true, isEnabled: true, biometryType: 'WindowsHello', error: null }
+      case 'charger': return structuredClone(vault)
+      case 'unlock':
+      case 'deverrouiller_biometrie':
+        await new Promise((resolve) => setTimeout(resolve, 1800))
+        auth = { ...auth, unlocked: true }
+        return structuredClone(auth)
+      case 'lock': auth = { ...auth, unlocked: false }; return structuredClone(auth)
+      case 'verrouillage_systeme_status': return { supported: true, onSessionLock: true, onSleep: true }
+      case 'protection_ecran_status': return { supported: true, enabled: true }
+      case 'verifier_fuites': return { compromised: [{ categorie: 'Perso', index: 1, count: 9_659_365 }], checked: 6, requests: 6 }
+      case 'charger_historique':
+      case 'charger_corbeille': return []
+      case 'ajouter':
+        ;(vault[args.categorie] ||= []).push({ plateforme: args.plateforme, email: args.email, mdp: args.mdp, site: args.site, notes: args.notes, totp_secret: args.totpSecret, tags: args.tags, updated_at: Date.now() })
+        return undefined
+      default: return undefined
+    }
+  }
+
+  window.__TAURI__ = {
+    core: { invoke },
+    clipboardManager: { writeText: async () => {}, readText: async () => '', clear: async () => {} },
+    updater: { check: async () => null },
+    process: { relaunch: async () => {} },
+    app: { getVersion: async () => '0.4.0-demo' },
+    event: {
+      listen: async (name, handler) => {
+        listeners.set(name, [...(listeners.get(name) || []), handler])
+        return () => listeners.set(name, (listeners.get(name) || []).filter((item) => item !== handler))
+      },
+    },
+  }
+}

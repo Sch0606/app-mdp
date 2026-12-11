@@ -33,7 +33,6 @@ jobs:
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
-          cache: npm
       - name: Check release tag matches app version
         if: github.event_name == 'release'
         shell: bash
@@ -48,11 +47,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
-      - run: npm ci
-      - run: npm run icons
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run icons
       - if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
-      - run: npm run check
+      - run: pnpm run check
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         # La clé de signature des mises à jour n’est exposée qu’à l’étape qui signe ;
         # les actions sont épinglées par commit pour qu’un tag déplacé ne puisse pas la lire.

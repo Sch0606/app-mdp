@@ -1,24 +1,26 @@
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
 import { CheckCircle2 } from 'lucide-react'
+import { SwipeToast } from '../ui/index.js'
 
-export function Toast({ message }) {
-  const reduced = useReducedMotion()
+// Notification éphémère : SwipeToast (React Bits). Se ferme seule, au glissé ou avec Échap.
+export function Toast({ message, onDismiss }) {
   return (
     <div id="toast" className="toast-region" role="status" aria-live="polite" aria-atomic="true">
-      <AnimatePresence mode="wait">
-        {message && (
-          <motion.div
-            key={message}
-            className="toast visible"
-            initial={reduced ? false : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={reduced ? { opacity: 1 } : { opacity: 0, y: 3 }}
-            transition={{ duration: reduced ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <CheckCircle2 size={17} aria-hidden="true" /> {message}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {message && (
+        <SwipeToast
+          key={message}
+          className="clave-toast"
+          title={message}
+          icon={<CheckCircle2 size={17} />}
+          duration={2600}
+          width={360}
+          radius={16}
+          background="var(--toast-bg)"
+          color="var(--toast-ink)"
+          fuseColor="var(--accent-text)"
+          announce={false}
+          onClose={onDismiss}
+        />
+      )}
     </div>
   )
 }

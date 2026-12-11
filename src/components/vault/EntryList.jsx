@@ -1,4 +1,4 @@
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Copy, Ellipsis, KeyRound, ShieldCheck, Star } from 'lucide-react'
 import { memo, useEffect, useState } from 'react'
 import { tauri } from '../../lib/tauri.js'

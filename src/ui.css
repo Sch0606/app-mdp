@@ -1,0 +1,108 @@
+/* ==========================================================================
+   Liaison des composants React Bits / libraries.dev au système de design.
+   Les composants gardent leur CSS d'origine (components/ui/reactbits/*) ; ce
+   fichier ne fait que les accorder aux jetons de style.css.
+   ========================================================================== */
+
+:root,
+[data-theme="light"] {
+  --switch-thumb: #ffffff;
+  --segment-thumb: var(--surface);
+  --spotlight: color-mix(in srgb, var(--accent) 55%, #ffffff);
+  --toast-bg: #141a18;
+  --toast-ink: #f2f6f4;
+  --danger-solid: #b3413a;
+}
+
+[data-theme="dark"] {
+  --switch-thumb: #e9efec;
+  --segment-thumb: #2a3330;
+  --spotlight: #74d8b6;
+  --toast-bg: var(--surface-3);
+  --toast-ink: var(--text);
+  --danger-solid: #c9524a;
+}
+
+/* ---------- Interrupteur (SquishSwitch) ---------- */
+
+.clave-switch .squish-switch { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border-strong) 70%, transparent); border-radius: var(--r-pill); }
+.clave-switch .squish-switch[data-on] { box-shadow: none; }
+.clave-switch .squish-switch__thumb { box-shadow: 0 1px 2px rgba(0, 0, 0, .18), 0 2px 6px rgba(0, 0, 0, .08); }
+.clave-switch .squish-switch[aria-disabled='true'] { opacity: .45; }
+.clave-switch .squish-switch:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+
+/* ---------- Contrôle segmenté (RubberSegment) ---------- */
+
+.clave-segmented { box-shadow: inset 0 0 0 1px var(--border); }
+.clave-segmented .rubber-segment__thumb { box-shadow: var(--shadow-sm), 0 0 0 1px color-mix(in srgb, var(--border) 70%, transparent); }
+[data-theme="dark"] .clave-segmented .rubber-segment__thumb { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
+.clave-segmented .rubber-segment__item { font-weight: 500; letter-spacing: -0.005em; }
+.clave-segmented .rubber-segment__item:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+.vault-tabs { min-width: 360px; }
+
+/* ---------- Liste déroulante (GlideSelect) ---------- */
+
+.delay-select { display: flex; }
+.clave-select .glide-select__trigger {
+  min-height: var(--control-h);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-xs);
+}
+.clave-select .glide-select__menu { border: 1px solid var(--border); box-shadow: var(--shadow-lg); }
+
+/* ---------- Action maintenue (HoldButton) ---------- */
+
+.clave-hold { display: inline-flex; }
+.clave-hold .hold-button { font-weight: 600; font-size: 13px; }
+
+/* ---------- Carte (SpotlightCard) ---------- */
+
+
+/* ---------- Notification (SwipeToast) ---------- */
+
+.toast-region { position: fixed; z-index: 120; right: 0; bottom: 0; pointer-events: none; }
+.toast-region .swipe-toast { --st-offset: 20px; pointer-events: auto; }
+.clave-toast .swipe-toast__card { box-shadow: var(--shadow-lg); font-size: 13.5px; font-weight: 500; }
+.clave-toast .swipe-toast__icon { color: var(--accent-text); }
+[data-theme="light"] .clave-toast .swipe-toast__icon { color: #74d8b6; }
+
+/* ---------- Écran de verrouillage (SoftAurora + Border beam) ---------- */
+
+.auth-shell { position: relative; isolation: isolate; overflow: hidden; }
+.aurora-backdrop { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.aurora-backdrop::after {
+  /* Voile qui garde le panneau lisible et fond l'aurore dans le fond de l'app. */
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 70% 60% at 50% 45%, transparent 0%, color-mix(in srgb, var(--bg) 55%, transparent) 70%, var(--bg) 100%);
+}
+.auth-beam { border-radius: var(--r-xl); }
+.auth-panel {
+  border-radius: var(--r-xl);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: var(--shadow-lg);
+}
+
+/* ---------- Curseur (ElasticSlider) ---------- */
+
+.clave-slider.elastic-slider { width: 100%; }
+.clave-slider [role='slider']:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 4px; border-radius: var(--r-pill); }
+.generator-switch .clave-switch { flex: none; }
+.clave-card.spotlight-card {
+  padding: var(--card-pad, 0);
+  border: 0;
+  border-radius: var(--card-radius, var(--r-lg));
+}
+.health-card { --card-pad: 18px; }
+.health-hero { --card-pad: 20px 22px; }
+
+/* ---------- Corbeille : suppressions maintenues ---------- */
+
+.empty-trash-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; border-top: 1px solid var(--border); }
+.empty-trash-row small { color: var(--text-3); font-size: 12px; line-height: 1.45; }
+.empty-trash-row .clave-hold { flex: none; }
+.clave-hold.hold-button { gap: 6px; }
+.launch-cipher { color: var(--accent-text); }
