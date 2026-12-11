@@ -6,6 +6,7 @@ mod breach;
 mod importers;
 #[cfg(target_os = "macos")]
 mod macos_biometry;
+mod pq_tls;
 mod safe_fetch;
 mod screen_protection;
 mod share;
@@ -1572,6 +1573,8 @@ fn macos_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 pub fn run() {
+    // Avant toute connexion HTTPS (mises à jour comprises).
+    pq_tls::install();
     let builder = tauri::Builder::default()
         // Doit être enregistré en premier : un second lancement (raccourci, menu Démarrer)
         // réaffiche la fenêtre existante au lieu de démarrer un autre processus qui se
