@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fs,
     io::Read,
     path::PathBuf,
@@ -7,9 +8,12 @@ use std::{
         Arc, Mutex,
     },
     thread,
+    time::{Duration, Instant},
 };
 
+use hmac::{Hmac, Mac};
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
+use sha2::Sha256;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
@@ -19,6 +23,13 @@ use crate::store::{CategoryMap, PasswordStore};
 
 pub const AUTOFILL_PORT: u16 = 32191;
 const MAX_BODY_BYTES: usize = 8 * 1024;
+/// Durée de vie d’un défi émis par `/v1/hello`, et nombre maximal de défis en attente.
+const NONCE_TTL: Duration = Duration::from_secs(60);
+const MAX_PENDING_NONCES: usize = 64;
+const SERVER_PROOF_LABEL: &str = "clave-server-v1";
+const CLIENT_PROOF_LABEL: &str = "clave-client-v1";
+
+type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +114,20 @@ pub struct AutofillRuntime {
     config: Arc<Mutex<AutofillConfig>>,
     store: Arc<Mutex<PasswordStore>>,
     running: Arc<AtomicBool>,
+    nonces: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HelloRequest {
+    client_nonce: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HelloResponse {
+    server_nonce: String,
+    proof: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -605,6 +630,7 @@ impl AutofillRuntime {
             config: Arc::new(Mutex::new(config)),
             store,
             running: Arc::new(AtomicBool::new(false)),
+            nonces: Arc::new(Mutex::new(HashMap::new())),
         };
         let _ = runtime.persist();
         runtime
@@ -641,6 +667,63 @@ impl AutofillRuntime {
         self.status()
     }
 
+    fn token(&self) -> Option<String> {
+        let config = self.config.lock().ok()?;
+        config.enabled.then(|| config.token.clone())
+    }
+
+    /// Émet un défi à usage unique et prouve la connaissance du jeton
+    /// sans jamais le transmettre.
+    fn hello(&self, client_nonce: &str) -> Option<HelloResponse> {
+        if !(16..=128).contains(&client_nonce.len())
+            || !client_nonce.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
+            return None;
+        }
+        let token = self.token()?;
+        let server_nonce = fresh_token();
+        let mut nonces = self.nonces.lock().ok()?;
+        nonces.retain(|_, issued| issued.elapsed() < NONCE_TTL);
+        if nonces.len() >= MAX_PENDING_NONCES {
+            let oldest = nonces
+                .iter()
+                .min_by_key(|(_, issued)| **issued)
+                .map(|(nonce, _)| nonce.clone());
+            if let Some(oldest) = oldest {
+                nonces.remove(&oldest);
+            }
+        }
+        nonces.insert(server_nonce.clone(), Instant::now());
+        let proof = data_encoding::HEXLOWER.encode(&sign(
+            &token,
+            &format!("{SERVER_PROOF_LABEL}|{client_nonce}|{server_nonce}"),
+        ));
+        Some(HelloResponse {
+            server_nonce,
+            proof,
+        })
+    }
+
+    /// Vérifie la signature d’une requête : défi connu, non expiré, consommé une fois.
+    fn verify(&self, nonce: &str, route: &str, body: &str, signature: &str) -> bool {
+        let Some(token) = self.token() else {
+            return false;
+        };
+        let fresh = self
+            .nonces
+            .lock()
+            .ok()
+            .and_then(|mut nonces| nonces.remove(nonce))
+            .is_some_and(|issued| issued.elapsed() < NONCE_TTL);
+        let Ok(signature) = data_encoding::HEXLOWER_PERMISSIVE.decode(signature.as_bytes()) else {
+            return false;
+        };
+        let mut mac = hmac_for(&token);
+        mac.update(format!("{CLIENT_PROOF_LABEL}|{nonce}|{route}|{body}").as_bytes());
+        // Comparaison en temps constant.
+        mac.verify_slice(&signature).is_ok() && fresh
+    }
+
     fn persist(&self) -> Result<(), String> {
         let content = serde_json::to_vec_pretty(
             &*self
@@ -649,8 +732,28 @@ impl AutofillRuntime {
                 .map_err(|_| "Configuration de remplissage indisponible.".to_string())?,
         )
         .map_err(|error| error.to_string())?;
-        fs::write(&self.config_path, content).map_err(|error| error.to_string())
+        crate::store::write_private_file(&self.config_path, &content)
+            .map_err(|error| error.to_string())
     }
+}
+
+fn hmac_for(token: &str) -> HmacSha256 {
+    HmacSha256::new_from_slice(token.as_bytes()).expect("HMAC accepte toute longueur de clé")
+}
+
+fn sign(token: &str, message: &str) -> Vec<u8> {
+    let mut mac = hmac_for(token);
+    mac.update(message.as_bytes());
+    mac.finalize().into_bytes().to_vec()
+}
+
+fn header_value(request: &Request, name: &'static str) -> String {
+    request
+        .headers()
+        .iter()
+        .find(|header| header.field.equiv(name))
+        .map(|header| header.value.as_str().to_string())
+        .unwrap_or_default()
 }
 
 pub fn start_server(runtime: AutofillRuntime, app: AppHandle) {
@@ -682,19 +785,7 @@ fn extension_origin(request: &Request) -> Option<String> {
     }
 }
 
-fn token_is_valid(request: &Request, runtime: &AutofillRuntime) -> bool {
-    let supplied = request
-        .headers()
-        .iter()
-        .find(|header| header.field.equiv("X-Clave-Token"))
-        .map(|header| header.value.as_str());
-    let Ok(config) = runtime.config.lock() else {
-        return false;
-    };
-    config.enabled && supplied == Some(config.token.as_str())
-}
-
-fn read_json<T: for<'de> Deserialize<'de>>(request: &mut Request) -> Result<T, String> {
+fn read_body(request: &mut Request) -> Result<String, String> {
     let declared = request
         .headers()
         .iter()
@@ -713,7 +804,11 @@ fn read_json<T: for<'de> Deserialize<'de>>(request: &mut Request) -> Result<T, S
     if body.len() > MAX_BODY_BYTES {
         return Err("Requête trop volumineuse.".to_string());
     }
-    serde_json::from_str(&body).map_err(|_| "Requête invalide.".to_string())
+    Ok(body)
+}
+
+fn parse_json<T: for<'de> Deserialize<'de>>(body: &str) -> Result<T, String> {
+    serde_json::from_str(body).map_err(|_| "Requête invalide.".to_string())
 }
 
 fn respond_json<T: Serialize>(request: Request, code: u16, value: &T, origin: &str) {
@@ -724,7 +819,7 @@ fn respond_json<T: Serialize>(request: Request, code: u16, value: &T, origin: &s
         ("Access-Control-Allow-Origin", origin),
         (
             "Access-Control-Allow-Headers",
-            "Content-Type, X-Clave-Token",
+            "Content-Type, X-Clave-Nonce, X-Clave-Auth",
         ),
         ("Access-Control-Allow-Methods", "POST, OPTIONS"),
         ("Cache-Control", "no-store"),
@@ -763,18 +858,50 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
         respond_json(request, 204, &serde_json::json!({}), &origin);
         return;
     }
-    if request.method() != &Method::Post || !token_is_valid(&request, runtime) {
+    let unauthorized = |request: Request| {
         respond_error(
             request,
             403,
             "unauthorized",
             "Extension non appairée.",
             &origin,
+        )
+    };
+    if request.method() != &Method::Post {
+        unauthorized(request);
+        return;
+    }
+    let Ok(body) = read_body(&mut request) else {
+        respond_error(
+            request,
+            400,
+            "invalid_request",
+            "Requête invalide.",
+            &origin,
         );
+        return;
+    };
+    let route = request.url().to_string();
+
+    if route == "/v1/hello" {
+        match parse_json::<HelloRequest>(&body)
+            .ok()
+            .and_then(|hello| runtime.hello(&hello.client_nonce))
+        {
+            Some(response) => respond_json(request, 200, &response, &origin),
+            None => unauthorized(request),
+        }
         return;
     }
 
-    match request.url() {
+    let nonce = header_value(&request, "X-Clave-Nonce");
+    let signature = header_value(&request, "X-Clave-Auth");
+    if !runtime.verify(&nonce, &route, &body, &signature) {
+        unauthorized(request);
+        return;
+    }
+
+    match route.as_str() {
         "/v1/status" => {
             let unlocked = runtime
                 .store
@@ -801,7 +928,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
             respond_json(request, 200, &serde_json::json!({ "ok": true }), &origin);
         }
         "/v1/matches" => {
-            let Ok(payload) = read_json::<OriginRequest>(&mut request) else {
+            let Ok(payload) = parse_json::<OriginRequest>(&body) else {
                 respond_error(
                     request,
                     400,
@@ -830,7 +957,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
             }
         }
         "/v1/credential" => {
-            let Ok(payload) = read_json::<CredentialRequest>(&mut request) else {
+            let Ok(payload) = parse_json::<CredentialRequest>(&body) else {
                 respond_error(
                     request,
                     400,
@@ -872,7 +999,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
             }
         }
         "/v1/candidate-status" => {
-            let Ok(payload) = read_json::<CredentialCandidate>(&mut request) else {
+            let Ok(payload) = parse_json::<CredentialCandidate>(&body) else {
                 respond_error(
                     request,
                     400,
@@ -906,7 +1033,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
             }
         }
         "/v1/save-candidate" => {
-            let Ok(payload) = read_json::<CredentialCandidate>(&mut request) else {
+            let Ok(payload) = parse_json::<CredentialCandidate>(&body) else {
                 respond_error(
                     request,
                     400,
@@ -1389,5 +1516,83 @@ mod tests {
             save_candidate(&store, &other).unwrap().action,
             CandidateAction::Save
         );
+    }
+}
+
+#[cfg(test)]
+mod handshake_tests {
+    use std::sync::{Arc, Mutex};
+
+    use data_encoding::HEXLOWER;
+    use tempfile::tempdir;
+
+    use super::{sign, AutofillRuntime};
+    use crate::store::PasswordStore;
+
+    fn runtime() -> (tempfile::TempDir, AutofillRuntime) {
+        let dir = tempdir().unwrap();
+        let store = PasswordStore::new(
+            dir.path().join("passwords.json"),
+            dir.path().join("secret.key"),
+            dir.path().join("auth.json"),
+        );
+        let runtime =
+            AutofillRuntime::new(dir.path().join("autofill.json"), Arc::new(Mutex::new(store)));
+        (dir, runtime)
+    }
+
+    fn client_signature(token: &str, nonce: &str, route: &str, body: &str) -> String {
+        HEXLOWER.encode(&sign(
+            token,
+            &format!("clave-client-v1|{nonce}|{route}|{body}"),
+        ))
+    }
+
+    #[test]
+    fn disabled_autofill_never_answers_the_handshake() {
+        let (_dir, runtime) = runtime();
+        assert!(runtime.hello(&"c".repeat(32)).is_none());
+    }
+
+    #[test]
+    fn handshake_proves_knowledge_of_the_token_without_sending_it() {
+        let (_dir, runtime) = runtime();
+        let token = runtime.set_enabled(true).unwrap().token;
+        let client = "c".repeat(32);
+        let hello = runtime.hello(&client).unwrap();
+        assert_eq!(
+            hello.proof,
+            HEXLOWER.encode(&sign(
+                &token,
+                &format!("clave-server-v1|{client}|{}", hello.server_nonce)
+            ))
+        );
+        assert!(!hello.proof.contains(&token));
+        assert!(runtime.hello("trop-court").is_none());
+    }
+
+    #[test]
+    fn signed_requests_are_bound_to_route_body_and_single_use() {
+        let (_dir, runtime) = runtime();
+        let token = runtime.set_enabled(true).unwrap().token;
+        let body = r#"{"origin":"https://github.com"}"#;
+
+        let first = runtime.hello(&"a".repeat(32)).unwrap().server_nonce;
+        let wrong_route = client_signature(&token, &first, "/v1/credential", body);
+        assert!(!runtime.verify(&first, "/v1/matches", body, &wrong_route));
+        // Le défi est consommé même après un échec.
+        let right = client_signature(&token, &first, "/v1/matches", body);
+        assert!(!runtime.verify(&first, "/v1/matches", body, &right));
+
+        let second = runtime.hello(&"b".repeat(32)).unwrap().server_nonce;
+        let signature = client_signature(&token, &second, "/v1/matches", body);
+        assert!(!runtime.verify(&second, "/v1/matches", "{}", &signature));
+        let third = runtime.hello(&"d".repeat(32)).unwrap().server_nonce;
+        let signature = client_signature(&token, &third, "/v1/matches", body);
+        assert!(runtime.verify(&third, "/v1/matches", body, &signature));
+        assert!(!runtime.verify(&third, "/v1/matches", body, &signature));
+
+        let forged = client_signature("autre-jeton", &runtime.hello(&"e".repeat(32)).unwrap().server_nonce, "/v1/matches", body);
+        assert!(!runtime.verify("inconnu", "/v1/matches", body, &forged));
     }
 }

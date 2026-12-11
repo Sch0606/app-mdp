@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeMap,
     fs,
-    path::PathBuf,
+    io::Write,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -25,7 +26,13 @@ const LEGACY_BACKUP_VERSION: u8 = 1;
 const VAULT_VERSION: u8 = 4;
 const VAULT_FORMAT: &str = "clave-vault";
 const VAULT_CIPHER: &str = "AES-256-GCM";
-const KDF_ITERATIONS: u32 = 210_000;
+/// Recommandation OWASP pour PBKDF2-HMAC-SHA256. Les coffres créés avec un coût
+/// plus faible sont ré-enveloppés au prochain déverrouillage par mot de passe.
+/// Les tests utilisent le minimum accepté pour rester rapides.
+#[cfg(not(test))]
+const KDF_ITERATIONS: u32 = 600_000;
+#[cfg(test)]
+const KDF_ITERATIONS: u32 = 100_000;
 /// Bornes appliquées à tout paramètre KDF lu depuis un fichier, avant dérivation.
 const MIN_KDF_ITERATIONS: u32 = 100_000;
 const MAX_KDF_ITERATIONS: u32 = 5_000_000;
@@ -302,7 +309,7 @@ impl PasswordStore {
             Self::build_key_slot(&Self::normalize_recovery_key(&recovery_key), &vault_key)?;
         let auth = Self::build_auth_file(&password, &vault_key, Some(recovery))?;
         self.write_auth_file(&auth)?;
-        self.vault_key = Some(vault_key);
+        self.set_vault_key(vault_key);
 
         if self.key_file.exists() {
             fs::remove_file(&self.key_file)?;
@@ -355,7 +362,7 @@ impl PasswordStore {
 
         let rebuilt = Self::build_auth_file(&new_password, &vault_key, Some(slot))?;
         self.write_auth_file(&rebuilt)?;
-        self.vault_key = Some(vault_key);
+        self.set_vault_key(vault_key);
         Ok(())
     }
 
@@ -377,8 +384,61 @@ impl PasswordStore {
             .map_err(|_| StoreError::InvalidPassword)?;
         let vault_key: [u8; 32] = unwrapped.try_into().map_err(|_| StoreError::InvalidKey)?;
 
-        self.vault_key = Some(vault_key);
+        if auth.iterations < KDF_ITERATIONS {
+            // Renforcement transparent ; un échec d’écriture n’empêche pas l’ouverture.
+            if let Ok(rebuilt) = Self::build_auth_file(&password, &vault_key, auth.recovery) {
+                let _ = self.write_auth_file(&rebuilt);
+            }
+        }
+
+        self.set_vault_key(vault_key);
         Ok(())
+    }
+
+    /// Clé du coffre ouvert, encodée pour le trousseau biométrique : elle ne change
+    /// pas avec le mot de passe maître, qui n’a donc jamais besoin d’y être stocké.
+    pub fn vault_key_for_biometry(&self) -> Result<String, StoreError> {
+        Ok(STANDARD.encode(self.require_key()?))
+    }
+
+    /// Déverrouille avec une clé issue du trousseau biométrique. La clé est validée
+    /// en ouvrant le coffre avant d’être retenue.
+    pub fn unlock_with_vault_key(&mut self, encoded: &str) -> Result<(), StoreError> {
+        if !self.auth_file.exists() {
+            return Err(StoreError::AuthNotConfigured);
+        }
+        let bytes = STANDARD
+            .decode(encoded.trim())
+            .map_err(|_| StoreError::InvalidKey)?;
+        let key: [u8; 32] = bytes.try_into().map_err(|_| StoreError::InvalidKey)?;
+        let previous = self.vault_key.replace(key);
+        if let Err(error) = self.load_state() {
+            Self::wipe(&mut self.vault_key);
+            self.vault_key = previous;
+            return Err(match error {
+                StoreError::Crypto => StoreError::InvalidKey,
+                other => other,
+            });
+        }
+        Ok(())
+    }
+
+    fn set_vault_key(&mut self, key: [u8; 32]) {
+        Self::wipe(&mut self.vault_key);
+        self.vault_key = Some(key);
+    }
+
+    /// Efface la clé en mémoire avec des écritures volatiles, que le compilateur
+    /// ne peut pas supprimer.
+    fn wipe(key: &mut Option<[u8; 32]>) {
+        if let Some(bytes) = key.as_mut() {
+            for byte in bytes.iter_mut() {
+                // SAFETY: `byte` est une référence valide et alignée.
+                unsafe { std::ptr::write_volatile(byte, 0) };
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        }
+        *key = None;
     }
 
     pub fn change_master_password(
@@ -399,7 +459,7 @@ impl PasswordStore {
     }
 
     pub fn lock(&mut self) {
-        self.vault_key = None;
+        Self::wipe(&mut self.vault_key);
     }
 
     pub fn load(&self) -> Result<CategoryMap, StoreError> {
@@ -484,7 +544,8 @@ impl PasswordStore {
     }
 
     pub fn save(&self, categories: &CategoryMap) -> Result<(), StoreError> {
-        let mut state = self.load_state().unwrap_or_default();
+        // Une lecture en échec ne doit jamais remplacer historique et corbeille par du vide.
+        let mut state = self.load_state()?;
         state.categories = categories.clone();
         self.save_state(&state)
     }
@@ -1067,15 +1128,8 @@ impl PasswordStore {
         )
     }
 
-    /// Écrit dans un fichier temporaire puis le renomme : une coupure pendant
-    /// l’écriture ne laisse jamais un coffre tronqué.
-    fn write_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), StoreError> {
-        let mut temporary = path.as_os_str().to_owned();
-        temporary.push(".tmp");
-        let temporary = PathBuf::from(temporary);
-        fs::write(&temporary, bytes)?;
-        fs::rename(&temporary, path)?;
-        Ok(())
+    fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+        Ok(write_private_file(path, bytes)?)
     }
 
     fn read_auth_file(&self) -> Result<AuthFile, StoreError> {
@@ -1299,6 +1353,42 @@ impl PasswordStore {
     }
 }
 
+impl Drop for PasswordStore {
+    fn drop(&mut self) {
+        Self::wipe(&mut self.vault_key);
+    }
+}
+
+/// Écrit dans un fichier temporaire synchronisé sur disque puis le renomme : une
+/// coupure pendant l’écriture ne laisse jamais un fichier tronqué. Sous Unix, le
+/// fichier n’est lisible que par son propriétaire.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    let result = (|| {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
 /// Étiquettes en minuscules, sans `#`, sans doublon, en nombre et longueur bornés.
 fn merge_entries(keep: &PasswordEntry, other: &PasswordEntry) -> PasswordEntry {
     let fill = |primary: &str, fallback: &str| {
@@ -1473,6 +1563,59 @@ mod tests {
             .setup_master_password("mot-de-passe-solide".to_string())
             .unwrap();
         store
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_an_unreadable_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_category("Perso".to_string()).unwrap();
+        fs::write(dir.path().join("passwords.json"), "{ corrompu").unwrap();
+
+        assert!(store.save(&CategoryMap::new()).is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("passwords.json")).unwrap(),
+            "{ corrompu"
+        );
+    }
+
+    #[test]
+    fn biometric_vault_key_unlocks_and_a_wrong_key_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = unlocked_store(dir.path());
+        store.add_category("Perso".to_string()).unwrap();
+        let key = store.vault_key_for_biometry().unwrap();
+        store.lock();
+        assert!(store.vault_key_for_biometry().is_err());
+
+        let wrong = STANDARD.encode([9u8; 32]);
+        assert!(matches!(
+            store.unlock_with_vault_key(&wrong),
+            Err(StoreError::InvalidKey)
+        ));
+        assert!(!store.auth_status().unlocked);
+        assert!(matches!(
+            store.unlock_with_vault_key("mot-de-passe-solide"),
+            Err(StoreError::InvalidKey)
+        ));
+
+        store.unlock_with_vault_key(&key).unwrap();
+        assert!(store.load().unwrap().contains_key("Perso"));
+    }
+
+    #[test]
+    fn private_files_are_written_atomically_without_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sous-dossier").join("reglage.json");
+        write_private_file(&path, b"{}").unwrap();
+        write_private_file(&path, b"{\"a\":1}").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"a\":1}");
+        assert!(!dir.path().join("sous-dossier").join("reglage.json.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]

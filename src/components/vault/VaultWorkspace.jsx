@@ -62,7 +62,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ state, activityItem
           <label className="search-box">
             <Search size={18} aria-hidden="true" />
             <span className="sr-only">Recherche</span>
-            <input id="search-input" type="search" value={state.query} onChange={(event) => onAction('query', event.target.value)} placeholder="Service, identifiant ou #étiquette" />
+            <input id="search-input" type="search" value={state.query} onChange={(event) => onAction('query', event.target.value)} placeholder="Rechercher un site, un identifiant ou une #étiquette" />
           </label>
           <div className="toolbar-actions">
             <button className="primary-button" id="new-access" type="button" aria-label="Nouvel accès" onClick={() => onAction('new-entry')}><Plus size={17} /> Nouvel accès</button>

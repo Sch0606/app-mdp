@@ -105,8 +105,8 @@ test('ajoute des étiquettes, les affiche et filtre par étiquette', async ({ pa
 test('vérifie les fuites depuis la santé du coffre', async ({ page }) => {
   await installTauri(page)
   await page.getByRole('tab', { name: 'Santé' }).click()
-  const card = page.locator('.health-card').filter({ hasText: 'Mots de passe compromis' })
-  await expect(card).toContainText('5 caractères')
+  const card = page.locator('.health-card').filter({ hasText: 'Mots de passe divulgués' })
+  await expect(card).toContainText('impossible à retourner')
   await card.locator('#check-breaches').click()
   await expect(card.locator('header strong')).toHaveText('1')
   await expect(card).toContainText('Banque')

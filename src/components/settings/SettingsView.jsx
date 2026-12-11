@@ -33,27 +33,27 @@ const clipboardOptions = [
 const importTypes = [
   {
     icon: Download,
-    title: 'Exporter le coffre',
-    text: 'Crée une sauvegarde Clave protégée par un mot de passe. À utiliser pour garder une copie ou changer d’appareil.',
+    title: 'Créer une sauvegarde',
+    text: 'Enregistre tous vos accès dans un fichier protégé par un mot de passe. Utile pour garder une copie ou changer d’ordinateur.',
   },
   {
     icon: Upload,
-    title: 'Importer une sauvegarde Clave',
-    text: 'Ajoute au coffre les accès d’une sauvegarde Clave, sans effacer ceux déjà présents ni dupliquer les accès identiques. Il faut le mot de passe choisi au moment de l’export.',
+    title: 'Importer une sauvegarde',
+    text: 'Ajoute les accès d’une sauvegarde Clave, sans effacer ceux déjà présents ni créer de doublons. Il faut le mot de passe choisi lors de sa création.',
   },
   {
     icon: Globe2,
-    title: 'Importer depuis un navigateur ou un gestionnaire',
-    text: 'Lit un export CSV de Chrome, Edge, Firefox, Safari, 1Password ou LastPass, un JSON Bitwarden ou un XML KeePass. Les dossiers deviennent des espaces.',
+    title: 'Importer depuis un navigateur ou une autre application',
+    text: 'Récupère les mots de passe enregistrés dans Chrome, Edge, Firefox ou Safari, ou dans 1Password, LastPass, Bitwarden ou KeePass. Les dossiers deviennent des catégories.',
   },
 ]
 
 const browserImportSteps = [
-  'Ouvrez le gestionnaire de mots de passe de votre navigateur.',
-  'Exportez les mots de passe au format CSV quand cette option est proposée.',
-  'Dans Clave, cliquez sur Depuis un navigateur ou un gestionnaire et sélectionnez le fichier exporté.',
-  'Vérifiez la prévisualisation, décochez ce que vous ne voulez pas importer, puis validez.',
-  'Supprimez le fichier après import : il contient vos mots de passe en clair.',
+  'Dans votre navigateur, ouvrez la page des mots de passe enregistrés (dans ses paramètres).',
+  'Choisissez « Exporter les mots de passe » : le navigateur les enregistre dans un fichier.',
+  'Dans Clave, cliquez sur « Depuis un navigateur ou une application » et choisissez ce fichier.',
+  'Vérifiez la liste affichée, décochez ce que vous ne voulez pas garder, puis validez.',
+  'Supprimez ensuite le fichier : vos mots de passe y sont lisibles par n’importe qui.',
 ]
 
 const managerFormats = [
@@ -106,7 +106,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
     <motion.main className="settings-page" id="settings-page" aria-label="Paramètres" {...motionProps(reduced)}>
       <header className="settings-page-header">
         <button className="secondary-button" id="close-settings" type="button" onClick={onClose}><ArrowLeft size={17} /> Retour au coffre</button>
-        <div><p className="eyebrow">Préférences locales</p><h1>Paramètres</h1></div>
+        <div><p className="eyebrow">Réglages de cet appareil</p><h1>Paramètres</h1></div>
         <button className="primary-button settings-lock" id="settings-lock-now" type="button" onClick={() => onAction('lock')}><LockKeyhole size={16} /> Verrouiller</button>
       </header>
 
@@ -131,23 +131,23 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                   <article className="settings-card">
                     <div><p className="section-label">Verrouillage</p><h2>Protection automatique</h2></div>
                     <fieldset className="settings-field" id="auto-lock-delay">
-                      <legend>Verrouiller après une période d’inactivité</legend>
+                      <legend>Verrouiller si je n’utilise pas Clave pendant</legend>
                       <DelaySelector name="auto-lock-delay" className="auto-lock-options" value={preferences.autoLockDelay} options={lockOptions} onChange={(value) => onPreference('autoLockDelay', value)} />
                     </fieldset>
                     <fieldset className="settings-field" id="clipboard-clear-delay">
-                      <legend>Effacer le presse-papiers après une copie</legend>
+                      <legend>Effacer un mot de passe copié après</legend>
                       <DelaySelector name="clipboard-clear-delay" className="clipboard-delay-options" value={preferences.clipboardDelay} options={clipboardOptions} onChange={(value) => onPreference('clipboardDelay', value)} />
                     </fieldset>
                     <label className="settings-switch">
-                      <span><strong>Au verrouillage de la session</strong><small>{systemLock.supported ? `Fermer le coffre quand l’ordinateur est verrouillé (${isMac ? '⌃⌘Q' : 'Win+L'}, écran de verrouillage)` : 'Non disponible sur ce système'}</small></span>
+                      <span><strong>Quand je verrouille l’ordinateur</strong><small>{systemLock.supported ? `Le coffre se ferme aussi quand vous verrouillez l’ordinateur (${isMac ? '⌃⌘Q' : 'Win+L'})` : 'Non disponible sur ce système'}</small></span>
                       <input id="toggle-lock-on-session" type="checkbox" checked={systemLock.onSessionLock} disabled={!systemLock.supported} onChange={(event) => onAction('set-system-lock', { ...systemLock, onSessionLock: event.target.checked })} />
                     </label>
                     <label className="settings-switch">
-                      <span><strong>À la mise en veille</strong><small>{systemLock.supported ? isMac ? 'Fermer le coffre en cas de veille, de mise en veille de l’écran ou de fermeture de l’écran' : 'Fermer le coffre en cas de veille ou de fermeture du capot' : 'Non disponible sur ce système'}</small></span>
+                      <span><strong>Quand l’ordinateur se met en veille</strong><small>{systemLock.supported ? isMac ? 'Le coffre se ferme en cas de veille ou quand vous rabattez l’écran' : 'Le coffre se ferme en cas de veille ou quand vous rabattez l’écran' : 'Non disponible sur ce système'}</small></span>
                       <input id="toggle-lock-on-sleep" type="checkbox" checked={systemLock.onSleep} disabled={!systemLock.supported} onChange={(event) => onAction('set-system-lock', { ...systemLock, onSleep: event.target.checked })} />
                     </label>
                     <label className="settings-switch">
-                      <span><strong>Masquer Clave des captures d’écran</strong><small>{screenProtection?.supported ? 'Les partages d’écran (Discord, Teams, Zoom) et les captures affichent un rectangle noir. Désactivez pour enregistrer un tutoriel.' : 'Non disponible sur ce système'}</small></span>
+                      <span><strong>Cacher Clave sur les captures d’écran</strong><small>{screenProtection?.supported ? 'Clave apparaît en noir sur les captures et les partages d’écran (Discord, Teams, Zoom). Désactivez-le pour filmer votre écran.' : 'Non disponible sur ce système'}</small></span>
                       <input id="toggle-screen-protection" type="checkbox" checked={Boolean(screenProtection?.enabled)} disabled={!screenProtection?.supported} onChange={(event) => onAction('set-screen-protection', event.target.checked)} />
                     </label>
                   </article>
@@ -158,20 +158,20 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                       <span className="settings-icon"><LifeBuoy size={20} /></span>
                       <span>
                         <strong id="recovery-kit-status">{recoveryConfigured ? 'Clé de récupération active' : 'Aucune clé de récupération'}</strong>
-                        <small>{recoveryConfigured ? 'Générer un nouveau kit invalide l’ancien.' : 'Sans elle, un mot de passe oublié rend le coffre inaccessible.'}</small>
+                        <small>{recoveryConfigured ? 'Créer un nouveau kit rend l’ancien inutilisable.' : 'Sans elle, si vous oubliez votre mot de passe maître, vos accès sont perdus.'}</small>
                       </span>
                     </div>
                     <label className="settings-field"><span>Mot de passe maître</span><input id="recovery-kit-password" type="password" value={recoveryPassword} onChange={(event) => setRecoveryPassword(event.target.value)} autoComplete="current-password" /></label>
                     <button className={recoveryConfigured ? 'secondary-button' : 'primary-button'} id="create-recovery-kit" type="submit" disabled={recoveryPassword.length < 8}>
-                      {recoveryConfigured ? 'Générer un nouveau kit' : 'Créer le kit de secours'}
+                      {recoveryConfigured ? 'Créer un nouveau kit' : 'Créer le kit de secours'}
                     </button>
                   </form>
 
                   <article className="settings-card">
-                    <div><p className="section-label">Accès rapide</p><h2>{authMethod}</h2></div>
+                    <div><p className="section-label">Déverrouillage rapide</p><h2>{authMethod}</h2></div>
                     <div className="biometry-setting">
                       <span className="settings-icon"><Fingerprint size={20} /></span>
-                      <span><strong>{biometry.isEnabled ? 'Déverrouillage rapide activé' : biometry.isAvailable ? 'Déverrouillage rapide disponible' : 'Accès rapide indisponible'}</strong><small>{!biometry.isAvailable && biometry.error ? biometry.error : biometry.biometryType && biometry.biometryType !== 'None' ? authMethod : 'Cet appareil'}</small></span>
+                      <span><strong>{biometry.isEnabled ? 'Déverrouillage rapide activé' : biometry.isAvailable ? 'Déverrouillage rapide disponible' : 'Déverrouillage rapide indisponible'}</strong><small>{!biometry.isAvailable && biometry.error ? biometry.error : biometry.biometryType && biometry.biometryType !== 'None' ? authMethod : 'Cet appareil'}</small></span>
                     </div>
                     {biometry.isAvailable && !biometry.isEnabled && (
                       <label className="settings-field"><span>Mot de passe maître</span><input type="password" value={biometricPassword} onChange={(event) => setBiometricPassword(event.target.value)} autoComplete="current-password" /></label>
@@ -194,13 +194,13 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
 
               {section === 'interface' && (
                 <article className="settings-card settings-card-wide">
-                  <div><p className="section-label">Interface</p><h2>Barre d’actions</h2></div>
+                  <div><p className="section-label">Interface</p><h2>Affichage</h2></div>
                   <label className="settings-switch">
-                    <span><strong>Bouton Verrouiller</strong><small>Afficher l’action dans la barre supérieure du coffre</small></span>
+                    <span><strong>Bouton cadenas</strong><small>Afficher un bouton pour verrouiller à côté de « Nouvel accès »</small></span>
                     <input id="toggle-toolbar-lock" type="checkbox" checked={preferences.showToolbarLock} onChange={(event) => onPreference('showToolbarLock', event.target.checked)} />
                   </label>
                   <label className="settings-switch">
-                    <span><strong>Mode sombre</strong><small>Utiliser une interface sombre avec des accents verts discrets</small></span>
+                    <span><strong>Mode sombre</strong><small>Fond sombre, plus reposant pour les yeux le soir</small></span>
                     <input id="toggle-dark-mode" type="checkbox" checked={preferences.darkMode} onChange={(event) => onPreference('darkMode', event.target.checked)} />
                   </label>
                 </article>
@@ -211,19 +211,19 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                   <div className="autofill-heading">
                     <div><p className="section-label">Navigateurs et applications</p><h2>Remplissage automatique</h2></div>
                     <span className={`service-status ${autofill.running ? 'ready' : 'offline'}`}>
-                      {autofill.running ? 'Extension navigateur prête' : 'Service local indisponible'}
+                      {autofill.running ? 'Prêt' : 'Indisponible pour le moment'}
                     </span>
                   </div>
-                  <p className="settings-copy">L’extension Chrome et Edge peut proposer les comptes enregistrés dans les pages de connexion.</p>
+                  <p className="settings-copy">Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent tout seuls sur les pages de connexion.</p>
                   <label className="settings-switch">
-                    <span><strong>Autoriser l’extension Clave</strong><small>Chrome et Edge peuvent interroger ce coffre sur cet appareil</small></span>
+                    <span><strong>Autoriser l’extension Clave</strong><small>Le navigateur peut demander vos identifiants à Clave sur cet ordinateur</small></span>
                     <input id="toggle-autofill" type="checkbox" checked={autofill.enabled} disabled={!autofill.running} onChange={(event) => onAction('set-autofill-enabled', event.target.checked)} />
                   </label>
                   <div className="pairing-panel">
                     <div>
-                      <span>Code d’appairage</span>
+                      <span>Code de liaison</span>
                       <code>{autofill.token ? `${autofill.token.slice(0, 6)}••••••••${autofill.token.slice(-4)}` : 'Indisponible'}</code>
-                      <small>Ce code donne accès au service local. Ne le partagez pas.</small>
+                      <small>Ce code relie l’extension à Clave. Ne le donnez à personne.</small>
                     </div>
                     <div className="settings-actions">
                       <button className="secondary-button" id="copy-autofill-token" type="button" disabled={!autofill.token} onClick={() => onAction('copy-autofill-token')}><Copy size={15} /> Copier</button>
@@ -232,27 +232,27 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                   </div>
                   <ol className="autofill-steps">
                     <li>Ouvrez <strong>chrome://extensions</strong> ou <strong>edge://extensions</strong>.</li>
-                    <li>Activez le mode développeur puis chargez le dossier <strong>browser-extension</strong>.</li>
-                    <li>Ouvrez les options de l’extension et collez le code d’appairage.</li>
+                    <li>Activez le <strong>Mode développeur</strong>, cliquez sur <strong>Charger l’extension non empaquetée</strong> et choisissez le dossier <strong>browser-extension</strong>.</li>
+                    <li>Ouvrez les options de l’extension et collez-y le code de liaison.</li>
                   </ol>
                 </article>
               )}
 
               {section === 'backup' && (
                 <article className="settings-card settings-card-wide">
-                  <div><p className="section-label">Sauvegarde</p><h2>Import et export chiffrés</h2></div>
-                  <p className="settings-copy">Les sauvegardes Clave sont protégées par un mot de passe distinct. Les fichiers importés depuis un navigateur doivent être supprimés après utilisation.</p>
+                  <div><p className="section-label">Sauvegarde</p><h2>Sauvegarder et importer</h2></div>
+                  <p className="settings-copy">Gardez une copie de vos accès dans un fichier protégé, ou récupérez ceux enregistrés dans votre navigateur.</p>
                   <div className="settings-actions">
-                    <button className="secondary-button" id="settings-export-vault" type="button" onClick={() => onAction('export')}><Download size={16} /> Exporter</button>
-                    <button className="secondary-button" id="settings-import-vault" type="button" onClick={() => onAction('import')}><Upload size={16} /> Importer</button>
-                    <button className="secondary-button" id="settings-import-browser" type="button" onClick={() => onAction('browser-import')}><Upload size={16} /> Depuis un navigateur ou un gestionnaire</button>
+                    <button className="secondary-button" id="settings-export-vault" type="button" onClick={() => onAction('export')}><Download size={16} /> Créer une sauvegarde</button>
+                    <button className="secondary-button" id="settings-import-vault" type="button" onClick={() => onAction('import')}><Upload size={16} /> Importer une sauvegarde</button>
+                    <button className="secondary-button" id="settings-import-browser" type="button" onClick={() => onAction('browser-import')}><Upload size={16} /> Depuis un navigateur ou une application</button>
                   </div>
                   <div className="import-tutorial" aria-labelledby="import-tutorial-title">
                     <div className="import-tutorial-header">
                       <span className="settings-icon"><BookOpen size={19} /></span>
                       <span>
-                        <h3 id="import-tutorial-title">Tutoriel d’importation</h3>
-                        <p>Choisissez le bon type d’import selon la provenance de vos données.</p>
+                        <h3 id="import-tutorial-title">Quel bouton choisir ?</h3>
+                        <p>Cela dépend d’où viennent vos mots de passe.</p>
                       </span>
                     </div>
                     <div className="import-type-grid">
@@ -272,17 +272,17 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                       <ol>
                         {browserImportSteps.map((step) => <li key={step}>{step}</li>)}
                       </ol>
-                      <p className="import-warning"><FileText size={15} /> Les fichiers exportés ne sont généralement pas protégés. Gardez-les seulement le temps de l’import.</p>
+                      <p className="import-warning"><FileText size={15} /> Le fichier créé par le navigateur n’est pas protégé. Supprimez-le dès l’import terminé.</p>
                     </div>
                     <div className="browser-import-guide">
                       <div>
-                        <p className="section-label">Autres gestionnaires</p>
-                        <h4>Formats reconnus</h4>
+                        <p className="section-label">Autres applications</p>
+                        <h4>Où trouver l’export</h4>
                       </div>
                       <dl className="manager-formats">
                         {managerFormats.map(([name, path]) => <div key={name}><dt>{name}</dt><dd>{path}</dd></div>)}
                       </dl>
-                      <p className="settings-copy">Les dossiers Bitwarden, KeePass et LastPass deviennent des espaces ; les codes 2FA et les étiquettes sont conservés.</p>
+                      <p className="settings-copy">Les dossiers deviennent des catégories ; les codes de double vérification et les étiquettes sont conservés.</p>
                     </div>
                     <div className="import-help-links">
                       <a href="https://support.google.com/chrome/answer/95606" target="_blank" rel="noreferrer">Chrome</a>
@@ -300,12 +300,12 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
 
               {section === 'sharing' && (
                 <article className="settings-card settings-card-wide">
-                  <div><p className="section-label">Liens à usage unique</p><h2>Serveur de partage</h2></div>
-                  <p className="settings-copy">Les accès partagés sont chiffrés sur cet appareil, puis déposés sur {preferences.shareCustomServer ? 'votre serveur Clave auto-hébergé (dossier share-server)' : 'le service de partage de Clave, prêt à l’emploi'}. Le serveur ne reçoit jamais la clé, placée après le # du lien, et détruit le contenu dès la première ouverture ou à expiration (7 jours au plus).</p>
+                  <div><p className="section-label">Partage par lien</p><h2>Comment fonctionne le partage</h2></div>
+                  <p className="settings-copy">Quand vous partagez un accès, Clave crée un lien qui ne s’ouvre qu’une seule fois. Le contenu est verrouillé sur cet ordinateur avant l’envoi vers {preferences.shareCustomServer ? 'votre propre serveur' : 'le service de partage de Clave'} : même le serveur ne peut pas le lire. Il est effacé dès la première ouverture, ou au bout de 7 jours au plus.</p>
                   <details className="share-advanced" open={preferences.shareCustomServer}>
-                    <summary>Options avancées</summary>
+                    <summary>Options avancées (utilisateurs expérimentés)</summary>
                     <label className="settings-switch">
-                      <span><strong>Utiliser mon propre serveur</strong><small>Pour héberger vous-même les liens de partage au lieu du service de Clave</small></span>
+                      <span><strong>Utiliser mon propre serveur</strong><small>Pour héberger vous-même les liens au lieu d’utiliser le service de Clave</small></span>
                       <input id="toggle-share-custom" type="checkbox" checked={preferences.shareCustomServer} onChange={(event) => onPreference('shareCustomServer', event.target.checked)} />
                     </label>
                     {preferences.shareCustomServer && (
@@ -349,8 +349,8 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
 
               {section === 'shortcuts' && (
                 <article className="settings-card settings-card-wide">
-                  <div><p className="section-label">Raccourcis</p><h2>Verrouillage rapide</h2></div>
-                  <div className="shortcut-row"><span>Raccourci actuel</span><output id="lock-hotkey-display">{displayHotkey(preferences.lockHotkey) || 'Aucun'}</output><button className="secondary-button" id="record-lock-hotkey" type="button" onClick={() => onAction('record-hotkey')}>Définir</button><button className="text-button" id="clear-lock-hotkey" type="button" onClick={() => onPreference('lockHotkey', '')}>Retirer</button></div>
+                  <div><p className="section-label">Raccourcis clavier</p><h2>Verrouiller d’un raccourci</h2></div>
+                  <div className="shortcut-row"><span>Touches pour verrouiller le coffre</span><output id="lock-hotkey-display">{displayHotkey(preferences.lockHotkey) || 'Aucun'}</output><button className="secondary-button" id="record-lock-hotkey" type="button" onClick={() => onAction('record-hotkey')}>Choisir</button><button className="text-button" id="clear-lock-hotkey" type="button" onClick={() => onPreference('lockHotkey', '')}>Retirer</button></div>
                 </article>
               )}
 
@@ -359,8 +359,8 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                   <div><p className="section-label">À propos</p><h2>Clave <span id="app-version">{version ? `v${version}` : ''}</span></h2></div>
                   <p className="settings-copy" id="update-status">{updateStatus || 'Version installée.'}</p>
                   <p className="settings-copy about-website">
-                    Envie d’en savoir plus sur Clave, de suivre les nouveautés ou de télécharger l’application sur un autre appareil ?{' '}
-                    <button className="link-button" id="open-website" type="button" onClick={() => onAction('open-website')}>Visitez le site officiel</button>.
+                    Pour en savoir plus sur Clave, suivre les nouveautés ou l’installer sur un autre ordinateur :{' '}
+                    <button className="link-button" id="open-website" type="button" onClick={() => onAction('open-website')}>visitez le site officiel</button>.
                   </p>
                   <div className="settings-actions">
                     <button className="secondary-button" id="check-update" type="button" onClick={() => onAction('check-update')}>Rechercher une mise à jour</button>

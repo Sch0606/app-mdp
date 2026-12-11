@@ -7,7 +7,9 @@
   const { buildSuggestionModel, detectExplicitUsername, detectLoginFields, detectPasswordChange, detectUsernameField, fillCredential, isLoginAction, isPasswordChangeAction, shouldOfferSuggestion, suggestionAnchor, watchLoginCompletion } = await import(chrome.runtime.getURL('autofill-core.js'))
   let current = null
   let overlay = null
+  let overlayShadow = null
   let saveOverlay = null
+  let saveShadow = null
   let requestId = 0
   let stopLoginWatcher = () => {}
   let lastStagedCandidate = { signature: '', createdAt: 0, promise: null }
@@ -22,6 +24,27 @@
     // Champs leurres (ex. « hiddenPassword » de Google) : minuscules ou hors écran.
     if (rect.width <= 2 || rect.height <= 2) return false
     return rect.right + scrollX > 0 && rect.bottom + scrollY > 0
+  }
+
+  // Les shadow roots sont fermés et seules les actions réelles de l’utilisateur
+  // comptent : un script de la page ne peut ni lire la liste des comptes, ni
+  // « cliquer » à sa place pour se faire remplir un mot de passe.
+  function trusted(handler) {
+    return (event) => {
+      if (!event?.isTrusted) return
+      handler(event)
+    }
+  }
+
+  // Remplissage réservé au cadre principal, ou à une iframe de la même origine :
+  // une iframe tierce (publicité, widget) ne reçoit jamais d’identifiants.
+  function frameAllowed() {
+    if (window === window.top) return true
+    try {
+      return window.top.location.origin === location.origin
+    } catch (_) {
+      return false
+    }
   }
 
   function eventInput(event) {
@@ -174,7 +197,7 @@ ${previousPassword}`
   }
 
   function ensureOverlay() {
-    if (overlay) return overlay.shadowRoot
+    if (overlay) return overlayShadow
     overlay = document.createElement('div')
     overlay.dataset.claveAutofill = 'true'
     Object.assign(overlay.style, {
@@ -183,7 +206,8 @@ ${previousPassword}`
       width: 'min(360px, calc(100vw - 24px))',
       height: '0',
     })
-    const shadow = overlay.attachShadow({ mode: 'open' })
+    const shadow = overlay.attachShadow({ mode: 'closed' })
+    overlayShadow = shadow
     const style = document.createElement('style')
     style.textContent = `
       :host{all:initial;color-scheme:light dark}
@@ -216,12 +240,12 @@ ${previousPassword}`
     const rect = current.anchor.getBoundingClientRect()
     const width = Math.min(360, Math.max(280, rect.width))
     const left = Math.min(Math.max(12, rect.left), window.innerWidth - width - 12)
-    const estimatedHeight = overlay.shadowRoot.querySelector('.sheet')?.getBoundingClientRect().height || 170
+    const estimatedHeight = overlayShadow.querySelector('.sheet')?.getBoundingClientRect().height || 170
     const fitsBelow = rect.bottom + estimatedHeight + 10 < window.innerHeight
     overlay.style.width = `${width}px`
     overlay.style.left = `${left}px`
     overlay.style.top = `${fitsBelow ? rect.bottom + 8 : Math.max(12, rect.top - estimatedHeight - 8)}px`
-    const sheet = overlay.shadowRoot.querySelector('.sheet')
+    const sheet = overlayShadow.querySelector('.sheet')
     if (sheet) sheet.style.transformOrigin = fitsBelow ? 'top center' : 'bottom center'
   }
 
@@ -242,6 +266,7 @@ ${previousPassword}`
     requestId += 1
     overlay?.remove()
     overlay = null
+    overlayShadow = null
   }
 
   function keyIcon() {
@@ -254,19 +279,22 @@ ${previousPassword}`
   function removeSavePrompt() {
     saveOverlay?.remove()
     saveOverlay = null
+    saveShadow = null
   }
 
   function armUnlockButton(button, message) {
     button.textContent = 'Ouvrir Clave'
     button.disabled = false
-    button.addEventListener('click', () => {
+    const onClick = trusted(() => {
+      button.removeEventListener('click', onClick)
       chrome.runtime.sendMessage({ type: 'focus' }).catch(() => {})
       const retry = button.cloneNode(true)
       retry.textContent = 'Réessayer'
-      retry.addEventListener('click', savePendingCandidate)
+      retry.addEventListener('click', trusted(savePendingCandidate))
       button.replaceWith(retry)
       message.textContent = 'Une fois le coffre déverrouillé, cliquez sur Réessayer.'
-    }, { once: true })
+    })
+    button.addEventListener('click', onClick)
   }
 
   function showSavePrompt(candidate) {
@@ -280,7 +308,8 @@ ${previousPassword}`
       right: '16px',
       width: 'min(390px, calc(100vw - 32px))',
     })
-    const shadow = saveOverlay.attachShadow({ mode: 'open' })
+    const shadow = saveOverlay.attachShadow({ mode: 'closed' })
+    saveShadow = shadow
     const host = (() => {
       try { return new URL(candidate.origin).hostname }
       catch (_) { return location.hostname }
@@ -311,23 +340,23 @@ ${previousPassword}`
       .filter(Boolean)
       .filter((value, index, values) => values.indexOf(value) === index)
       .join(' · ')
-    shadow.querySelector('.later').addEventListener('click', () => {
+    shadow.querySelector('.later').addEventListener('click', trusted(() => {
       chrome.runtime.sendMessage({ type: 'dismiss-pending-candidate' }).catch(() => {})
       removeSavePrompt()
-    })
+    }))
     const primary = shadow.querySelector('.primary')
     if (candidate.locked) {
       armUnlockButton(primary, shadow.querySelector('.message'))
     } else {
-      primary.addEventListener('click', savePendingCandidate)
+      primary.addEventListener('click', trusted(savePendingCandidate))
     }
     document.documentElement.appendChild(saveOverlay)
     requestAnimationFrame(() => shadow.querySelector('.notice')?.classList.remove('entering'))
   }
 
   async function savePendingCandidate() {
-    if (!saveOverlay) return
-    const shadow = saveOverlay.shadowRoot
+    if (!saveOverlay || !saveShadow) return
+    const shadow = saveShadow
     const primary = shadow.querySelector('.primary')
     const message = shadow.querySelector('.message')
     primary.disabled = true
@@ -405,7 +434,7 @@ ${previousPassword}`
       arrow.className = 'arrow'
       arrow.textContent = '›'
       button.append(avatar, copy, arrow)
-      button.addEventListener('click', () => useAccount(account))
+      button.addEventListener('click', trusted(() => useAccount(account)))
       list.appendChild(button)
     }
     fragment.appendChild(list)
@@ -423,12 +452,13 @@ ${previousPassword}`
     button.className = 'unlock'
     button.type = 'button'
     button.textContent = 'Ouvrir Clave'
-    button.addEventListener('click', () => chrome.runtime.sendMessage({ type: 'focus' }))
+    button.addEventListener('click', trusted(() => chrome.runtime.sendMessage({ type: 'focus' })))
     state.append(title, copy, button)
     return state
   }
 
   async function offerFor(fields, interaction = 'click') {
+    if (!frameAllowed()) return
     current = fields
     const thisRequest = ++requestId
     const response = await chrome.runtime.sendMessage({ type: 'matches', payload: { origin: location.origin } })
@@ -439,6 +469,7 @@ ${previousPassword}`
 
   async function useAccount(account) {
     const fields = current
+    if (!frameAllowed()) return
     if (!fields || (!fields.username?.isConnected && !fields.password?.isConnected)) {
       closeSheet()
       return
@@ -456,25 +487,27 @@ ${previousPassword}`
     ;(fields.password || fields.username)?.focus()
   }
 
-  document.addEventListener('click', (event) => {
+  document.addEventListener('click', trusted((event) => {
     const input = eventInput(event)
     if (!input) return
     const fields = fieldsAround(input)
     if (!fields) return
     closeSheet()
     offerFor(fields, 'click')
-  }, true)
+  }), true)
 
   document.addEventListener('input', (event) => {
     const input = eventInput(event)
     if (input && fieldsAround(input)) closeSheet()
   })
 
-  document.addEventListener('submit', (event) => {
+  // Une proposition d’enregistrement ne naît que d’une action réelle : un script
+  // ne peut pas glisser de faux identifiants à enregistrer dans le coffre.
+  document.addEventListener('submit', trusted((event) => {
     if (event.target instanceof HTMLFormElement) stageLoginStep(event.target, { offerSave: true })
-  }, true)
+  }), true)
 
-  document.addEventListener('click', (event) => {
+  document.addEventListener('click', trusted((event) => {
     const action = event.target instanceof Element
       ? event.target.closest('button,input[type="submit"],input[type="button"],input[type="image"],[role="button"],a[href]')
       : null
@@ -492,9 +525,9 @@ ${previousPassword}`
     }
     if (!isLoginAction(control) && !(isPasswordChangeAction(control) && passwordChangeIn(scope))) return
     stageLoginStep(scope, { offerSave: true })
-  }, true)
+  }), true)
 
-  document.addEventListener('keydown', (event) => {
+  document.addEventListener('keydown', trusted((event) => {
     const input = event.key === 'Enter' ? eventInput(event) : null
     if (!input) return
     const scope = input.closest('form') || input.getRootNode()
@@ -502,7 +535,7 @@ ${previousPassword}`
     if (input === fields?.username || input === fields?.password || (input.type === 'password' && passwordChangeIn(scope))) {
       stageLoginStep(scope, { offerSave: true })
     }
-  }, true)
+  }), true)
 
   document.addEventListener('pointerdown', (event) => {
     if (overlay && event.target !== overlay && !overlay.contains(event.target)) closeSheet()

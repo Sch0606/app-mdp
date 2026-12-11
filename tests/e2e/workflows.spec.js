@@ -137,7 +137,7 @@ test('charge et restaure l historique et la poubelle', async ({ page }) => {
   await expect(page.locator('.activity-row').first()).toContainText('Google recent')
   await page.getByRole('button', { name: 'Restaurer la version' }).first().click()
 
-  await page.getByRole('tab', { name: 'Poubelle' }).click()
+  await page.getByRole('tab', { name: 'Corbeille' }).click()
   await expect(page.locator('.activity-row')).toContainText('Compte supprimé')
   await page.getByRole('button', { name: 'Restaurer l’accès' }).click()
 
@@ -159,8 +159,8 @@ test('active et appaire uniquement l extension navigateur', async ({ page }) => 
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Remplissage' }).click()
 
-  await expect(page.getByText('Extension navigateur prête')).toBeVisible()
-  await expect(page.getByText('L’extension Chrome et Edge peut proposer les comptes enregistrés dans les pages de connexion.')).toBeVisible()
+  await expect(page.getByText('Prêt', { exact: true })).toBeVisible()
+  await expect(page.getByText('Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent tout seuls sur les pages de connexion.')).toBeVisible()
   await page.locator('#toggle-autofill').check()
   await page.locator('#copy-autofill-token').click()
   await expect.poll(() => page.evaluate(() => window.__copied)).toBe('pairing-token-initial')
@@ -181,17 +181,17 @@ test('garde chaque activite dans le bon onglet pendant une navigation rapide', a
   })
 
   await page.getByRole('tab', { name: 'Historique' }).click()
-  await page.getByRole('tab', { name: 'Poubelle' }).click()
+  await page.getByRole('tab', { name: 'Corbeille' }).click()
 
   await expect(page.locator('.activity-row')).toContainText('Compte supprimé')
   await page.waitForTimeout(350)
-  await expect(page.getByRole('tab', { name: 'Poubelle' })).toHaveAttribute('aria-selected', 'true')
+  await expect(page.getByRole('tab', { name: 'Corbeille' })).toHaveAttribute('aria-selected', 'true')
   await expect(page.locator('.activity-row')).toContainText('Compte supprimé')
   await expect(page.locator('.activity-row')).not.toContainText('Google ancien')
 })
 
 test('anime l indicateur sans rester bloque entre deux onglets', async ({ page }) => {
-  await page.getByRole('tab', { name: 'Poubelle' }).click()
+  await page.getByRole('tab', { name: 'Corbeille' }).click()
   await page.waitForTimeout(30)
 
   const animationStarted = await page.evaluate(() => {
@@ -253,11 +253,11 @@ test('affiche une vraie sante du coffre avec conseils actionnables', async ({ pa
 
   await page.getByRole('tab', { name: 'Santé' }).click()
   await expect(page.getByRole('heading', { name: 'Mots de passe faibles' })).toBeVisible()
-  const twoFactorCard = page.locator('.health-card').filter({ has: page.getByRole('heading', { name: '2FA disponible mais inactive' }) })
+  const twoFactorCard = page.locator('.health-card').filter({ has: page.getByRole('heading', { name: 'Double vérification non activée' }) })
   await expect(twoFactorCard.locator('header strong')).toHaveText('1')
   await expect(twoFactorCard).toContainText('Ancien sans 2FA')
   await expect(twoFactorCard).not.toContainText('Forum sans 2FA')
-  await expect(page.getByRole('heading', { name: 'Entrées sans site web' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Accès sans adresse de site' })).toBeVisible()
   await twoFactorCard.getByRole('button', { name: /Ancien sans 2FA/ }).click()
   await expect(page.locator('.entry-drawer')).toBeVisible()
 })
@@ -353,11 +353,11 @@ test('affiche des libelles utilisateur et l aide import', async ({ page }) => {
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Sauvegarde' }).click()
   await expect(page.getByRole('heading', { name: 'Importer depuis un navigateur' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: /Tutoriel/ })).toBeVisible()
-  await expect(page.getByText('Exporter le coffre')).toBeVisible()
-  await expect(page.getByText('Importer une sauvegarde Clave')).toBeVisible()
-  await expect(page.getByText(/Vérifiez la prévisualisation/)).toBeVisible()
-  await expect(page.getByText(/Supprimez le fichier après import/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Quel bouton choisir/ })).toBeVisible()
+  await expect(page.getByText('Créer une sauvegarde', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText('Importer une sauvegarde', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(/Vérifiez la liste affichée/)).toBeVisible()
+  await expect(page.getByText(/Supprimez ensuite le fichier/)).toBeVisible()
   await expect(page.getByRole('link', { name: /Chrome/ })).toHaveAttribute('href', /support\.google\.com/)
   await expect(page.getByRole('link', { name: /Bitwarden/ })).toHaveAttribute('href', /bitwarden\.com/)
 })
@@ -374,9 +374,9 @@ test('renomme un espace depuis son menu contextuel', async ({ page }) => {
 test('ferme une boîte de dialogue avec Echap', async ({ page }) => {
   await page.locator('.categories li').first().click({ button: 'right' })
   await page.locator('#menu-rename').click()
-  await expect(page.getByRole('dialog', { name: 'Renommer l’espace' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Renommer la catégorie' })).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('dialog', { name: 'Renommer l’espace' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Renommer la catégorie' })).toHaveCount(0)
 })
 
 test('ouvre les boîtes de dialogue dans la couche native et restaure le focus', async ({ page }) => {
@@ -386,7 +386,7 @@ test('ouvre les boîtes de dialogue dans la couche native et restaure le focus',
   await trigger.focus()
   await trigger.click()
 
-  const dialog = page.getByRole('dialog', { name: 'Exporter le coffre' })
+  const dialog = page.getByRole('dialog', { name: 'Créer une sauvegarde' })
   await expect(dialog).toBeVisible()
   await expect(page.locator('#backup-password')).toBeFocused()
   await expect(dialog).toHaveJSProperty('open', true)
@@ -434,7 +434,7 @@ test('exporte une sauvegarde depuis les paramètres', async ({ page }) => {
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Sauvegarde' }).click()
   await page.locator('#settings-export-vault').click()
-  await expect(page.getByRole('dialog', { name: 'Exporter le coffre' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Créer une sauvegarde' })).toBeVisible()
   await page.locator('#backup-password').fill('Backup-Secret-123!')
   await page.locator('#confirm-backup').click()
 
@@ -450,7 +450,7 @@ test('prévisualise puis importe un fichier navigateur', async ({ page }) => {
     buffer: Buffer.from('name,url,username,password\nCompte importé,https://example.com,import@example.fr,Import-Secret-123!'),
   })
 
-  await expect(page.getByRole('dialog', { name: 'Accès détectés' })).toBeVisible()
+  await expect(page.getByRole('dialog', { name: 'Accès trouvés' })).toBeVisible()
   await page.locator('#confirm-import-preview').click()
   await expect(page.getByRole('button', { name: /Import navigateur/ })).toBeVisible()
 })
@@ -464,7 +464,7 @@ test('affiche un retour clair quand le fichier navigateur ne contient aucun mot 
     buffer: Buffer.from('name,url,username,password\nempty-import,,,'),
   })
 
-  await expect(page.getByRole('dialog', { name: 'Accès détectés' })).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Accès trouvés' })).toHaveCount(0)
   await expect(page.locator('#toast')).toContainText('Aucun mot de passe')
 })
 

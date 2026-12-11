@@ -14,9 +14,8 @@ mod two_factor;
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 use autofill::{AutofillRuntime, AutofillStatus};
@@ -27,9 +26,7 @@ use system_lock::{SystemLockConfig, SystemLockRuntime, SystemLockStatus};
 
 const BROWSER_EXTENSION_ENABLED: bool = true;
 use hmac::{Hmac, Mac};
-use reqwest::blocking::Client;
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
 use store::{ActivityRecord, AuthStatus, CategoryMap, PasswordEntry, PasswordStore, TrashRecord};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -49,6 +46,55 @@ const BIOMETRY_MASTER_PASSWORD_NAME: &str = "master-password";
 
 struct AppState {
     store: Arc<Mutex<PasswordStore>>,
+    unlock_guard: Mutex<UnlockGuard>,
+}
+
+/// Échecs consécutifs avant d’imposer une attente, puis attente doublée à chaque
+/// échec, plafonnée.
+const FREE_UNLOCK_ATTEMPTS: u32 = 5;
+const MAX_UNLOCK_DELAY: Duration = Duration::from_secs(300);
+
+#[derive(Default)]
+struct UnlockGuard {
+    failures: u32,
+    retry_after: Option<std::time::Instant>,
+}
+
+impl UnlockGuard {
+    fn check(&self, now: std::time::Instant) -> Result<(), String> {
+        match self.retry_after {
+            Some(until) if until > now => {
+                let seconds = until.duration_since(now).as_secs().max(1);
+                Err(format!(
+                    "Trop de tentatives. Réessayez dans {seconds} s."
+                ))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn record(&mut self, success: bool, now: std::time::Instant) {
+        if success {
+            *self = Self::default();
+            return;
+        }
+        self.failures = self.failures.saturating_add(1);
+        if self.failures >= FREE_UNLOCK_ATTEMPTS {
+            let exponent = (self.failures - FREE_UNLOCK_ATTEMPTS).min(16);
+            let delay = Duration::from_secs(1u64 << exponent).min(MAX_UNLOCK_DELAY);
+            self.retry_after = Some(now + delay);
+        }
+    }
+}
+
+/// Déverrouille avec la valeur lue dans le trousseau biométrique : la clé du coffre,
+/// ou le mot de passe maître pour un enrôlement antérieur à cette version.
+fn unlock_from_biometry(store: &mut PasswordStore, secret: String) -> Result<(), String> {
+    match store.unlock_with_vault_key(&secret) {
+        Ok(()) => Ok(()),
+        Err(store::StoreError::InvalidKey) => store.unlock(secret).map_err(|error| error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -89,7 +135,6 @@ struct SiteIcon {
 const ICON_MAX_BYTES: usize = 160 * 1024;
 // Certains sites refusent les clients non navigateurs (403 ou page vide).
 const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
-const ICON_CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 static ICON_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
 #[cfg(not(target_os = "macos"))]
@@ -170,15 +215,16 @@ async fn activer_biometrie(
         return Err("Mot de passe maitre invalide.".to_string());
     }
 
-    {
+    let vault_key = {
         let mut store = state
             .store
             .lock()
             .map_err(|_| "Le coffre est indisponible.".to_string())?;
+        store.unlock(password).map_err(|error| error.to_string())?;
         store
-            .unlock(password.clone())
-            .map_err(|error| error.to_string())?;
-    }
+            .vault_key_for_biometry()
+            .map_err(|error| error.to_string())?
+    };
 
     run_biometry(move || {
         let status = app.biometry().status().map_err(|error| error.to_string())?;
@@ -192,7 +238,7 @@ async fn activer_biometrie(
             .set_data(SetDataOptions {
                 domain: BIOMETRY_DOMAIN.to_string(),
                 name: BIOMETRY_MASTER_PASSWORD_NAME.to_string(),
-                data: password,
+                data: vault_key,
             })
             .map_err(|error| error.to_string())?;
 
@@ -208,14 +254,18 @@ fn activer_biometrie(state: State<AppState>, password: String) -> Result<Biometr
         return Err("Mot de passe maitre invalide.".to_string());
     }
 
-    state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .unlock(password.clone())
-        .map_err(|error| error.to_string())?;
+    let vault_key = {
+        let mut store = state
+            .store
+            .lock()
+            .map_err(|_| "Le coffre est indisponible.".to_string())?;
+        store.unlock(password).map_err(|error| error.to_string())?;
+        store
+            .vault_key_for_biometry()
+            .map_err(|error| error.to_string())?
+    };
 
-    macos_biometry::store_password(&password)
+    macos_biometry::store_password(&vault_key)
 }
 
 #[tauri::command]
@@ -258,7 +308,7 @@ async fn deverrouiller_biometrie(
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?;
-    store.unlock(data.data).map_err(|error| error.to_string())?;
+    unlock_from_biometry(&mut store, data.data)?;
     Ok(store.auth_status())
 }
 
@@ -272,7 +322,7 @@ async fn deverrouiller_biometrie(state: State<'_, AppState>) -> Result<AuthStatu
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?;
-    store.unlock(password).map_err(|error| error.to_string())?;
+    unlock_from_biometry(&mut store, password)?;
     Ok(store.auth_status())
 }
 
@@ -405,18 +455,13 @@ fn definir_protection_ecran(
 /// `/.well-known/change-password`), ou sa page d'accueil si le site ne la propose pas.
 #[tauri::command]
 async fn url_changement_mot_de_passe(site: String) -> Result<String, String> {
+    // Même protection SSRF que les favicons : adresses publiques uniquement,
+    // chaque redirection revalidée.
     tauri::async_runtime::spawn_blocking(move || {
-        let client = Client::builder()
-            .timeout(Duration::from_secs(6))
-            .user_agent("Clave-password-manager")
-            .build()
-            .map_err(|error| format!("Client HTTP indisponible: {error}"))?;
         resolve_change_password_url(&site, |url| {
-            client
-                .get(url)
-                .send()
+            safe_fetch::safe_get(url, "text/html,*/*", BROWSER_USER_AGENT, 2 * 1024 * 1024)
                 .ok()
-                .map(|response| response.status().as_u16())
+                .map(|_| 200)
         })
     })
     .await
@@ -475,12 +520,23 @@ fn definir_verrouillage_systeme(
 
 #[tauri::command]
 fn unlock(state: State<AppState>, password: String) -> Result<AuthStatus, String> {
+    let mut guard = state
+        .unlock_guard
+        .lock()
+        .map_err(|_| "Le coffre est indisponible.".to_string())?;
+    guard.check(std::time::Instant::now())?;
     let mut store = state
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?;
 
-    store.unlock(password).map_err(|error| error.to_string())?;
+    let result = store.unlock(password);
+    match &result {
+        Ok(()) => guard.record(true, std::time::Instant::now()),
+        Err(store::StoreError::InvalidPassword) => guard.record(false, std::time::Instant::now()),
+        Err(_) => {}
+    }
+    result.map_err(|error| error.to_string())?;
     Ok(store.auth_status())
 }
 
@@ -493,8 +549,6 @@ fn changer_mot_de_passe_maitre(
 ) -> Result<AuthStatus, String> {
     #[cfg(target_os = "macos")]
     let touch_id_was_enabled = macos_biometry::is_enabled();
-    #[cfg(target_os = "macos")]
-    let touch_id_password = nouveau_password.clone();
 
     let mut store = state
         .store
@@ -505,12 +559,20 @@ fn changer_mot_de_passe_maitre(
         .change_master_password(ancien_password, nouveau_password)
         .map_err(|error| error.to_string())?;
     let auth_status = store.auth_status();
+    #[cfg(target_os = "macos")]
+    let vault_key = store.vault_key_for_biometry().ok();
     drop(store);
 
+    // Touch ID conserve la clé du coffre, inchangée : elle est réécrite pour
+    // convertir un ancien enrôlement qui contenait le mot de passe maître.
     #[cfg(target_os = "macos")]
     {
         let _ = app;
-        if touch_id_was_enabled && macos_biometry::store_password(&touch_id_password).is_err() {
+        if touch_id_was_enabled
+            && vault_key
+                .as_deref()
+                .map_or(true, |key| macos_biometry::store_password(key).is_err())
+        {
             let _ = macos_biometry::remove_password();
         }
     }
@@ -530,6 +592,7 @@ fn lock(state: State<AppState>) -> Result<AuthStatus, String> {
         .map_err(|_| "Le coffre est indisponible.".to_string())?;
 
     store.lock();
+    clear_icon_cache();
     Ok(store.auth_status())
 }
 
@@ -848,28 +911,15 @@ fn normalize_site_input(site: &str) -> Result<String, String> {
 // Asynchrone : la résolution enchaîne plusieurs requêtes réseau et ne doit
 // pas bloquer le thread principal (la saisie du site gelait l'interface).
 #[tauri::command]
-async fn resoudre_icone_site(
-    app: AppHandle,
-    site: String,
-    service: Option<String>,
-) -> Result<SiteIcon, String> {
-    let cache_dir = app
-        .path()
-        .app_data_dir()
-        .ok()
-        .map(|directory| directory.join("favicon-cache"));
+async fn resoudre_icone_site(site: String, service: Option<String>) -> Result<SiteIcon, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        resolve_site_icon_with_cache(&site, service.as_deref().unwrap_or_default(), cache_dir)
+        resolve_site_icon(&site, service.as_deref().unwrap_or_default())
     })
     .await
     .map_err(|_| "La recherche de l’icône a été interrompue.".to_string())?
 }
 
-fn resolve_site_icon_with_cache(
-    site: &str,
-    service: &str,
-    cache_dir: Option<PathBuf>,
-) -> Result<SiteIcon, String> {
+fn resolve_site_icon(site: &str, service: &str) -> Result<SiteIcon, String> {
     let normalized = normalize_site_input(&site)?;
     if normalized.is_empty() {
         return Ok(SiteIcon {
@@ -908,7 +958,7 @@ fn resolve_site_icon_with_cache(
     let mut icon_url = String::new();
     let mut source = "fallback";
     for candidate in candidates {
-        let resolved = cached_icon_data_url(&candidate, cache_dir.clone());
+        let resolved = cached_icon_data_url(&candidate);
         if !resolved.is_empty() {
             icon_url = resolved;
             source = if candidate.contains("cdn.simpleicons.org") {
@@ -1058,7 +1108,9 @@ fn sniff_image_type(bytes: &[u8]) -> Option<&'static str> {
     }
 }
 
-fn cached_icon_data_url(url: &str, cache_dir: Option<PathBuf>) -> String {
+/// Cache en mémoire uniquement : un cache sur disque révélerait en clair la liste
+/// des sites du coffre, que le format scellé v4 protège justement.
+fn cached_icon_data_url(url: &str) -> String {
     let cache = ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
         if let Some(icon_url) = guard.get(url) {
@@ -1066,22 +1118,8 @@ fn cached_icon_data_url(url: &str, cache_dir: Option<PathBuf>) -> String {
         }
     }
 
-    if let Some(cache_dir) = cache_dir.as_ref() {
-        if let Some(icon_url) = read_cached_icon(cache_dir, url) {
-            if !icon_url.is_empty() {
-                if let Ok(mut guard) = cache.lock() {
-                    guard.insert(url.to_string(), icon_url.clone());
-                }
-                return icon_url;
-            }
-        }
-    }
-
     let icon_url = fetch_icon_data_url(url).unwrap_or_default();
     if !icon_url.is_empty() {
-        if let Some(cache_dir) = cache_dir.as_ref() {
-            write_cached_icon(cache_dir, url, &icon_url);
-        }
         if let Ok(mut guard) = cache.lock() {
             guard.insert(url.to_string(), icon_url.clone());
         }
@@ -1089,41 +1127,13 @@ fn cached_icon_data_url(url: &str, cache_dir: Option<PathBuf>) -> String {
     icon_url
 }
 
-fn cache_file_for(cache_dir: &std::path::Path, url: &str) -> PathBuf {
-    let mut hasher = Sha256::new();
-    hasher.update(url.as_bytes());
-    cache_dir.join(format!("{:x}.txt", hasher.finalize()))
-}
-
-fn read_cached_icon(cache_dir: &std::path::Path, url: &str) -> Option<String> {
-    let file = cache_file_for(cache_dir, url);
-    let metadata = std::fs::metadata(&file).ok()?;
-    let modified = metadata.modified().ok()?;
-    if SystemTime::now().duration_since(modified).ok()? > ICON_CACHE_MAX_AGE {
-        let _ = std::fs::remove_file(file);
-        return None;
+/// Vide le cache d’icônes au verrouillage.
+fn clear_icon_cache() {
+    if let Some(cache) = ICON_CACHE.get() {
+        if let Ok(mut guard) = cache.lock() {
+            guard.clear();
+        }
     }
-    let value = std::fs::read_to_string(file).ok()?;
-    if value.is_empty() || (!value.starts_with("data:image/") && value != "fallback") {
-        return None;
-    }
-    Some(if value == "fallback" {
-        String::new()
-    } else {
-        value
-    })
-}
-
-fn write_cached_icon(cache_dir: &std::path::Path, url: &str, icon_url: &str) {
-    if std::fs::create_dir_all(cache_dir).is_err() {
-        return;
-    }
-    let value = if icon_url.is_empty() {
-        "fallback"
-    } else {
-        icon_url
-    };
-    let _ = std::fs::write(cache_file_for(cache_dir, url), value);
 }
 
 fn fetch_icon_data_url(url: &str) -> Option<String> {
@@ -1269,10 +1279,11 @@ fn normalize_totp_secret(secret: &str) -> Result<String, String> {
 mod tests {
     use super::{
         brand_icon_urls, extract_page_icon_urls, icon_data_url, normalize_site_input,
-        normalize_totp_secret, read_cached_icon, resolve_change_password_url,
-        resolve_site_icon_with_cache, should_keep_running_after_close, sniff_image_type,
-        write_cached_icon,
+        normalize_totp_secret, resolve_change_password_url, resolve_site_icon,
+        should_keep_running_after_close, sniff_image_type, UnlockGuard, FREE_UNLOCK_ATTEMPTS,
+        MAX_UNLOCK_DELAY,
     };
+    use std::time::Duration;
 
     #[test]
     fn closing_the_main_window_keeps_clave_running_for_autofill() {
@@ -1339,7 +1350,7 @@ mod tests {
 
     #[test]
     fn resolve_site_icon_uses_fallback_when_remote_icon_is_unavailable() {
-        let icon = resolve_site_icon_with_cache("http://localhost:1", "", None).unwrap();
+        let icon = resolve_site_icon("http://localhost:1", "").unwrap();
 
         assert_eq!(icon.icon_url, "");
         assert_eq!(icon.source, "fallback");
@@ -1381,14 +1392,25 @@ mod tests {
     }
 
     #[test]
-    fn favicon_cache_persists_data_urls_on_disk() {
-        let directory = tempfile::tempdir().unwrap();
-        let url = "https://aternos.org/favicon.ico";
-        let icon_url = "data:image/x-icon;base64,aWNv";
-
-        write_cached_icon(directory.path(), url, icon_url);
-
-        assert_eq!(read_cached_icon(directory.path(), url).unwrap(), icon_url);
+    fn unlock_attempts_are_throttled_after_repeated_failures() {
+        let start = std::time::Instant::now();
+        let mut guard = UnlockGuard::default();
+        for _ in 0..FREE_UNLOCK_ATTEMPTS - 1 {
+            guard.record(false, start);
+            assert!(guard.check(start).is_ok());
+        }
+        guard.record(false, start);
+        assert!(guard.check(start).is_err());
+        assert!(guard.check(start + Duration::from_secs(2)).is_ok());
+        guard.record(false, start);
+        assert!(guard.check(start + Duration::from_secs(1)).is_err());
+        for _ in 0..40 {
+            guard.record(false, start);
+        }
+        assert!(guard.check(start + MAX_UNLOCK_DELAY).is_ok());
+        guard.record(true, start);
+        assert!(guard.check(start).is_ok());
+        assert_eq!(guard.failures, 0);
     }
 
     #[test]
@@ -1541,6 +1563,8 @@ pub fn run() {
                 .map_err(|error| format!("Dossier de donnees introuvable: {error}"))?;
             std::fs::create_dir_all(&app_dir)
                 .map_err(|error| format!("Creation du dossier impossible: {error}"))?;
+            // Ancien cache d’icônes sur disque : il révélait la liste des sites.
+            let _ = std::fs::remove_dir_all(app_dir.join("favicon-cache"));
 
             let store = Arc::new(Mutex::new(PasswordStore::new(
                 app_dir.join("passwords.json"),
@@ -1554,6 +1578,7 @@ pub fn run() {
             }
             app.manage(AppState {
                 store: store.clone(),
+                unlock_guard: Mutex::new(UnlockGuard::default()),
             });
             app.manage(autofill_runtime);
 

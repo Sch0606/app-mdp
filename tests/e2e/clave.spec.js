@@ -115,7 +115,7 @@ test('hiérarchise les actions sans empiler les grands blocs', async ({ page }) 
   await expect(page.locator('body')).toHaveCSS('font-family', /Geist/)
   await expect(page.locator('.security-summary')).toBeVisible()
   await expect(page.locator('.security-strip')).toHaveCount(0)
-  await expect(page.locator('#new-access')).toHaveCSS('border-radius', '7px')
+  await expect(page.locator('#new-access')).toHaveCSS('border-radius', '10px')
 
   const mainPaddingTop = await page.locator('.main').evaluate(element => Number.parseFloat(getComputedStyle(element).paddingTop))
   const lockWidth = await page.locator('#lock-now').evaluate(element => element.getBoundingClientRect().width)

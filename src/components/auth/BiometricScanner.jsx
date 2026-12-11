@@ -3,10 +3,10 @@ import { Check, ScanFace, X } from 'lucide-react'
 import { softSpring } from '../../motion/presets.js'
 
 const labels = {
-  idle: 'Authentification biométrique prête',
-  scanning: 'Analyse en cours',
+  idle: 'Prêt à vous reconnaître',
+  scanning: 'Reconnaissance en cours',
   success: 'Identité confirmée',
-  failure: 'Authentification non confirmée',
+  failure: 'Vous n’avez pas été reconnu',
 }
 
 export function BiometricScanner({ state, onActivate, message, methodLabel = 'la biométrie' }) {

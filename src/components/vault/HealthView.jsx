@@ -52,7 +52,7 @@ function DuplicateCard({ pairs, onAction, onDismiss }) {
         <span><Copy size={18} /></span>
         <div>
           <h3>Doublons possibles</h3>
-          <p>Même site et même identifiant. Fusionner garde le mot de passe le plus récent et place l’autre entrée dans la corbeille.</p>
+          <p>Même site et même identifiant. « Fusionner » garde le mot de passe le plus récent et place l’autre dans la corbeille.</p>
         </div>
         <strong>{pairs.length}</strong>
       </header>
@@ -70,7 +70,7 @@ function DuplicateCard({ pairs, onAction, onDismiss }) {
                   <div className="duplicate-actions">
                     <button type="button" className="secondary-button" aria-expanded={open} onClick={() => setCompared(open ? '' : pair.key)}>{open ? 'Masquer' : 'Comparer'}</button>
                     <button type="button" className="secondary-button" onClick={() => onAction('merge-duplicates', { keep: pair.keep, drop: pair.drop })}>Fusionner</button>
-                    <button type="button" className="secondary-button" onClick={() => onDismiss(pair.key)}>Pas des doublons</button>
+                    <button type="button" className="secondary-button" onClick={() => onDismiss(pair.key)}>Ce ne sont pas des doublons</button>
                   </div>
                 </div>
                 {open && (
@@ -205,9 +205,9 @@ export function HealthView({ entries, onAction }) {
   const issues = useMemo(() => [
     {
       id: 'breached',
-      title: 'Mots de passe compromis',
+      title: 'Mots de passe divulgués',
       icon: <ShieldAlert size={18} />,
-      advice: 'Présents dans des fuites de données connues : changez-les en priorité.',
+      advice: 'Ils ont été trouvés dans des piratages connus : changez-les en priorité.',
       breach: true,
       entries: entries.filter((entry) => breach.counts.has(`${entry.category}-${entry.index}`)),
     },
@@ -222,23 +222,23 @@ export function HealthView({ entries, onAction }) {
       id: 'reused',
       title: 'Mots de passe réutilisés',
       icon: <KeyRound size={18} />,
-      advice: 'Chaque service devrait avoir son propre mot de passe.',
+      advice: 'Utilisez un mot de passe différent pour chaque accès.',
       entries: entries.filter((entry) => entry.mdp && passwordCounts.get(entry.mdp) > 1),
     },
     {
       id: 'stale',
       title: 'Anciens mots de passe',
       icon: <CalendarClock size={18} />,
-      advice: 'Vérifiez les accès importants qui n’ont pas été mis à jour récemment.',
+      advice: 'Ces mots de passe n’ont pas changé depuis longtemps : renouvelez ceux des accès importants.',
       entries: entries.filter((entry) => Number(entry.updated_at || 0) > 0 && Number(entry.updated_at || 0) < now - STALE_WINDOW_SECONDS),
     },
     {
       id: 'totp',
-      title: '2FA disponible mais inactive',
+      title: 'Double vérification non activée',
       icon: <ShieldQuestion size={18} />,
       advice: twoFactor.status === 'error'
-        ? 'Annuaire 2FA indisponible : impossible de vérifier quels services proposent la 2FA.'
-        : 'Ces services proposent un code 2FA : activez-le pour protéger l’accès.',
+        ? 'Impossible de vérifier pour le moment quels sites proposent la double vérification.'
+        : 'Ces sites peuvent demander un code en plus du mot de passe : activez-le pour mieux protéger l’accès.',
       pending: twoFactor.status === 'loading' || !supportsTwoFactor,
       entries: twoFactor.status === 'done' && supportsTwoFactor
         ? entries.filter((entry) => !entry.totp_secret && supportsTwoFactor(entry.site, twoFactor.domains))
@@ -246,9 +246,9 @@ export function HealthView({ entries, onAction }) {
     },
     {
       id: 'site',
-      title: 'Entrées sans site web',
+      title: 'Accès sans adresse de site',
       icon: <Globe2 size={18} />,
-      advice: 'Ajouter le site améliore la recherche et l’icône associée.',
+      advice: 'Ajoutez l’adresse du site pour le retrouver plus facilement et afficher son logo.',
       entries: entries.filter((entry) => !entry.site),
     },
   ], [breach.counts, entries, now, passwordCounts, strengths, supportsTwoFactor, twoFactor])
@@ -283,7 +283,7 @@ export function HealthView({ entries, onAction }) {
                 <p>
                   {breach.status === 'error'
                     ? breach.error
-                    : 'Clave compare l’empreinte de vos mots de passe à la base Have I Been Pwned. Seuls 5 caractères d’un hachage SHA-1 sont envoyés : les mots de passe ne quittent jamais l’appareil.'}
+                    : 'Clave vérifie si vos mots de passe figurent dans des piratages connus (base Have I Been Pwned). Vos mots de passe ne quittent jamais cet ordinateur : seul un court fragment codé, impossible à retourner, est envoyé.'}
                 </p>
                 <button className="secondary-button" id="check-breaches" type="button" disabled={breach.status === 'checking'} onClick={checkBreaches}>
                   <RefreshCw size={15} className={breach.status === 'checking' ? 'spin' : ''} /> {breach.status === 'checking' ? 'Vérification…' : breach.status === 'error' ? 'Réessayer' : 'Vérifier les fuites'}
@@ -307,7 +307,7 @@ export function HealthView({ entries, onAction }) {
                 {issue.entries.length > 5 && <small>{issue.entries.length - 5} autre{issue.entries.length - 5 > 1 ? 's' : ''} entrée{issue.entries.length - 5 > 1 ? 's' : ''}</small>}
               </div>
             ) : (
-              <p className="health-empty">{issue.pending ? 'Vérification des services compatibles…' : issue.id === 'totp' && twoFactor.status === 'error' ? 'Aucune recommandation sans l’annuaire 2FA.' : issue.breach ? `Aucune fuite connue parmi ${breach.checked} mot${breach.checked > 1 ? 's' : ''} de passe vérifié${breach.checked > 1 ? 's' : ''}.` : 'Aucun problème détecté.'}</p>
+              <p className="health-empty">{issue.pending ? 'Vérification des sites compatibles…' : issue.id === 'totp' && twoFactor.status === 'error' ? 'Aucune recommandation sans l’annuaire 2FA.' : issue.breach ? `Aucune fuite connue parmi ${breach.checked} mot${breach.checked > 1 ? 's' : ''} de passe vérifié${breach.checked > 1 ? 's' : ''}.` : 'Aucun problème détecté.'}</p>
             )}
           </section>
         ))}

@@ -1,9 +1,18 @@
 import { motion, useReducedMotion } from 'framer-motion'
-import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy } from 'lucide-react'
+import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy, ShieldCheck } from 'lucide-react'
 import { useState } from 'react'
 import { BiometricScanner } from './BiometricScanner.jsx'
 import { motionProps } from '../../motion/presets.js'
 import { biometryMethodLabel } from '../../lib/biometry.js'
+
+function AuthBrand() {
+  return (
+    <div className="auth-brand">
+      <span className="auth-brand-mark" aria-hidden="true"><ShieldCheck size={20} strokeWidth={2} /></span>
+      <span><strong>Clave</strong><small>Coffre chiffré local</small></span>
+    </div>
+  )
+}
 
 export function LockScreen({ configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
   const reduced = useReducedMotion()
@@ -36,10 +45,11 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
     return (
       <main className="auth-shell">
         <motion.section className="auth-panel" {...motionProps(reduced)}>
+          <AuthBrand />
           <div className="auth-heading">
             <p>Kit de secours</p>
             <h1>Récupérer le coffre</h1>
-            <span>Saisissez la clé de récupération imprimée lors de la création du coffre, puis choisissez un nouveau mot de passe maître.</span>
+            <span>Saisissez la clé de récupération de votre kit de secours (imprimé à la création du coffre), puis choisissez un nouveau mot de passe maître.</span>
           </div>
           <form className="auth-form" id="recovery-form" onSubmit={submitRecovery}>
             <label htmlFor="recovery-key">Clé de récupération</label>
@@ -64,7 +74,7 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
             <button className="text-button auth-link" id="cancel-recovery" type="button" onClick={() => { setRecovering(false); setRecoveryError('') }}><ArrowLeft size={15} /> Retour au mot de passe</button>
           </form>
         </motion.section>
-        <p className="auth-footnote">La clé de récupération reste valable après la réinitialisation.</p>
+        <p className="auth-footnote">Votre clé de récupération restera valable ensuite.</p>
       </main>
     )
   }
@@ -72,10 +82,10 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
   return (
     <main className="auth-shell">
       <motion.section className="auth-panel" {...motionProps(reduced)}>
+        <AuthBrand />
         <div className="auth-heading">
-          <p>Protection locale</p>
           <h1>{configured ? 'Déverrouiller Clave' : 'Créer votre coffre'}</h1>
-          <span>{configured ? 'Vos données restent protégées tant que le coffre est fermé.' : 'Définissez le mot de passe qui protège ce coffre sur cet appareil.'}</span>
+          <span>{configured ? 'Saisissez votre mot de passe maître pour retrouver vos accès.' : 'Choisissez un mot de passe maître : c’est le seul que vous aurez à retenir.'}</span>
         </div>
 
         {canUseBiometry && (
@@ -116,7 +126,7 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
           )}
         </form>
       </motion.section>
-      <p className="auth-footnote">Protection locale · Rien n’est envoyé sans action de votre part</p>
+      <p className="auth-footnote">Vos mots de passe restent sur cet appareil.</p>
     </main>
   )
 }

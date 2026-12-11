@@ -21,13 +21,13 @@ export function BackupDialog({ state, onClose, onConfirm }) {
   return (
     <Dialog
       open={Boolean(state)}
-      title={exportMode ? 'Exporter le coffre' : 'Importer le coffre'}
+      title={exportMode ? 'Créer une sauvegarde' : 'Importer une sauvegarde'}
       labelledBy="backup-title"
-      description={exportMode ? 'Choisissez un mot de passe distinct pour chiffrer la sauvegarde.' : 'Entrez le mot de passe utilisé pour protéger cette sauvegarde.'}
+      description={exportMode ? 'Choisissez un mot de passe pour protéger ce fichier de sauvegarde. Il vous sera demandé pour la réimporter.' : 'Saisissez le mot de passe choisi lors de la création de cette sauvegarde.'}
       onClose={onClose}
       actions={<><button className="secondary-button" id="cancel-backup" type="button" onClick={onClose}>Annuler</button><button className="primary-button" id="confirm-backup" type="button" disabled={password.length < 8 || busy} onClick={confirm}>{busy ? 'Traitement…' : exportMode ? 'Exporter' : 'Importer'}</button></>}
     >
-      <label className="dialog-field"><span>Mot de passe de sauvegarde</span><input id="backup-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') confirm() }} minLength={8} autoComplete="new-password" autoFocus /></label>
+      <label className="dialog-field"><span>Mot de passe de la sauvegarde</span><input id="backup-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') confirm() }} minLength={8} autoComplete="new-password" autoFocus /></label>
     </Dialog>
   )
 }

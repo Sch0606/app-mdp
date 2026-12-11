@@ -13,8 +13,8 @@ export function ActivityList({ mode, items, onAction }) {
       <div id="liste-mdp" className="entry-list">
         <div className="empty-vault">
           <span>{mode === 'history' ? <History size={25} /> : <Trash2 size={25} />}</span>
-          <h3>{mode === 'history' ? 'Aucun historique' : 'Poubelle vide'}</h3>
-          <p>{mode === 'history' ? 'Les modifications importantes apparaîtront ici.' : 'Les accès supprimés restent récupérables pendant 30 jours.'}</p>
+          <h3>{mode === 'history' ? 'Aucun historique' : 'Corbeille vide'}</h3>
+          <p>{mode === 'history' ? 'Les anciennes versions de vos accès apparaîtront ici.' : 'Les accès supprimés restent récupérables pendant 30 jours.'}</p>
         </div>
       </div>
     )
@@ -39,7 +39,7 @@ export function ActivityList({ mode, items, onAction }) {
           </article>
         )
       })}
-      {mode === 'trash' && <button className="text-button empty-trash-button" id="empty-trash" type="button" onClick={() => onAction('empty-trash')}>Vider définitivement la poubelle</button>}
+      {mode === 'trash' && <button className="text-button empty-trash-button" id="empty-trash" type="button" onClick={() => onAction('empty-trash')}>Vider définitivement la corbeille</button>}
     </div>
   )
 }

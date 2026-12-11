@@ -80,7 +80,7 @@ export function CommandPalette({ open, entries, onClose, onAction }) {
       <ModalLayer
         id="command-palette"
         open={open}
-        ariaLabel="Trouver un accès"
+        ariaLabel="Rechercher un accès"
         onClose={onClose}
         closeOnBackdrop
         closeOnEscape
@@ -90,8 +90,8 @@ export function CommandPalette({ open, entries, onClose, onAction }) {
         instant
         onContentKeyDown={onKeyDown}
       >
-        <header><div><p className="section-label">Recherche rapide</p><h2>Trouver un accès</h2></div><button className="icon-button" type="button" onClick={onClose} aria-label="Fermer"><X size={18} /></button></header>
-        <label className="command-search"><Search size={18} /><span className="sr-only">Rechercher</span><input ref={inputRef} id="command-search" type="search" value={query} onChange={(event) => { setQuery(event.target.value); setSelection(0) }} placeholder="Service, identifiant, espace ou site" /></label>
+        <header><h2>Rechercher un accès</h2><button className="icon-button" type="button" onClick={onClose} aria-label="Fermer"><X size={18} /></button></header>
+        <label className="command-search"><Search size={18} /><span className="sr-only">Rechercher</span><input ref={inputRef} id="command-search" type="search" value={query} onChange={(event) => { setQuery(event.target.value); setSelection(0) }} placeholder="Site, identifiant ou catégorie" /></label>
         <div className="command-results" id="command-results">
           {results.map((entry, index) => (
             <article key={`${entry.category}-${entry.index}`} className={`command-result${index === selection ? ' active' : ''}`} onMouseEnter={() => setSelection(index)}>
