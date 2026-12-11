@@ -3,11 +3,7 @@
 //! fonctionne aussi sous Wayland. Sous Wayland, la position des champs n’est
 //! pas connue : la fenêtre de suggestions s’affiche alors au centre.
 
-use std::{
-    collections::HashMap,
-    sync::OnceLock,
-    thread,
-};
+use std::{collections::HashMap, sync::OnceLock, thread};
 
 use zbus::{
     blocking::{connection::Builder, Connection, MessageIterator, Proxy},
@@ -16,7 +12,7 @@ use zbus::{
     MatchRule,
 };
 
-use super::{classify_field, FieldKind, FieldRect, FocusChange, FocusedField, PopupWindow};
+use super::{classify_field, FieldKind, FieldRect, FocusChange, FocusedField};
 
 pub const SUPPORTED: bool = true;
 
@@ -60,8 +56,17 @@ fn accessibility_bus() -> zbus::Result<Connection> {
     Builder::address(address.as_str())?.build()
 }
 
-fn proxy<'a>(bus: &'a Connection, target: &'a Target, interface: &'static str) -> zbus::Result<Proxy<'a>> {
-    Proxy::new(bus, target.bus_name.as_str(), target.path.as_str(), interface)
+fn proxy<'a>(
+    bus: &'a Connection,
+    target: &'a Target,
+    interface: &'static str,
+) -> zbus::Result<Proxy<'a>> {
+    Proxy::new(
+        bus,
+        target.bus_name.as_str(),
+        target.path.as_str(),
+        interface,
+    )
 }
 
 fn has_state(states: &[u32], state: u32) -> bool {
@@ -87,9 +92,15 @@ fn field_kind(bus: &Connection, target: &Target) -> Option<FieldKind> {
     {
         return None;
     }
-    let mut name = accessible.get_property::<String>("Name").unwrap_or_default();
+    let mut name = accessible
+        .get_property::<String>("Name")
+        .unwrap_or_default();
     name.push(' ');
-    name.push_str(&accessible.get_property::<String>("Description").unwrap_or_default());
+    name.push_str(
+        &accessible
+            .get_property::<String>("Description")
+            .unwrap_or_default(),
+    );
     if let Ok(attributes) = accessible.call::<_, _, HashMap<String, String>>("GetAttributes", &()) {
         for key in ["placeholder-text", "id", "name"] {
             if let Some(value) = attributes.get(key) {
@@ -102,8 +113,9 @@ fn field_kind(bus: &Connection, target: &Target) -> Option<FieldKind> {
 }
 
 fn field_rect(bus: &Connection, target: &Target) -> FieldRect {
-    let extents = proxy(bus, target, COMPONENT)
-        .and_then(|component| component.call::<_, _, (i32, i32, i32, i32)>("GetExtents", &(COORD_TYPE_SCREEN,)));
+    let extents = proxy(bus, target, COMPONENT).and_then(|component| {
+        component.call::<_, _, (i32, i32, i32, i32)>("GetExtents", &(COORD_TYPE_SCREEN,))
+    });
     match extents {
         // Sous Wayland, les coordonnées « écran » valent souvent 0 ou -1.
         Ok((x, y, width, height)) if width > 0 && height > 0 && (x > 0 || y > 0) => FieldRect {
@@ -112,14 +124,19 @@ fn field_rect(bus: &Connection, target: &Target) -> FieldRect {
             width: f64::from(width),
             height: f64::from(height),
             physical: true,
-            scale: 1.0,
         },
         _ => FieldRect::default(),
     }
 }
 
 fn pid_of(bus: &Connection, bus_name: &str) -> Option<u32> {
-    let dbus = Proxy::new(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus").ok()?;
+    let dbus = Proxy::new(
+        bus,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )
+    .ok()?;
     dbus.call("GetConnectionUnixProcessID", &(bus_name,)).ok()
 }
 
@@ -127,7 +144,10 @@ fn pid_of(bus: &Connection, bus_name: &str) -> Option<u32> {
 fn program_of(pid: u32) -> String {
     std::fs::read_link(format!("/proc/{pid}/exe"))
         .ok()
-        .and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .and_then(|path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
         .or_else(|| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
         .map(|name| name.trim().to_string())
         .unwrap_or_default()
@@ -138,10 +158,15 @@ fn application_name(bus: &Connection, target: &Target) -> String {
     let Ok(accessible) = proxy(bus, target, ACCESSIBLE) else {
         return String::new();
     };
-    let Ok((bus_name, path)) = accessible.call::<_, _, (String, OwnedObjectPath)>("GetApplication", &()) else {
+    let Ok((bus_name, path)) =
+        accessible.call::<_, _, (String, OwnedObjectPath)>("GetApplication", &())
+    else {
         return String::new();
     };
-    let root = Target { bus_name, path: path.as_str().to_string() };
+    let root = Target {
+        bus_name,
+        path: path.as_str().to_string(),
+    };
     proxy(bus, &root, ACCESSIBLE)
         .and_then(|app| app.get_property::<String>("Name").map_err(Into::into))
         .unwrap_or_default()
@@ -159,7 +184,8 @@ fn register_focus_listener(bus: &Connection) {
         return;
     };
     let event = "object:state-changed:focused";
-    let recent: zbus::Result<()> = registry.call("RegisterEvent", &(event, Vec::<String>::new(), ""));
+    let recent: zbus::Result<()> =
+        registry.call("RegisterEvent", &(event, Vec::<String>::new(), ""));
     if recent.is_err() {
         let _: zbus::Result<()> = registry.call("RegisterEvent", &(event,));
     }
@@ -197,13 +223,14 @@ pub fn watch(
             .interface("org.a11y.atspi.Event.Object")
             .and_then(|rule| rule.member("StateChanged"))
             .map(|rule| rule.build());
-        let messages = match rule.and_then(|rule| MessageIterator::for_match_rule(rule, bus, Some(64))) {
-            Ok(messages) => messages,
-            Err(error) => {
-                eprintln!("Remplissage des applications indisponible : {error}.");
-                return;
-            }
-        };
+        let messages =
+            match rule.and_then(|rule| MessageIterator::for_match_rule(rule, bus, Some(64))) {
+                Ok(messages) => messages,
+                Err(error) => {
+                    eprintln!("Remplissage des applications indisponible : {error}.");
+                    return;
+                }
+            };
         let own_pid = std::process::id();
 
         for message in messages.flatten() {
@@ -211,9 +238,16 @@ pub fn watch(
                 continue;
             }
             let header = message.header();
-            let (Some(sender), Some(path)) = (header.sender(), header.path()) else { continue };
-            let target = Target { bus_name: sender.to_string(), path: path.to_string() };
-            let Some(pid) = pid_of(bus, &target.bus_name) else { continue };
+            let (Some(sender), Some(path)) = (header.sender(), header.path()) else {
+                continue;
+            };
+            let target = Target {
+                bus_name: sender.to_string(),
+                path: path.to_string(),
+            };
+            let Some(pid) = pid_of(bus, &target.bus_name) else {
+                continue;
+            };
             // Clave lui-même (clic dans la fenêtre de suggestions) : on garde
             // la suggestion en cours.
             if pid == own_pid {
@@ -233,10 +267,6 @@ pub fn watch(
             on_change(change);
         }
     });
-}
-
-pub fn show_popup(window: &PopupWindow, rect: &FieldRect, rows: usize) {
-    super::place_popup(window, rect, rows);
 }
 
 /// Écrit la valeur dans le champ, s’il existe toujours et reste modifiable.
