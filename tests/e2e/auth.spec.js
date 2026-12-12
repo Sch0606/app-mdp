@@ -62,7 +62,8 @@ test('anime le scan biométrique pendant l appel natif', async ({ page }) => {
   await expect(scanner).toHaveAttribute('data-state', 'scanning')
   await expect(page.getByText('Reconnaissance en cours')).toBeVisible()
   await page.evaluate(() => window.__releaseBiometric())
-  await expect(page.getByTestId('vault-workspace')).toBeVisible({ timeout: 2500 })
+  // Délai standard (10 s) : seul le déroulé compte ici, pas la vitesse de la machine de CI.
+  await expect(page.getByTestId('vault-workspace')).toBeVisible()
 })
 
 test('revient au repos après un échec biométrique', async ({ page }) => {
