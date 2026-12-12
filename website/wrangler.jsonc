@@ -1,0 +1,16 @@
+// Site vitrine de Clave, publié comme Worker Cloudflare de fichiers statiques :
+// https://clave-site.clave-share.workers.dev (adresse ouverte par « Visiter le site » dans l’application).
+//
+// Publier, depuis la racine du dépôt, avec le wrangler du serveur de partage :
+//   cloudflare-worker/node_modules/.bin/wrangler deploy -c website/wrangler.jsonc
+{
+  "name": "clave-site",
+  "compatibility_date": "2025-11-01",
+  "workers_dev": true,
+  "assets": {
+    "directory": "."
+  },
+  "observability": {
+    "enabled": false
+  }
+}

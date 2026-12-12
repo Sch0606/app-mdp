@@ -1,0 +1,5 @@
+# Fichiers du dépôt à ne pas publier avec le site
+serve.py
+wrangler.jsonc
+.assetsignore
+.wrangler

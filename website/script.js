@@ -1,151 +1,95 @@
-document.documentElement.classList.add("js");
+// Clave — site vitrine.
+// Toutes les animations sont en CSS : ce script pose seulement des classes
+// et tient à jour les liens de téléchargement.
 
-// Bordure de la barre de navigation après défilement
-const nav = document.querySelector(".nav");
-const onScroll = () => nav.classList.toggle("scrolled", window.scrollY > 8);
-window.addEventListener("scroll", onScroll, { passive: true });
-onScroll();
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-// Apparition progressive des blocs
-const revealed = document.querySelectorAll(".reveal");
+// Apparition des blocs au défilement : style.css anime la classe « is-in »
+const revealed = document.querySelectorAll("[data-reveal]");
 if ("IntersectionObserver" in window) {
   const observer = new IntersectionObserver((entries) => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
-      entry.target.classList.add("in");
+      entry.target.classList.add("is-in");
       observer.unobserve(entry.target);
     }
-  }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
-  revealed.forEach((el, i) => {
-    el.style.transitionDelay = `${(i % 3) * 70}ms`;
-    observer.observe(el);
-  });
+  }, { rootMargin: "0px 0px -10% 0px", threshold: 0.2 });
+  revealed.forEach((el) => observer.observe(el));
 } else {
-  revealed.forEach((el) => el.classList.add("in"));
+  revealed.forEach((el) => el.classList.add("is-in"));
 }
 
-// Met en avant le téléchargement adapté au système du visiteur
-const platform = (navigator.userAgentData?.platform || navigator.platform || navigator.userAgent).toLowerCase();
-const os = platform.includes("mac") ? "mac" : platform.includes("win") ? "windows" : null;
-if (os) {
-  const link = document.querySelector(`.os[data-os="${os}"]`);
-  link?.classList.add("recommended");
-  const label = document.querySelector("#hero-download span");
-  if (label) label.textContent = `Télécharger pour ${os === "mac" ? "macOS" : "Windows"}`;
+// Met en avant l’installateur du système du visiteur (un iPad se présente comme un Mac tactile)
+const platformName = (navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || "").toLowerCase();
+const isTouchMac = platformName.includes("mac") && navigator.maxTouchPoints > 1;
+const os = platformName.includes("win") ? "windows" : platformName.includes("mac") && !isTouchMac ? "mac" : null;
+const installers = document.querySelectorAll(".download-actions [data-os]");
+const recommended = os && document.querySelector(`.download-actions [data-os="${os}"]`);
+if (recommended) {
+  installers.forEach((link) => link.classList.toggle("is-secondary", link !== recommended));
+  recommended.parentElement.prepend(recommended);
 }
+const heroDownload = document.querySelector("#hero-download");
 const syncHeroDownload = () => {
-  const link = os && document.querySelector(`.os[data-os="${os}"]`);
-  if (link) document.querySelector("#hero-download").href = link.href;
+  if (recommended && heroDownload) heroDownload.href = recommended.href;
 };
 syncHeroDownload();
 
-const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-// Barre de progression de lecture
-const progress = document.querySelector(".scroll-progress");
-const onProgress = () => {
-  const max = document.documentElement.scrollHeight - window.innerHeight;
-  progress?.style.setProperty("--progress", max > 0 ? (window.scrollY / max).toFixed(4) : 0);
-};
-window.addEventListener("scroll", onProgress, { passive: true });
-onProgress();
-
-// Inclinaison de la maquette selon la souris
-const mock = document.querySelector(".mock");
-const finePointer = window.matchMedia("(hover: hover) and (min-width: 981px)").matches;
-if (mock && finePointer && !reduceMotion) {
-  const hero = document.querySelector(".hero");
-  hero.addEventListener("pointermove", (event) => {
-    const rect = mock.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width - 0.5;
-    const y = (event.clientY - rect.top) / rect.height - 0.5;
-    mock.style.setProperty("--ry", `${(x * 10 - 3).toFixed(2)}deg`);
-    mock.style.setProperty("--rx", `${(-y * 6).toFixed(2)}deg`);
-  });
-  hero.addEventListener("pointerleave", () => {
-    mock.style.removeProperty("--ry");
-    mock.style.removeProperty("--rx");
-  });
-}
-
-// Halo qui suit le curseur sur les cartes
-document.querySelectorAll(".card").forEach((card) => {
-  card.addEventListener("pointermove", (event) => {
-    const rect = card.getBoundingClientRect();
-    card.style.setProperty("--mx", `${event.clientX - rect.left}px`);
-    card.style.setProperty("--my", `${event.clientY - rect.top}px`);
-  });
-});
-
-// Compteurs animés et saisie simulée lorsqu'ils deviennent visibles
-const formatNumber = (n) => n.toLocaleString("fr-FR").replace(/ /g, " ");
-const countUp = (el) => {
-  const target = Number(el.dataset.count);
-  const start = performance.now();
-  const duration = 1400;
-  const frame = (now) => {
-    const t = Math.min((now - start) / duration, 1);
-    el.textContent = formatNumber(Math.round(target * (1 - Math.pow(1 - t, 3))));
-    if (t < 1) requestAnimationFrame(frame);
-  };
-  requestAnimationFrame(frame);
-};
-const typeText = (el) => {
-  const text = el.dataset.text;
-  let i = 0;
-  el.textContent = "";
-  const step = () => {
-    el.textContent = text.slice(0, ++i);
-    if (i < text.length) setTimeout(step, 55 + Math.random() * 40);
-  };
-  setTimeout(step, 400);
-};
-if ("IntersectionObserver" in window && !reduceMotion) {
-  const once = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue;
-      const el = entry.target;
-      if (el.dataset.count) countUp(el);
-      if (el.classList.contains("browser")) {
-        el.classList.add("in-view");
-        el.querySelectorAll(".typed").forEach(typeText);
-      }
-      once.unobserve(el);
-    }
-  }, { threshold: 0.4 });
-  document.querySelectorAll("[data-count], .browser").forEach((el) => once.observe(el));
-}
-
-// Liens vers les installateurs de la dernière version publiée
-const RELEASE_API = "https://api.github.com/repos/Sch0606/app-mdp/releases/latest";
-fetch(RELEASE_API, { headers: { Accept: "application/vnd.github+json" } })
+// Liens vers les installateurs de la dernière version publiée ; en cas d’échec, les liens statiques restent valides
+fetch("https://api.github.com/repos/Sch0606/app-mdp/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
   .then((response) => (response.ok ? response.json() : Promise.reject(response.status)))
   .then((release) => {
-    const find = (pattern) => release.assets?.find((asset) => pattern.test(asset.name))?.browser_download_url;
-    const windows = find(/x64-setup\.exe$/i) || find(/\.msi$/i);
-    const mac = find(/universal\.dmg$/i) || find(/\.dmg$/i);
-    if (windows) document.querySelector('.os[data-os="windows"]').href = windows;
-    if (mac) document.querySelector('.os[data-os="mac"]').href = mac;
+    const asset = (pattern) => release.assets?.find((item) => pattern.test(item.name))?.browser_download_url;
+    const urls = {
+      windows: asset(/x64-setup\.exe$/i) || asset(/\.msi$/i),
+      mac: asset(/universal\.dmg$/i) || asset(/\.dmg$/i),
+    };
+    installers.forEach((link) => {
+      const url = urls[link.dataset.os];
+      if (url) link.href = url;
+    });
     syncHeroDownload();
     const changelog = document.querySelector("#changelog-link");
     if (changelog && release.html_url) changelog.href = release.html_url;
-    const version = document.querySelector("#version-label");
-    if (version && release.tag_name) version.textContent = `Version ${release.tag_name.replace(/^v/, "")}`;
+    if (release.tag_name) {
+      const label = `Version ${release.tag_name.replace(/^v/, "")}`;
+      document.querySelectorAll("[data-version]").forEach((el) => { el.textContent = label; });
+    }
   })
-  .catch(() => { /* les liens statiques restent valides */ });
+  .catch(() => {});
 
-// Surligne dans le menu la section en cours de lecture
-const navLinks = [...document.querySelectorAll(".nav-links a")];
-const sections = [...document.querySelectorAll("main section[id]")];
-const onSpy = () => {
-  const line = window.innerHeight * 0.35;
-  let current = null;
-  for (const section of sections) if (section.getBoundingClientRect().top <= line) current = section;
-  navLinks.forEach((link) => {
-    const active = current && link.getAttribute("href") === `#${current.id}`;
-    link.classList.toggle("active", Boolean(active));
-    if (active) link.setAttribute("aria-current", "true"); else link.removeAttribute("aria-current");
+// Galerie : flèches précédent / suivant, désactivées aux extrémités
+const gallery = document.querySelector(".gallery");
+const paddles = [...document.querySelectorAll(".paddle")];
+if (gallery && paddles.length === 2) {
+  const step = () => {
+    const card = gallery.querySelector(".card");
+    const gap = parseFloat(getComputedStyle(card.parentElement).columnGap) || 0;
+    return card.getBoundingClientRect().width + gap;
+  };
+  const update = () => {
+    const end = gallery.scrollWidth - gallery.clientWidth - 2;
+    paddles[0].disabled = gallery.scrollLeft <= 2;
+    paddles[1].disabled = gallery.scrollLeft >= end;
+  };
+  for (const paddle of paddles) {
+    paddle.addEventListener("click", () => {
+      gallery.scrollBy({ left: Number(paddle.dataset.dir) * step(), behavior: reduceMotion.matches ? "auto" : "smooth" });
+    });
+  }
+  gallery.addEventListener("scroll", update, { passive: true });
+  window.addEventListener("resize", update);
+  update();
+}
+
+// Menu des petits écrans : se referme après un choix, ou si l’écran s’élargit
+const menu = document.querySelector("#nav-menu");
+if (menu && "hidePopover" in menu) {
+  const close = () => {
+    if (menu.matches(":popover-open")) menu.hidePopover();
+  };
+  menu.querySelectorAll("a").forEach((link) => link.addEventListener("click", close));
+  window.matchMedia("(min-width: 735px)").addEventListener("change", (event) => {
+    if (event.matches) close();
   });
-};
-window.addEventListener("scroll", onSpy, { passive: true });
-onSpy();
+}

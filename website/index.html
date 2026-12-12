@@ -3,315 +3,575 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Clave — Gestionnaire de mots de passe local</title>
-  <meta name="description" content="Clave est un gestionnaire de mots de passe pour Windows et macOS. Votre coffre reste chiffré sur votre appareil, déverrouillable par biométrie.">
-  <meta name="theme-color" content="#164c3e">
-  <link rel="icon" type="image/png" href="assets/icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=4">
+  <title>Clave · Gestionnaire de mots de passe gratuit pour Windows et macOS</title>
+  <meta name="description" content="Trop de mots de passe ? Clave les garde dans un coffre chiffré, sur votre ordinateur. Vous n’en retenez plus qu’un. Gratuit et sans compte, pour Windows et macOS.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#06110f" media="(prefers-color-scheme: dark)">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="fr_FR">
+  <meta property="og:url" content="https://clave-site.clave-share.workers.dev/">
+  <meta property="og:title" content="Clave · Un seul mot de passe à retenir">
+  <meta property="og:description" content="Un coffre chiffré qui reste sur votre ordinateur. Gratuit et sans compte, pour Windows et macOS.">
+  <meta property="og:image" content="https://clave-site.clave-share.workers.dev/assets/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Le logo de Clave et la phrase « Vos mots de passe restent chez vous ».">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/clave.svg" type="image/svg+xml">
+  <link rel="icon" href="assets/icon.png" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/geist-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/geist-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css?v=9">
+  <script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
-  <div class="scroll-progress" aria-hidden="true"></div>
+  <!-- Icônes Reicon, poids Filled : le même jeu que l’application. L’astérisque est le motif de la marque. -->
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-shield" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M3.38 5.08C3 5.62 3 7.22 3 10.42V11.99C3 17.63 7.24 20.37 9.9 21.53C10.62 21.84 10.98 22 12 22C13.02 22 13.38 21.84 14.1 21.53C16.76 20.37 21 17.63 21 11.99V10.42C21 7.22 21 5.62 20.62 5.08C20.25 4.54 18.74 4.03 15.74 3L15.16 2.8C13.6 2.27 12.81 2 12 2C11.19 2 10.4 2.27 8.84 2.8L8.26 3C5.26 4.03 3.76 4.54 3.38 5.08ZM15.06 10.5C15.34 10.19 15.31 9.72 15 9.44C14.69 9.16 14.22 9.19 13.94 9.5L10.93 12.87L10.06 11.9C9.78 11.59 9.31 11.56 9 11.84C8.69 12.12 8.66 12.59 8.94 12.9L10.37 14.5C10.51 14.66 10.71 14.75 10.93 14.75C11.14 14.75 11.35 14.66 11.49 14.5L15.06 10.5Z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M2.07 5.26C2 5.63 2 6.07 2 6.95V14C2 17.77 2 19.66 3.17 20.83C4.34 22 6.23 22 10 22H14C17.77 22 19.66 22 20.83 20.83C22 19.66 22 17.77 22 14V11.8C22 9.17 22 7.85 21.23 6.99C21.16 6.92 21.08 6.84 21.01 6.77C20.15 6 18.83 6 16.2 6H15.83C14.67 6 14.1 6 13.56 5.85C13.27 5.76 12.98 5.64 12.71 5.5C12.22 5.22 11.82 4.82 11 4L10.45 3.45C10.18 3.18 10.04 3.04 9.9 2.92C9.28 2.41 8.52 2.09 7.72 2.02C7.53 2 7.34 2 6.95 2C6.07 2 5.63 2 5.26 2.07C3.64 2.37 2.37 3.64 2.07 5.26ZM12.25 10C12.25 9.59 12.59 9.25 13 9.25H18C18.41 9.25 18.75 9.59 18.75 10C18.75 10.41 18.41 10.75 18 10.75H13C12.59 10.75 12.25 10.41 12.25 10Z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M11 20C11 20.55 11.45 21 12 21C12.55 21 13 20.55 13 20V13H20C20.55 13 21 12.55 21 12C21 11.45 20.55 11 20 11H13V4C13 3.45 12.55 3 12 3C11.45 3 11 3.45 11 4V11H4C3.45 11 3 11.45 3 12C3 12.55 3.45 13 4 13H11V20Z"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M12.43 2C11.31 2 10.3 2.6 8.27 3.8L7.58 4.21C5.56 5.41 4.54 6.01 3.98 7C3.43 7.99 3.43 9.19 3.43 11.59V12.41C3.43 14.81 3.43 16.01 3.98 17C4.54 17.99 5.56 18.59 7.58 19.79L8.27 20.2C10.3 21.4 11.31 22 12.43 22C13.54 22 14.56 21.4 16.58 20.2L17.27 19.79C19.3 18.59 20.31 17.99 20.87 17C21.43 16.01 21.43 14.81 21.43 12.41V11.59C21.43 9.19 21.43 7.99 20.87 7C20.31 6.01 19.3 5.41 17.27 4.21L16.58 3.8C14.56 2.6 13.54 2 12.43 2ZM8.68 12C8.68 9.93 10.36 8.25 12.43 8.25C14.5 8.25 16.18 9.93 16.18 12C16.18 14.07 14.5 15.75 12.43 15.75C10.36 15.75 8.68 14.07 8.68 12Z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.25 10.05V8C5.25 4.27 8.27 1.25 12 1.25C15.73 1.25 18.75 4.27 18.75 8V10.05C19.86 10.14 20.59 10.35 21.12 10.88C22 11.76 22 13.17 22 16C22 18.83 22 20.24 21.12 21.12C20.24 22 18.83 22 16 22H8C5.17 22 3.76 22 2.88 21.12C2 20.24 2 18.83 2 16C2 13.17 2 11.76 2.88 10.88C3.41 10.35 4.14 10.14 5.25 10.05ZM6.75 8C6.75 5.1 9.1 2.75 12 2.75C14.9 2.75 17.25 5.1 17.25 8V10C16.87 10 16.45 10 16 10H8C7.55 10 7.13 10 6.75 10V8Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M21.79 21.79C22.07 21.51 22.07 21.05 21.79 20.77L18.12 17.1C19.49 15.5 20.31 13.43 20.31 11.16C20.31 6.1 16.21 2 11.16 2C6.1 2 2 6.1 2 11.16C2 16.21 6.1 20.31 11.16 20.31C13.42 20.31 15.5 19.49 17.1 18.12L20.77 21.79C21.05 22.07 21.51 22.07 21.79 21.79Z"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M9.15 5.41C10.42 3.14 11.05 2 12 2C12.95 2 13.58 3.14 14.85 5.41L15.17 6C15.53 6.64 15.71 6.96 16 7.18C16.28 7.39 16.63 7.47 17.32 7.63L17.96 7.77C20.42 8.33 21.65 8.61 21.94 9.55C22.24 10.49 21.4 11.47 19.72 13.43L19.29 13.94C18.81 14.49 18.57 14.77 18.46 15.12C18.36 15.46 18.39 15.83 18.46 16.58L18.53 17.25C18.78 19.87 18.91 21.18 18.14 21.76C17.38 22.34 16.23 21.81 13.92 20.75L13.33 20.48C12.67 20.18 12.35 20.02 12 20.02C11.65 20.02 11.33 20.18 10.67 20.48L10.08 20.75C7.77 21.81 6.62 22.34 5.86 21.76C5.09 21.18 5.22 19.87 5.47 17.25L5.53 16.58C5.61 15.83 5.64 15.46 5.54 15.12C5.43 14.77 5.19 14.49 4.71 13.94L4.28 13.43C2.6 11.47 1.76 10.49 2.06 9.55C2.35 8.61 3.58 8.33 6.04 7.77L6.68 7.63C7.37 7.47 7.72 7.39 8 7.18C8.29 6.96 8.47 6.64 8.83 6L9.15 5.41Z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><g clip-path="url(#clip0_17007_12996)" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M.25 12C.25 5.51 5.51 .25 12 .25C18.49 .25 23.75 5.51 23.75 12C23.75 18.49 18.49 23.75 12 23.75C5.51 23.75 .25 18.49 .25 12ZM12.75 6C12.75 5.59 12.41 5.25 12 5.25C11.59 5.25 11.25 5.59 11.25 6V12C11.25 12.26 11.38 12.5 11.6 12.64L15.6 15.14C15.95 15.36 16.42 15.25 16.64 14.9C16.86 14.55 16.75 14.08 16.4 13.86L12.75 11.58V6Z"/></g><defs> <clipPath id="clip0_17007_12996"> <rect width="24" height="24" fill="currentColor"/> </clipPath> </defs></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="6" r="4"/><path d="M20 17.5C20 19.99 20 22 12 22C4 22 4 19.99 4 17.5C4 15.01 7.58 13 12 13C16.42 13 20 15.01 20 17.5Z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><path d="M15.24 2H11.35C9.58 2 8.18 2 7.09 2.15C5.97 2.3 5.05 2.62 4.34 3.34C3.62 4.06 3.3 4.98 3.15 6.11C3 7.21 3 8.61 3 10.38V16.22C3 17.73 3.92 19.02 5.23 19.56C5.16 18.65 5.16 17.37 5.16 16.31L5.16 11.4L5.16 11.3C5.16 10.02 5.16 8.92 5.28 8.03C5.41 7.08 5.69 6.18 6.43 5.44C7.16 4.7 8.06 4.41 9.01 4.29C9.89 4.17 10.99 4.17 12.27 4.17L12.36 4.17H15.24L15.33 4.17C16.61 4.17 17.71 4.17 18.59 4.29C18.06 2.95 16.76 2 15.24 2Z"/><path d="M6.6 11.4C6.6 8.67 6.6 7.31 7.44 6.46C8.29 5.61 9.64 5.61 12.36 5.61H15.24C17.96 5.61 19.31 5.61 20.16 6.46C21 7.31 21 8.67 21 11.4V16.22C21 18.94 21 20.31 20.16 21.15C19.31 22 17.96 22 15.24 22H12.36C9.64 22 8.29 22 7.44 21.15C6.6 20.31 6.6 18.94 6.6 16.22V11.4Z"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M9.75 12C9.75 10.76 10.76 9.75 12 9.75C13.24 9.75 14.25 10.76 14.25 12C14.25 13.24 13.24 14.25 12 14.25C10.76 14.25 9.75 13.24 9.75 12Z"/><path fill-rule="evenodd" clip-rule="evenodd" d="M2 12C2 13.64 2.42 14.19 3.27 15.3C4.97 17.5 7.82 20 12 20C16.18 20 19.03 17.5 20.73 15.3C21.57 14.19 22 13.64 22 12C22 10.36 21.57 9.81 20.73 8.7C19.03 6.5 16.18 4 12 4C7.82 4 4.97 6.5 3.27 8.7C2.42 9.81 2 10.36 2 12ZM12 8.25C9.93 8.25 8.25 9.93 8.25 12C8.25 14.07 9.93 15.75 12 15.75C14.07 15.75 15.75 14.07 15.75 12C15.75 9.93 14.07 8.25 12 8.25Z"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M15.41 18.59C15.01 18.59 14.68 18.26 14.68 17.86C14.68 17.46 15.01 17.13 15.41 17.13C18.23 17.13 20.53 14.83 20.53 12.01C20.53 9.19 18.23 6.89 15.41 6.89C12.59 6.89 10.29 9.19 10.29 12.01C10.29 12.41 9.96 12.74 9.56 12.74C9.16 12.74 8.83 12.41 8.83 12.01C8.83 8.38 11.78 5.42 15.42 5.42C19.06 5.42 22 8.37 22 12C22 15.63 19.05 18.59 15.41 18.59Z"/><path d="M8.59 5.41C8.99 5.41 9.32 5.74 9.32 6.14C9.32 6.54 8.99 6.87 8.59 6.87C5.77 6.87 3.47 9.17 3.47 11.99C3.47 14.81 5.77 17.11 8.59 17.11C11.41 17.11 13.71 14.81 13.71 11.99C13.71 11.59 14.04 11.26 14.44 11.26C14.84 11.26 15.17 11.59 15.17 11.99C15.17 15.62 12.22 18.58 8.58 18.58C4.94 18.58 2 15.63 2 12C2 8.37 4.95 5.41 8.59 5.41Z"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M11.4 18.16L11.4 18.16L18.8 10.77C17.79 10.35 16.6 9.66 15.47 8.53C14.34 7.4 13.65 6.21 13.23 5.2L5.84 12.6L5.84 12.6C5.26 13.18 4.97 13.47 4.72 13.78C4.43 14.16 4.18 14.57 3.98 14.99C3.8 15.36 3.67 15.75 3.42 16.52L2.05 20.6C1.93 20.99 2.03 21.41 2.31 21.69C2.59 21.97 3.01 22.07 3.4 21.95L7.48 20.58C8.25 20.33 8.64 20.2 9 20.02C9.43 19.82 9.84 19.57 10.22 19.28C10.53 19.03 10.82 18.74 11.4 18.16Z"/><path d="M20.85 8.71C22.38 7.18 22.38 4.69 20.85 3.15C19.31 1.62 16.82 1.62 15.29 3.15L14.4 4.04C14.41 4.08 14.42 4.11 14.44 4.15C14.76 5.09 15.38 6.32 16.53 7.47C17.68 8.62 18.91 9.24 19.85 9.56C19.89 9.58 19.92 9.59 19.96 9.6L20.85 8.71Z"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3.21 3.04C2.75 3.58 2.59 4.27 2.61 5.25H21.39C21.41 4.27 21.25 3.58 20.79 3.04C19.89 2 18.27 2 15.03 2H8.97C5.73 2 4.11 2 3.21 3.04Z"/><path d="M3.03 8.89C2.91 8.08 2.81 7.37 2.73 6.75H3.69L4.94 8L3.17 9.77L3.03 8.89Z"/><path d="M3.6 12.66L3.95 14.99L4.94 14L3.6 12.66Z"/><path d="M4.23 16.84L4.23 16.89C4.31 17.39 4.38 17.84 4.44 18.25H6.69L7.94 17L6 15.06L4.23 16.84Z"/><path d="M11.31 18.25H12.69L13.94 17L12 15.06L10.06 17L11.31 18.25Z"/><path d="M17.31 18.25H19.56C19.62 17.84 19.69 17.39 19.77 16.89L19.77 16.84L18 15.06L16.06 17L17.31 18.25Z"/><path d="M20.05 14.99L20.4 12.66L19.06 14L20.05 14.99Z"/><path d="M20.83 9.77L20.97 8.89C21.09 8.08 21.19 7.37 21.27 6.75H20.31L19.06 8L20.83 9.77Z"/><path d="M15.69 6.75H14.31L13.06 8L15 9.94L16.94 8L15.69 6.75Z"/><path d="M9.69 6.75H8.31L7.06 8L9 9.94L10.94 8L9.69 6.75Z"/><path d="M4.76 19.75C4.95 20.44 5.21 20.91 5.63 21.27C6.47 22 7.7 22 10.17 22H13.83C16.3 22 17.53 22 18.37 21.27C18.79 20.91 19.05 20.44 19.24 19.75H4.76Z"/><path d="M4.06 11L6 9.06L7.94 11L6 12.94L4.06 11Z"/><path d="M7.06 14L9 12.06L10.94 14L9 15.94L7.06 14Z"/><path d="M15 15.94L13.06 14L15 12.06L16.94 14L15 15.94Z"/><path d="M12 12.94L13.94 11L12 9.06L10.06 11L12 12.94Z"/><path d="M18 12.94L16.06 11L18 9.06L19.94 11L18 12.94Z"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M19 4C19.55 4 20 4.45 20 5V13C20 13.55 19.55 14 19 14C18.45 14 18 13.55 18 13V7.41L5.71 19.71C5.32 20.1 4.68 20.1 4.29 19.71C3.9 19.32 3.9 18.68 4.29 18.29L16.59 6H11C10.45 6 10 5.55 10 5C10 4.45 10.45 4 11 4H19Z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M 15.33 21.33 c -.26 0 -.51 -.1 -.71 -.29 l -8.33 -8.33 c -.39 -.39 -.39 -1.02 0 -1.41 L 14.63 2.96 c .39 -.39 1.02 -.39 1.41 0 s .39 1.02 0 1.41 l -7.63 7.63 7.63 7.63 c .39 .39 .39 1.02 0 1.41 -.19 .19 -.45 .29 -.71 .29 Z"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M 17.71 11.29 L 9.37 2.96 c -.39 -.39 -1.02 -.39 -1.41 0 s -.39 1.02 0 1.41 l 7.63 7.63 -7.63 7.63 c -.39 .39 -.39 1.02 0 1.41 .19 .19 .45 .29 .71 .29 s .51 -.1 .71 -.29 l 8.33 -8.33 c .39 -.39 .39 -1.02 0 -1.41 Z"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M 12 18 c -.26 0 -.51 -.1 -.71 -.29 L 2.96 9.37 c -.39 -.39 -.39 -1.02 0 -1.41 s 1.02 -.39 1.41 0 l 7.63 7.63 7.63 -7.63 c .39 -.39 1.02 -.39 1.41 0 s .39 1.02 0 1.41 l -8.33 8.33 c -.19 .19 -.45 .29 -.71 .29 Z"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M21.71 5.29C22.1 5.68 22.1 6.32 21.71 6.71L9.71 18.71C9.32 19.1 8.68 19.1 8.29 18.71L2.29 12.71C1.9 12.32 1.9 11.68 2.29 11.29C2.68 10.9 3.32 10.9 3.71 11.29L9 16.59L20.29 5.29C20.68 4.9 21.32 4.9 21.71 5.29Z"/></symbol>
+    <symbol id="i-tick-circle" viewBox="0 0 24 24"><path d="M12 2C6.49 2 2 6.49 2 12C2 17.51 6.49 22 12 22C17.51 22 22 17.51 22 12C22 6.49 17.51 2 12 2ZM16.78 9.7L11.11 15.37C10.97 15.51 10.78 15.59 10.58 15.59C10.38 15.59 10.19 15.51 10.05 15.37L7.22 12.54C6.93 12.25 6.93 11.77 7.22 11.48C7.51 11.19 7.99 11.19 8.28 11.48L10.58 13.78L15.72 8.64C16.01 8.35 16.49 8.35 16.78 8.64C17.07 8.93 17.07 9.4 16.78 9.7Z"/></symbol>
+    <symbol id="i-fingerprint" viewBox="0 0 24 24"><path d="M5.64 3.75C7.32 2.06 9.61 1.11 12 1.11C14.05 1.11 16.04 1.81 17.63 3.08C18.06 3.43 18.13 4.06 17.78 4.49C17.44 4.92 16.81 4.99 16.38 4.65C15.14 3.66 13.6 3.11 12 3.11C10.14 3.11 8.36 3.85 7.05 5.16C5.74 6.47 5 8.25 5 10.11V17C5 17.55 4.55 18 4 18C3.45 18 3 17.55 3 17V10.11C3 7.72 3.95 5.43 5.64 3.75Z"/><path d="M8.46 6.46C9.4 5.53 10.67 5 12 5C13.33 5 14.6 5.53 15.54 6.46C16.47 7.4 17 8.67 17 10V18.11C17 19.44 16.47 20.71 15.54 21.65C14.6 22.58 13.33 23.11 12 23.11C11.45 23.11 11 22.66 11 22.11C11 21.56 11.45 21.11 12 21.11C12.8 21.11 13.56 20.79 14.12 20.23C14.68 19.67 15 18.91 15 18.11V10C15 9.2 14.68 8.44 14.12 7.88C13.56 7.32 12.8 7 12 7C11.2 7 10.44 7.32 9.88 7.88C9.32 8.44 9 9.2 9 10V11.11C9 11.66 8.55 12.11 8 12.11C7.45 12.11 7 11.66 7 11.11V10C7 8.67 7.53 7.4 8.46 6.46Z"/><path d="M19.5 7.14C20.03 7 20.58 7.33 20.71 7.86C20.9 8.59 21 9.34 21 10.11V18.11C21 18.66 20.55 19.11 20 19.11C19.45 19.11 19 18.66 19 18.11V10.11C19 9.51 18.92 8.93 18.78 8.36C18.64 7.83 18.96 7.28 19.5 7.14Z"/><path d="M12 9C12.55 9 13 9.45 13 10L13 18.11C13 18.66 12.55 19.11 12 19.11C11.45 19.11 11 18.66 11 18.11L11 10C11 9.45 11.45 9 12 9Z"/><path d="M8 14.61C8.55 14.61 9 15.06 9 15.61V18.11C9 18.66 8.55 19.11 8 19.11C7.45 19.11 7 18.66 7 18.11V15.61C7 15.06 7.45 14.61 8 14.61Z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M12.08 2.25C7.29 2.25 3.34 5.91 2.96 10.58H2C1.7 10.58 1.42 10.77 1.31 11.05C1.19 11.33 1.26 11.65 1.47 11.87L3.15 13.53C3.44 13.82 3.92 13.82 4.21 13.53L5.89 11.87C6.1 11.65 6.17 11.33 6.05 11.05C5.94 10.77 5.66 10.58 5.36 10.58H4.47C4.85 6.75 8.1 3.75 12.08 3.75C14.85 3.75 17.27 5.21 18.62 7.39C18.83 7.75 19.29 7.86 19.65 7.64C20 7.42 20.11 6.96 19.89 6.61C18.29 3.99 15.39 2.25 12.08 2.25Z"/><path d="M20.84 10.47C20.55 10.18 20.08 10.18 19.79 10.47L18.1 12.13C17.88 12.35 17.82 12.67 17.93 12.95C18.05 13.23 18.32 13.42 18.63 13.42H19.53C19.15 17.25 15.88 20.25 11.88 20.25C9.1 20.25 6.67 18.79 5.32 16.61C5.1 16.25 4.64 16.14 4.29 16.36C3.93 16.58 3.82 17.04 4.04 17.39C5.65 20.01 8.56 21.75 11.88 21.75C16.69 21.75 20.65 18.09 21.03 13.42H22C22.3 13.42 22.58 13.23 22.69 12.95C22.81 12.67 22.74 12.35 22.53 12.13L20.84 10.47Z"/></symbol>
+    <symbol id="i-lock-keyhole" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.25 10.05V8C5.25 4.27 8.27 1.25 12 1.25C15.73 1.25 18.75 4.27 18.75 8V10.05C19.86 10.14 20.59 10.35 21.12 10.88C22 11.76 22 13.17 22 16C22 18.83 22 20.24 21.12 21.12C20.24 22 18.83 22 16 22H8C5.17 22 3.76 22 2.88 21.12C2 20.24 2 18.83 2 16C2 13.17 2 11.76 2.88 10.88C3.41 10.35 4.14 10.14 5.25 10.05ZM6.75 8C6.75 5.1 9.1 2.75 12 2.75C14.9 2.75 17.25 5.1 17.25 8V10C16.87 10 16.45 10 16 10H8C7.55 10 7.13 10 6.75 10V8ZM14 16C14 17.1 13.1 18 12 18C10.9 18 10 17.1 10 16C10 14.9 10.9 14 12 14C13.1 14 14 14.9 14 16Z"/></symbol>
+    <symbol id="i-asterisk" viewBox="0 0 24 24"><g fill="currentColor"><rect x="10.2" y="1.6" width="3.6" height="20.8" rx="1.3"/><rect x="10.2" y="1.6" width="3.6" height="20.8" rx="1.3" transform="rotate(60 12 12)"/><rect x="10.2" y="1.6" width="3.6" height="20.8" rx="1.3" transform="rotate(120 12 12)"/></g></symbol>
+  </svg>
+
+  <a class="skip-link" href="#contenu">Aller au contenu</a>
+
   <header class="nav">
-    <div class="wrap nav-inner">
-      <a class="brand" href="#top" aria-label="Clave, accueil">
-        <img src="assets/icon.png" alt="" width="32" height="32">
-        <span>Clave</span>
-      </a>
-      <nav class="nav-links" aria-label="Navigation principale">
-        <a href="#fonctions"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" stroke-width="2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Fonctionnalités</a>
-        <a href="#securite"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" stroke-width="2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg>Sécurité</a>
-        <a href="#extension"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" stroke-width="2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Navigateur</a>
-        <a href="#faq"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" stroke-width="2" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5v.01"/></svg>Questions</a>
+    <div class="nav-inner">
+      <a class="brand" href="#top" aria-label="Clave, haut de la page"><img src="assets/clave.svg" width="26" height="26" alt="">Clave</a>
+      <nav class="nav-links" aria-label="Sections">
+        <a href="#fonctions">Fonctions</a>
+        <a href="#extension">Extension</a>
+        <a href="#securite">Sécurité</a>
+        <a href="#faq">Questions</a>
       </nav>
-      <a class="btn btn-small" href="#telecharger">Télécharger</a>
+      <button class="nav-toggle" type="button" popovertarget="nav-menu" aria-label="Afficher les sections">
+        <svg class="i" aria-hidden="true"><use href="#i-chevron-down"/></svg>
+      </button>
+      <a class="nav-cta" href="#telecharger">Télécharger</a>
     </div>
+    <nav class="nav-menu" id="nav-menu" popover aria-label="Sections">
+      <a href="#fonctions">Fonctions</a>
+      <a href="#extension">Extension</a>
+      <a href="#securite">Sécurité</a>
+      <a href="#faq">Questions</a>
+    </nav>
   </header>
 
-  <main id="top">
-    <!-- Hero -->
-    <section class="hero">
-      <div class="aurora" aria-hidden="true"><span></span><span></span><span></span></div>
-      <div class="wrap hero-grid">
-        <div class="hero-copy">
-          <p class="eyebrow hero-in" style="--i:0"><span class="dot"></span> <span id="version-label">Version 0.3.1</span> · Windows et macOS</p>
-          <h1 class="hero-in" style="--i:1">Vos mots de passe restent <em>chez vous</em>.</h1>
-          <p class="lead hero-in" style="--i:2">Un coffre-fort pour tous vos mots de passe, qui reste sur votre ordinateur. Sans compte, sans cloud.</p>
-          <div class="cta-row hero-in" style="--i:3">
-            <a class="btn btn-discover" href="#fonctions">
-              <span>Découvrir</span>
-              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 5v14m0 0-6-6m6 6 6-6"/></svg>
-            </a>
-            <a class="btn btn-ghost" id="hero-download" href="#telecharger">
-              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 21h16"/></svg>
-              <span>Télécharger gratuitement</span>
-            </a>
-          </div>
-          <ul class="hero-points hero-in" style="--i:4">
-            <li>Gratuit</li>
-            <li>Fonctionne hors ligne</li>
-            <li>Empreinte ou visage</li>
-          </ul>
-        </div>
+  <main id="contenu">
+    <!-- Ouverture : la promesse de la campagne, puis le produit -->
+    <section class="hero" id="top">
+      <div class="keys" aria-hidden="true">
+        <span class="key k1"><svg><use href="#i-asterisk"/></svg></span>
+        <span class="key k2 is-far"><svg><use href="#i-asterisk"/></svg></span>
+        <span class="key k3 is-mint"><svg><use href="#i-asterisk"/></svg></span>
+        <span class="key k4"><svg><use href="#i-asterisk"/></svg></span>
+        <span class="key k5 is-dark"><svg><use href="#i-asterisk"/></svg></span>
+      </div>
 
-        <!-- Maquette de l'app -->
-        <div class="mock-stage hero-in" style="--i:2"><div class="mock" aria-hidden="true">
-          <div class="mock-body">
-            <aside class="mock-side">
-              <p class="mock-label">Espaces</p>
-              <div class="mock-cat active"><svg viewBox="0 0 24 24"><path d="M4 20h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1h-8l-2-3H4a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1Z"/><path d="M15 12v4M13 14h4"/></svg>Perso<em>5</em></div>
-              <div class="mock-side-foot">
-                <div class="mock-create"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Créer</div>
-                <div class="mock-foot-links">
-                  <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>Paramètres</span>
-                  <span><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>Verrouiller</span>
+      <div class="container hero-copy">
+        <img class="hero-icon" src="assets/clave.svg" width="84" height="84" alt="" style="--i:0">
+        <h1 class="hero-title" style="--i:1">Trop de mots de passe&#8239;?<br>Un seul <em>à retenir.</em></h1>
+        <p class="hero-sub" style="--i:2">Clave garde tous vos mots de passe dans un coffre chiffré, sur votre ordinateur. Vous ne retenez plus que celui qui l’ouvre.</p>
+        <div class="hero-actions" style="--i:3">
+          <a class="button" id="hero-download" href="#telecharger">Télécharger gratuitement</a>
+          <a class="link-more" href="#fonctions">Voir comment ça marche</a>
+        </div>
+        <p class="hero-meta" style="--i:4">Windows et macOS · Sans compte · <span data-version>Version 0.3.6</span></p>
+      </div>
+
+      <div class="hero-stage" style="--i:5">
+        <div class="app" role="img" aria-label="La fenêtre de Clave : la liste des accès de l’espace Perso, et la fiche GitHub ouverte avec son identifiant, son mot de passe masqué et son code de double vérification.">
+          <aside class="app-side">
+            <div class="app-brand">
+              <img class="app-logo" src="assets/clave.svg" alt="">
+              <span><b>Clave</b><small>Vos mots de passe</small></span>
+            </div>
+            <p class="app-label">Catégories</p>
+            <span class="app-cat is-active"><svg class="i"><use href="#i-folder"/></svg>Perso<em>5</em></span>
+            <span class="app-cat"><svg class="i"><use href="#i-folder"/></svg>Travail<em>2</em></span>
+            <div class="app-side-foot">
+              <span class="app-side-link"><svg class="i"><use href="#i-plus"/></svg>Nouvelle catégorie</span>
+              <hr>
+              <span class="app-side-link"><svg class="i"><use href="#i-settings"/></svg>Paramètres</span>
+              <span class="app-side-link"><svg class="i"><use href="#i-lock"/></svg>Verrouiller</span>
+            </div>
+          </aside>
+
+          <div class="app-main">
+            <div class="app-head">
+              <div class="app-heading"><small>5 accès</small><strong>Perso</strong></div>
+              <div class="app-tabs"><span class="is-active">Accès</span><span>Santé</span><span>Historique</span><span>Corbeille</span></div>
+              <div class="app-actions">
+                <span class="app-score"><span class="app-score-icon"><svg class="i"><use href="#i-shield"/></svg></span><span><b>82/100</b><small>3 alertes</small></span></span>
+                <span class="app-iconbtn"><svg class="i"><use href="#i-lock"/></svg></span>
+                <span class="app-primary"><svg class="i"><use href="#i-plus"/></svg>Nouvel accès</span>
+              </div>
+            </div>
+
+            <div class="app-body">
+              <div class="app-list-col">
+                <div class="app-search"><svg class="i"><use href="#i-search"/></svg><span>Rechercher, ou #étiquette</span><kbd>Ctrl K</kbd></div>
+                <div class="app-chips">
+                  <span><svg class="i"><use href="#i-star"/></svg>Favoris</span>
+                  <span><svg class="i"><use href="#i-clock"/></svg>Récents</span>
+                  <i></i>
+                  <span><b class="tag-dot is-blue"></b>#dev</span>
+                  <span><b class="tag-dot is-amber"></b>#finances</span>
+                </div>
+                <ul class="app-list">
+                  <li class="is-selected">
+                    <span class="app-avatar">GI</span>
+                    <span class="app-entry"><strong>GitHub</strong><small><em class="badge is-strong">Très fort</em><em class="tag"><b class="tag-dot is-blue"></b>dev</em></small></span>
+                    <span class="app-totp"><svg class="i"><use href="#i-shield"/></svg><span class="totp-code"><span>893 088</span><span>417 562</span></span><span class="totp-sec"></span></span>
+                    <svg class="i app-fav"><use href="#i-star"/></svg>
+                  </li>
+                  <li>
+                    <span class="app-avatar">BA</span>
+                    <span class="app-entry"><strong>Banque</strong><small>moi@exemple.fr<em class="badge is-weak">Faible</em><em class="tag"><b class="tag-dot is-amber"></b>finances</em></small></span>
+                  </li>
+                  <li>
+                    <span class="app-avatar">NE</span>
+                    <span class="app-entry"><strong>Netflix</strong><small>moi@exemple.fr<em class="badge is-weak">Faible</em></small></span>
+                  </li>
+                  <li>
+                    <span class="app-avatar">AM</span>
+                    <span class="app-entry"><strong>Amazon</strong><small>moi@exemple.fr<em class="badge is-medium">Moyen</em></small></span>
+                  </li>
+                  <li>
+                    <span class="app-avatar">DO</span>
+                    <span class="app-entry"><strong>Doctolib</strong><small>moi@exemple.fr<em class="badge is-strong">Très fort</em></small></span>
+                    <svg class="i app-fav"><use href="#i-star"/></svg>
+                  </li>
+                </ul>
+              </div>
+
+              <div class="app-detail">
+                <div class="app-detail-head">
+                  <span class="app-avatar is-large">GI</span>
+                  <span class="app-detail-title"><strong>GitHub</strong><small>Perso · <span class="app-link">github.com<svg class="i"><use href="#i-external"/></svg></span></small></span>
+                  <svg class="i app-fav"><use href="#i-star"/></svg>
+                  <span class="app-button"><svg class="i"><use href="#i-link"/></svg>Partager</span>
+                  <span class="app-primary"><svg class="i"><use href="#i-pen"/></svg>Modifier</span>
+                </div>
+                <div class="app-fields">
+                  <div class="app-field">
+                    <span class="app-field-icon"><svg class="i"><use href="#i-user"/></svg></span>
+                    <span><small>Identifiant</small><b>dev@exemple.fr</b></span>
+                    <svg class="i app-field-act"><use href="#i-copy"/></svg>
+                  </div>
+                  <div class="app-field">
+                    <span class="app-field-icon"><svg class="i"><use href="#i-lock-keyhole"/></svg></span>
+                    <span><small>Mot de passe <em class="badge is-strong">Très fort</em></small><b class="app-dots">••••••••••••••••••</b></span>
+                    <svg class="i app-field-act"><use href="#i-eye"/></svg>
+                    <svg class="i app-field-act"><use href="#i-copy"/></svg>
+                  </div>
+                  <div class="app-field">
+                    <span class="app-field-icon"><svg class="i"><use href="#i-shield"/></svg></span>
+                    <span><small>Code de double vérification</small><span class="app-totp"><svg class="i"><use href="#i-shield"/></svg><span class="totp-code"><span>893 088</span><span>417 562</span></span><span class="totp-sec"></span></span></span>
+                    <svg class="i app-field-act"><use href="#i-copy"/></svg>
+                  </div>
+                </div>
+                <p class="app-label">Étiquettes</p>
+                <span class="tag is-chip"><b class="tag-dot is-blue"></b>#dev</span>
+                <p class="app-label">Notes</p>
+                <p class="app-note">Compte principal, avec la clé de sécurité dans le tiroir du bureau.</p>
+                <div class="app-detail-foot">
+                  <small>Modifié le 10 décembre 2026 à 14:35</small>
+                  <span class="app-danger"><svg class="i"><use href="#i-trash"/></svg>Mettre à la corbeille</span>
                 </div>
               </div>
-            </aside>
-            <div class="mock-main">
-              <div class="mock-winctl"><i>–</i><i>▢</i><i>✕</i></div>
-              <header class="mock-head">
-                <div><small>5 accès</small><strong>Perso</strong></div>
-                <div class="mock-score"><span><svg viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.5 3 8.3 7 10 4-1.7 7-5.5 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></svg></span><div><b>63/100</b><small>3 alertes</small></div></div>
-              </header>
-              <div class="mock-toolbar">
-                <div class="mock-search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Service, identifiant ou #étiquette</div>
-                <span class="mock-new"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Nouvel accès</span>
-                <span class="mock-lock"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
-              </div>
-              <div class="mock-nav">
-                <div class="mock-tabs"><span class="active">Accès</span><span>Santé</span><span>Historique</span><span>Poubelle</span></div>
-                <div class="mock-chips"><span><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.5 20l1-6.1L3 9.5l6.2-.9L12 3Z"/></svg>Favoris</span><span><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h6"/></svg>Récents</span><span># jeux</span></div>
-              </div>
-              <div class="mock-list">
-                <div class="mock-row"><span class="mock-ico img"><svg class="logo" viewBox="0 0 24 24" style="color:#e50914"><path d="M5.398 0v.006c3.028 8.556 5.37 15.175 8.348 23.596 2.344.058 4.85.398 4.854.398-2.8-7.924-5.923-16.747-8.487-24zm8.489 0v9.63L18.6 22.951c-.043-7.86-.004-15.913.002-22.95zM5.398 1.05V24c1.873-.225 2.81-.312 4.715-.398v-9.22z"/></svg></span><div><strong>Netflix</strong><small>famille@exemple.fr <em class="weak">Faible</em></small></div><span class="mock-acts"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.5 20l1-6.1L3 9.5l6.2-.9L12 3Z"/></svg><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><b>•••</b></span></div>
-                <div class="mock-row"><span class="mock-ico img"><svg class="logo" viewBox="0 0 24 24" style="color:#ff9900"><path d="M.045 18.02c.072-.116.187-.124.348-.022 3.636 2.11 7.594 3.166 11.87 3.166 2.852 0 5.668-.533 8.447-1.595l.315-.14c.138-.06.234-.1.293-.13.226-.088.39-.046.525.13.12.174.09.336-.12.48-.256.19-.6.41-1.006.654-1.244.743-2.64 1.316-4.185 1.726a17.617 17.617 0 01-10.951-.577 17.88 17.88 0 01-5.43-3.35c-.1-.074-.151-.15-.151-.22 0-.047.021-.09.051-.13zm6.565-6.218c0-1.005.247-1.863.743-2.577.495-.71 1.17-1.25 2.04-1.615.796-.335 1.756-.575 2.912-.72.39-.046 1.033-.103 1.92-.174v-.37c0-.93-.105-1.558-.3-1.875-.302-.43-.78-.65-1.44-.65h-.182c-.48.046-.896.196-1.246.46-.35.27-.575.63-.675 1.096-.06.3-.206.465-.435.51l-2.52-.315c-.248-.06-.372-.18-.372-.39 0-.046.007-.09.022-.15.247-1.29.855-2.25 1.82-2.88.976-.616 2.1-.975 3.39-1.05h.54c1.65 0 2.957.434 3.888 1.29.135.15.27.3.405.48.12.165.224.314.283.45.075.134.15.33.195.57.06.254.105.42.135.51.03.104.062.3.076.615.01.313.02.493.02.553v5.28c0 .376.06.72.165 1.036.105.313.21.54.315.674l.51.674c.09.136.136.256.136.36 0 .12-.06.226-.18.314-1.2 1.05-1.86 1.62-1.963 1.71-.165.135-.375.15-.63.045a6.062 6.062 0 01-.526-.496l-.31-.347a9.391 9.391 0 01-.317-.42l-.3-.435c-.81.886-1.603 1.44-2.4 1.665-.494.15-1.093.227-1.83.227-1.11 0-2.04-.343-2.76-1.034-.72-.69-1.08-1.665-1.08-2.94l-.05-.076zm3.753-.438c0 .566.14 1.02.425 1.364.285.34.675.512 1.155.512.045 0 .106-.007.195-.02.09-.016.134-.023.166-.023.614-.16 1.08-.553 1.424-1.178.165-.28.285-.58.36-.91.09-.32.12-.59.135-.8.015-.195.015-.54.015-1.005v-.54c-.84 0-1.484.06-1.92.18-1.275.36-1.92 1.17-1.92 2.43l-.035-.02zm9.162 7.027c.03-.06.075-.11.132-.17.362-.243.714-.41 1.05-.5a8.094 8.094 0 011.612-.24c.14-.012.28 0 .41.03.65.06 1.05.168 1.172.33.063.09.099.228.099.39v.15c0 .51-.149 1.11-.424 1.8-.278.69-.664 1.248-1.156 1.68-.073.06-.14.09-.197.09-.03 0-.06 0-.09-.012-.09-.044-.107-.12-.064-.24.54-1.26.806-2.143.806-2.64 0-.15-.03-.27-.087-.344-.145-.166-.55-.257-1.224-.257-.243 0-.533.016-.87.046-.363.045-.7.09-1 .135-.09 0-.148-.014-.18-.044-.03-.03-.036-.047-.02-.077 0-.017.006-.03.02-.063v-.06z"/></svg></span><div><strong>Amazon</strong><small>mon.compte@exemple.fr <em class="medium">Moyen</em></small></div><span class="mock-acts"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.5 20l1-6.1L3 9.5l6.2-.9L12 3Z"/></svg><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><b>•••</b></span></div>
-                <div class="mock-row"><span class="mock-ico img"><i class="blue"></i></span><div><strong>Pseudo_06</strong><small>Pseudo_06 <em>Fort</em></small></div><span class="mock-acts"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.5 20l1-6.1L3 9.5l6.2-.9L12 3Z"/></svg><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><b>•••</b></span></div>
-                <div class="mock-row"><span class="mock-ico img"><svg class="logo" viewBox="0 0 24 24" style="color:#5865f2"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg></span><div><strong>Discord</strong><small>pseudo.discord <em>Fort</em></small></div><span class="mock-acts"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.5 20l1-6.1L3 9.5l6.2-.9L12 3Z"/></svg><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><b>•••</b></span></div>
-                <div class="mock-row"><span class="mock-ico img"><svg class="logo" viewBox="0 0 24 24" style="color:#2a2a2a"><path d="M3.537 0C2.165 0 1.66.506 1.66 1.879V18.44a4.262 4.262 0 00.02.433c.031.3.037.59.316.92.027.033.311.245.311.245.153.075.258.13.43.2l8.335 3.491c.433.199.614.276.928.27h.002c.314.006.495-.071.928-.27l8.335-3.492c.172-.07.277-.124.43-.2 0 0 .284-.211.311-.243.28-.33.285-.621.316-.92a4.261 4.261 0 00.02-.434V1.879c0-1.373-.506-1.88-1.878-1.88zm13.366 3.11h.68c1.138 0 1.688.553 1.688 1.696v1.88h-1.374v-1.8c0-.369-.17-.54-.523-.54h-.235c-.367 0-.537.17-.537.539v5.81c0 .369.17.54.537.54h.262c.353 0 .523-.171.523-.54V8.619h1.373v2.143c0 1.144-.562 1.71-1.7 1.71h-.694c-1.138 0-1.7-.566-1.7-1.71V4.82c0-1.144.562-1.709 1.7-1.709zm-12.186.08h3.114v1.274H6.117v2.603h1.648v1.275H6.117v2.774h1.74v1.275h-3.14zm3.816 0h2.198c1.138 0 1.7.564 1.7 1.708v2.445c0 1.144-.562 1.71-1.7 1.71h-.799v3.338h-1.4zm4.53 0h1.4v9.201h-1.4zm-3.13 1.235v3.392h.575c.354 0 .523-.171.523-.54V4.965c0-.368-.17-.54-.523-.54zm-3.74 10.147a1.708 1.708 0 01.591.108 1.745 1.745 0 01.49.299l-.452.546a1.247 1.247 0 00-.308-.195.91.91 0 00-.363-.068.658.658 0 00-.28.06.703.703 0 00-.224.163.783.783 0 00-.151.243.799.799 0 00-.056.299v.008a.852.852 0 00.056.31.7.7 0 00.157.245.736.736 0 00.238.16.774.774 0 00.303.058.79.79 0 00.445-.116v-.339h-.548v-.565H7.37v1.255a2.019 2.019 0 01-.524.307 1.789 1.789 0 01-.683.123 1.642 1.642 0 01-.602-.107 1.46 1.46 0 01-.478-.3 1.371 1.371 0 01-.318-.455 1.438 1.438 0 01-.115-.58v-.008a1.426 1.426 0 01.113-.57 1.449 1.449 0 01.312-.46 1.418 1.418 0 01.474-.309 1.58 1.58 0 01.598-.111 1.708 1.708 0 01.045 0zm11.963.008a2.006 2.006 0 01.612.094 1.61 1.61 0 01.507.277l-.386.546a1.562 1.562 0 00-.39-.205 1.178 1.178 0 00-.388-.07.347.347 0 00-.208.052.154.154 0 00-.07.127v.008a.158.158 0 00.022.084.198.198 0 00.076.066.831.831 0 00.147.06c.062.02.14.04.236.061a3.389 3.389 0 01.43.122 1.292 1.292 0 01.328.17.678.678 0 01.207.24.739.739 0 01.071.337v.008a.865.865 0 01-.081.382.82.82 0 01-.229.285 1.032 1.032 0 01-.353.18 1.606 1.606 0 01-.46.061 2.16 2.16 0 01-.71-.116 1.718 1.718 0 01-.593-.346l.43-.514c.277.223.578.335.9.335a.457.457 0 00.236-.05.157.157 0 00.082-.142v-.008a.15.15 0 00-.02-.077.204.204 0 00-.073-.066.753.753 0 00-.143-.062 2.45 2.45 0 00-.233-.062 5.036 5.036 0 01-.413-.113 1.26 1.26 0 01-.331-.16.72.72 0 01-.222-.243.73.73 0 01-.082-.36v-.008a.863.863 0 01.074-.359.794.794 0 01.214-.283 1.007 1.007 0 01.34-.185 1.423 1.423 0 01.448-.066 2.006 2.006 0 01.025 0zm-9.358.025h.742l1.183 2.81h-.825l-.203-.499H8.623l-.198.498h-.81zm2.197.02h.814l.663 1.08.663-1.08h.814v2.79h-.766v-1.602l-.711 1.091h-.016l-.707-1.083v1.593h-.754zm3.469 0h2.235v.658h-1.473v.422h1.334v.61h-1.334v.442h1.493v.658h-2.255zm-5.3.897l-.315.793h.624zm-1.145 5.19h8.014l-4.09 1.348z"/></svg></span><div><strong>Epic Games Launcher</strong><small>vous@exemple.fr <em>Fort</em> <em class="tag">#jeux</em></small></div><span class="mock-acts"><svg viewBox="0 0 24 24"><path d="m12 3 2.8 5.6 6.2.9-4.5 4.4 1 6.1L12 17.1 6.5 20l1-6.1L3 9.5l6.2-.9L12 3Z"/></svg><svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><b>•••</b></span></div>
-              </div>
             </div>
           </div>
         </div>
-        </div>
       </div>
     </section>
 
-    <!-- Bandeau confiance -->
-    <section class="strip">
-      <div class="wrap strip-inner">
-        <div><strong>0</strong><span>compte à créer</span></div>
-        <div><strong><span data-count="100">100</span> %</strong><span>sur votre appareil</span></div>
-        <div><strong>0 €</strong><span>entièrement gratuit</span></div>
-        <div><strong>2</strong><span>systèmes : Windows et Mac</span></div>
+    <!-- Le problème, puis la réponse : le texte s’allume à la lecture -->
+    <section class="statement" aria-label="Pourquoi Clave">
+      <div class="container">
+        <p class="statement-text"><span>Personne ne peut retenir des dizaines de mots de passe solides. Alors on réutilise les mêmes, et une seule fuite suffit à ouvrir plusieurs comptes. Clave crée un mot de passe différent pour chaque compte, s’en souvient et le remplit pour vous.</span></p>
+        <p class="statement-source" data-reveal>Un mot de passe par compte, gardé dans un gestionnaire&nbsp;: c’est la recommandation de <a href="https://www.cybermalveillance.gouv.fr/tous-nos-contenus/bonnes-pratiques/mots-de-passe">Cybermalveillance.gouv.fr</a>, le service public d’assistance aux victimes.</p>
       </div>
     </section>
 
-    <!-- Fonctions -->
-    <section id="fonctions" class="section">
-      <div class="wrap">
-        <div class="section-head reveal">
-          <p class="eyebrow">Fonctionnalités</p>
-          <h2>Tout ce qu'il faut, rien de plus.</h2>
-        </div>
-        <div class="features">
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M9 9.5v1M15 9.5v1M12 9.5V13h-1"/><path d="M8.5 16a5 5 0 0 0 7 0"/></svg></div>
-            <h3>Empreinte ou visage</h3>
-            <p>Ouvrez Clave avec votre empreinte ou votre visage.</p>
-          </article>
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="14" r="8"/><path d="M12 10v4l2.5 2.5M10 2h4M12 2v4"/></svg></div>
-            <h3>Codes de vérification</h3>
-            <p>Les codes à 6 chiffres sont générés directement dans Clave.</p>
-          </article>
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7Z"/><path d="M3.5 12H9l1-2 2 4.5 1.5-3 1 .5h6"/></svg></div>
-            <h3>Santé du coffre</h3>
-            <p>Clave vous signale les mots de passe trop faibles, répétés ou volés.</p>
-          </article>
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><path d="M7 7.5h5"/><path d="m13 14 7 2.6-3 1.1-1.2 3.1Z"/></svg></div>
-            <h3>Remplissage automatique</h3>
-            <p>Vos identifiants se remplissent tout seuls sur les sites.</p>
-          </article>
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg></div>
-            <h3>Partage sécurisé</h3>
-            <p>Envoyez un accès par un lien qui s'efface après lecture.</p>
-          </article>
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg></div>
-            <h3>Import facile</h3>
-            <p>Récupérez vos mots de passe depuis Chrome, Firefox ou un autre gestionnaire.</p>
-          </article>
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m3 3 18 18"/><path d="M10.6 5.1A10 10 0 0 1 12 5c5 0 9 4.5 10 7a12 12 0 0 1-2.4 3.5M6.6 6.6C4.2 8 2.6 10.3 2 12c1 2.5 5 7 10 7a10 10 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg></div>
-            <h3>Invisible aux captures</h3>
-            <p>Clave reste caché lors d'un partage d'écran ou d'une capture.</p>
-          </article>
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14.5v2.5"/></svg></div>
-            <h3>Verrouillage automatique</h3>
-            <p>Le coffre se referme tout seul quand vous vous absentez.</p>
-          </article>
-          <article class="card reveal">
-            <div class="ico"><svg viewBox="0 0 24 24" width="22" height="22" stroke-width="1.8" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="m5.6 5.6 3.6 3.6M14.8 14.8l3.6 3.6M14.8 9.2l3.6-3.6M5.6 18.4l3.6-3.6"/></svg></div>
-            <h3>Kit de secours</h3>
-            <p>Une clé à imprimer pour ne jamais perdre l'accès à votre coffre.</p>
-          </article>
-        </div>
+    <!-- Les bénéfices, carte par carte -->
+    <section class="highlights" id="fonctions">
+      <div class="container">
+        <h2 class="section-title" data-reveal>Ce que Clave fait<br><em>à votre place.</em></h2>
       </div>
-    </section>
 
-    <!-- Sécurité -->
-    <section id="securite" class="section section-dark">
-      <div class="wrap">
-        <div class="section-head reveal">
-          <p class="eyebrow">Sécurité</p>
-          <h2>Vous seul pouvez ouvrir votre coffre.</h2>
-          <p>Même nous, nous ne le pouvons pas. Voici comment, en clair.</p>
-        </div>
-        <ol class="flow">
-          <li class="reveal">
-            <span class="step">01</span>
-            <h3>Un seul mot de passe à retenir</h3>
-            <p>C'est la clé de votre coffre. Clave ne l'enregistre nulle part.</p>
-          </li>
-          <li class="reveal">
-            <span class="step">02</span>
-            <h3>Tout est brouillé sur votre ordinateur</h3>
-            <p>Sans votre clé, le contenu du coffre est illisible pour tout le monde.</p>
-          </li>
-          <li class="reveal">
-            <span class="step">03</span>
-            <h3>Pas de cloud</h3>
-            <p>Vos mots de passe ne quittent jamais l'ordinateur en clair. Clave marche même hors ligne.</p>
-          </li>
-          <li class="reveal">
-            <span class="step">04</span>
-            <h3>Fermé dès que vous partez</h3>
-            <p>Le coffre se verrouille tout seul quand l'ordinateur se met en veille.</p>
-          </li>
-        </ol>
-        <div class="code-side reveal">
-          <p class="code-caption">Ce que verrait un voleur en ouvrant votre coffre :</p>
-          <div class="code-card" aria-hidden="true">
-            <div class="code-head"><i></i><i></i><i></i><span>vault.clave</span></div>
-<pre><code><span class="s">8fKc2LxN0aQ7Zt0m3Vx4pB…</span>
-<span class="s">Jr9wR4hT1eYqLm6sD0uK…</span>
-<span class="s">c3VuZ2xhc3NlcyBvbiE…==</span></code></pre>
-          </div>
-          <details class="tech">
-            <summary>Détails techniques</summary>
-            <ul>
-              <li>Chiffrement AES‑256‑GCM, clé dérivée par PBKDF2‑SHA256 (210 000 itérations).</li>
-              <li>Fuites vérifiées via Have I Been Pwned sans envoyer le mot de passe.</li>
-              <li>Liens de partage chiffrés : la clé reste dans le navigateur.</li>
-            </ul>
-          </details>
-        </div>
-      </div>
-    </section>
-
-    <!-- Extension -->
-    <section id="extension" class="section">
-      <div class="wrap split">
-        <div class="reveal">
-          <p class="eyebrow">Extension de navigateur</p>
-          <h2>Connectez-vous en un clic.</h2>
-          <p>L'extension remplit vos identifiants sur les sites. Elle parle uniquement à Clave, sur votre ordinateur.</p>
-          <ul class="checks">
-            <li>Remplit les formulaires de connexion</li>
-            <li>Enregistre vos nouveaux comptes</li>
-            <li>Ne fait rien si le coffre est verrouillé</li>
-          </ul>
-        </div>
-        <div class="browser reveal" aria-hidden="true">
-          <div class="browser-bar"><i></i><i></i><i></i><div class="url">🔒 github.com/login</div></div>
-          <div class="browser-body">
-            <p class="login-title">Sign in to GitHub</p>
-            <div class="input filled"><span class="typed" data-text="vous@exemple.fr">vous@exemple.fr</span><span class="key-chip">C</span></div>
-            <div class="suggest">
-              <div class="suggest-row"><span class="fav" style="--c:#164c3e">G</span><div><strong>GitHub</strong><small>vous@exemple.fr</small></div></div>
-              <div class="suggest-foot">Clave · rempli depuis votre coffre</div>
+      <div class="gallery" tabindex="0" aria-label="Fonctions de Clave, à faire défiler">
+        <ul class="gallery-track">
+          <li class="card card-gen is-night" data-reveal>
+            <p class="card-caption"><strong>Un mot de passe fort, en un clic.</strong> 20&nbsp;caractères, chiffres et symboles compris. Un nouveau pour chaque compte.</p>
+            <div class="card-visual" aria-hidden="true">
+              <div class="gen">
+                <p class="gen-pass">
+                  <span>q7<i>#</i>Lm2v<i>!</i>R9xT<i>$</i>k4Pz<i>&amp;</i>wE</span>
+                  <span>Vb3<i>!</i>nQ8<i>@</i>hZ2r<i>%</i>Ty6<i>^</i>cK9</span>
+                  <span>h4<i>$</i>Wx9Lq<i>!</i>2Gd<i>#</i>Rm7<i>&amp;</i>pS3</span>
+                </p>
+                <div class="gen-meter"><span></span><span></span><span></span><span></span></div>
+                <p class="gen-meta"><b>Robuste</b> · 20 caractères</p>
+                <div class="gen-actions">
+                  <span class="pill"><svg class="i"><use href="#i-refresh"/></svg>Générer</span>
+                  <span class="pill is-solid"><svg class="i"><use href="#i-copy"/></svg>Copier</span>
+                </div>
+              </div>
             </div>
-            <div class="input">••••••••••••</div>
-            <div class="submit">Sign in</div>
+          </li>
+
+          <li class="card card-otp" data-reveal style="--delay:.08s">
+            <p class="card-caption"><strong>Les codes de vérification, à portée de clic.</strong> Ils s’affichent à côté du mot de passe. Plus besoin de chercher votre téléphone.</p>
+            <div class="card-visual" aria-hidden="true">
+              <div class="otp">
+                <p class="otp-site"><span class="mini-avatar">GI</span>GitHub</p>
+                <p class="otp-code"><span class="totp-code"><span>893 088</span><span>417 562</span></span></p>
+                <div class="otp-meta">
+                  <span class="otp-timer">
+                    <svg viewBox="0 0 36 36"><circle class="otp-track" cx="18" cy="18" r="15"/><circle class="otp-bar" cx="18" cy="18" r="15" pathLength="100"/></svg>
+                    <span class="totp-sec"></span>
+                  </span>
+                  <span class="pill is-soft"><svg class="i"><use href="#i-copy"/></svg>Copier</span>
+                </div>
+              </div>
+            </div>
+          </li>
+
+          <li class="card card-bio is-forest" data-reveal style="--delay:.16s">
+            <p class="card-caption"><strong>Ouvert d’un geste.</strong> Windows Hello ou Touch&nbsp;ID ouvre le coffre, sans taper le mot de passe maître.</p>
+            <div class="card-visual" aria-hidden="true">
+              <div class="bio">
+                <span class="bio-ring">
+                  <svg class="bio-print is-dim"><use href="#i-fingerprint"/></svg>
+                  <svg class="bio-print is-lit"><use href="#i-fingerprint"/></svg>
+                  <i class="bio-scan"></i>
+                </span>
+                <span class="bio-state">
+                  <span class="bio-wait">Posez votre doigt</span>
+                  <span class="bio-ok"><svg class="i"><use href="#i-check"/></svg>Coffre déverrouillé</span>
+                </span>
+              </div>
+            </div>
+          </li>
+
+          <li class="card card-health" data-reveal style="--delay:.24s">
+            <p class="card-caption"><strong>Sachez quoi changer en premier.</strong> Clave signale les mots de passe faibles, réutilisés ou apparus dans une fuite.</p>
+            <div class="card-visual" aria-hidden="true">
+              <div class="health">
+                <div class="health-gauge"><span class="health-score"></span><small>sur 100</small></div>
+                <ul class="health-list">
+                  <li><i class="health-dot is-red"></i>2 mots de passe faibles</li>
+                  <li><i class="health-dot is-amber"></i>1 mot de passe réutilisé</li>
+                  <li><i class="health-dot is-green"></i>Aucune fuite connue</li>
+                </ul>
+              </div>
+            </div>
+          </li>
+
+          <li class="card card-share is-night" data-reveal style="--delay:.32s">
+            <p class="card-caption"><strong>Partagez un accès par lien.</strong> Le lien s’efface après lecture. Le serveur ne voit jamais ce qu’il contient.</p>
+            <div class="card-visual" aria-hidden="true">
+              <div class="share">
+                <p class="share-title"><svg class="i"><use href="#i-link"/></svg>Partager «&nbsp;Wi-Fi maison&nbsp;»</p>
+                <div class="share-row"><span>Expire dans</span><b>24 heures</b></div>
+                <div class="share-row"><span>Ouvertures</span><b>Une seule</b></div>
+                <div class="share-link">
+                  <span class="share-url">…/s/k7Pq2Xw#Rf9xA1vLm3</span>
+                  <span class="share-copied"><svg class="i"><use href="#i-check"/></svg>Copié</span>
+                </div>
+                <p class="share-burn"><svg class="i"><use href="#i-tick-circle"/></svg>Ouvert à 14:02, puis effacé.</p>
+              </div>
+            </div>
+          </li>
+
+          <li class="card card-import" data-reveal style="--delay:.4s">
+            <p class="card-caption"><strong>Gardez vos mots de passe actuels.</strong> Importez-les depuis Chrome, Firefox, Bitwarden, KeePass, 1Password ou LastPass.</p>
+            <div class="card-visual" aria-hidden="true">
+              <div class="import">
+                <ul class="import-sources">
+                  <li style="--n:0">Chrome</li>
+                  <li style="--n:1">Firefox</li>
+                  <li style="--n:2">Bitwarden</li>
+                  <li style="--n:3">KeePass</li>
+                  <li style="--n:4">1Password</li>
+                  <li style="--n:5">LastPass</li>
+                </ul>
+                <div class="import-progress">
+                  <span class="import-bar"><span></span></span>
+                  <p><span class="import-count"></span> accès importés</p>
+                </div>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </div>
+
+      <div class="container gallery-controls">
+        <button class="paddle" type="button" data-dir="-1" aria-label="Fonction précédente"><svg class="i" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+        <button class="paddle" type="button" data-dir="1" aria-label="Fonction suivante"><svg class="i" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+      </div>
+    </section>
+
+    <!-- Extension de navigateur -->
+    <section class="autofill" id="extension">
+      <div class="container autofill-grid">
+        <div class="autofill-copy">
+          <h2 class="section-title" data-reveal>Connectez&#8209;vous<br><em>sans rien taper.</em></h2>
+          <p class="section-lead" data-reveal style="--delay:.08s">Sur une page de connexion, l’extension Clave propose le bon compte. Un clic, et l’identifiant comme le mot de passe sont remplis.</p>
+          <div class="facts" data-reveal style="--delay:.16s">
+            <p><strong>Nouveau compte&#8239;?</strong> Clave propose de l’enregistrer.</p>
+            <p><strong>Coffre verrouillé&#8239;?</strong> L’extension ne remplit rien.</p>
+            <p><strong>Tout reste en local.</strong> L’extension ne parle qu’à l’application installée sur votre ordinateur.</p>
           </div>
+          <p class="fine" data-reveal style="--delay:.24s">Pour Chrome, Edge, Brave et Arc. Le remplissage dans les applications de bureau est en bêta.</p>
+        </div>
+
+        <figure class="browser" data-reveal role="img" aria-label="Une page de connexion : Clave propose le compte enregistré, puis remplit l’adresse e-mail et le mot de passe.">
+          <div class="browser-bar">
+            <span class="browser-dots"><i></i><i></i><i></i></span>
+            <span class="browser-url"><svg class="i"><use href="#i-lock"/></svg>github.com/login</span>
+          </div>
+          <div class="browser-page">
+            <p class="login-title">Connexion</p>
+            <div class="field is-email">
+              <span class="field-label">Adresse e-mail</span>
+              <span class="field-input"><span class="field-value">vous@exemple.fr</span><img class="field-key" src="assets/clave.svg" alt=""></span>
+              <div class="suggest">
+                <div class="suggest-head"><img src="assets/clave.svg" alt="">Clave</div>
+                <div class="suggest-item">
+                  <span class="mini-avatar">GI</span>
+                  <span><strong>GitHub</strong><small>vous@exemple.fr</small></span>
+                  <kbd>Entrée</kbd>
+                </div>
+              </div>
+            </div>
+            <div class="field is-password">
+              <span class="field-label">Mot de passe</span>
+              <span class="field-input"><span class="field-dots">••••••••••••••</span></span>
+            </div>
+            <span class="login-button">Se connecter</span>
+            <p class="filled-badge"><svg class="i"><use href="#i-check"/></svg>Rempli par Clave</p>
+          </div>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Sécurité : toujours de nuit -->
+    <section class="security" id="securite">
+      <div class="container">
+        <header class="section-head is-centered">
+          <h2 class="section-title" data-reveal>Personne ne peut l’ouvrir.<br><em>Pas même nous.</em></h2>
+          <p class="section-lead" data-reveal style="--delay:.08s">Le coffre est chiffré sur votre ordinateur, avec votre mot de passe maître. Clave ne l’enregistre nulle part et ne l’envoie jamais.</p>
+        </header>
+
+        <div class="pillars">
+          <p data-reveal><strong>Illisible sur le disque.</strong> Sans votre mot de passe maître, le fichier du coffre n’est qu’une suite de caractères.</p>
+          <p data-reveal style="--delay:.08s"><strong>Fonctionne hors ligne.</strong> Internet ne sert qu’aux mises à jour, au partage, aux icônes des sites et à la recherche de fuites.</p>
+          <p data-reveal style="--delay:.16s"><strong>Code source public.</strong> Chacun peut vérifier sur <a href="https://github.com/Sch0606/app-mdp">GitHub</a> comment Clave protège vos données.</p>
+        </div>
+
+        <figure class="vault-file" data-reveal>
+          <div class="vault-window">
+            <div class="vault-bar">
+              <span class="vault-dots"><i></i><i></i><i></i></span>
+              <span class="vault-name">passwords.json</span>
+              <span class="vault-state"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg>Chiffré</span>
+            </div>
+<pre class="vault-code" aria-label="Contenu du fichier : un en-tête lisible, puis le coffre chiffré, illisible."><code><span class="t-p">{</span>
+  <span class="t-k">"version"</span><span class="t-p">:</span> <span class="t-n">4</span><span class="t-p">,</span>
+  <span class="t-k">"encrypted"</span><span class="t-p">:</span> <span class="t-n">true</span><span class="t-p">,</span>
+  <span class="t-k">"format"</span><span class="t-p">:</span> <span class="t-s">"clave-vault"</span><span class="t-p">,</span>
+  <span class="t-k">"cipher"</span><span class="t-p">:</span> <span class="t-s">"AES-256-GCM"</span><span class="t-p">,</span>
+  <span class="t-k">"payload"</span><span class="t-p">:</span> <span class="t-s">"</span><span class="vault-payload"><span>ehVFiq5qZmP9YGLEs5/rYXRu245G7mmI/Ythl0NVTnnz9p5cpeqi0tZgnRvAY6AvbOcDJ1smPpjFdGZLGjnkOdi/hjS8qkK/dAjorNxeQ3l0XKbyrR2MAnVtr12P56uokg5WsiP84Uqihmh7YaNi+cQSg2FlyK4uE21vEduD6UdpeAYYRevkok+cXAeGAK5o4rbGJYjzehVFiq5qZmP9YGLEs5/rYXRu245G7mmI/Ythl0NVTnnz9p5cpeqi0tZgnRvAY6AvbOcDJ1smPpjFdGZLGjnkOdi/hjS8qkK/dAjorNxeQ3l0XKbyrR2MAnVtr12P56uokg5WsiP84Uqihmh7YaNi+cQSg2FlyK4uE21vEduD6UdpeAYYRevkok+cXAeGAK5o4rbGJYjz</span></span><span class="t-s">"</span>
+<span class="t-p">}</span></code></pre>
+          </div>
+          <figcaption>Le fichier du coffre, tel qu’il est enregistré sur votre disque. Sans le mot de passe maître, c’est tout ce qu’on peut en lire.</figcaption>
+        </figure>
+
+        <h3 class="specs-title" data-reveal>Sous le capot.</h3>
+        <dl class="specs">
+          <div data-reveal>
+            <dt>Chiffrement du coffre</dt>
+            <dd>AES&#8209;256&#8209;GCM, authentifié</dd>
+          </div>
+          <div data-reveal style="--delay:.06s">
+            <dt>Dérivation de la clé</dt>
+            <dd>PBKDF2&#8209;HMAC&#8209;SHA256, 600&#8239;000 itérations</dd>
+          </div>
+          <div data-reveal style="--delay:.12s">
+            <dt>Recherche de fuites</dt>
+            <dd>Have I Been Pwned, par k&#8209;anonymat&nbsp;: seuls 5 caractères d’une empreinte du mot de passe sont envoyés.</dd>
+          </div>
+          <div data-reveal>
+            <dt>Connexions réseau</dt>
+            <dd>Échange de clés hybride post&#8209;quantique, X25519 et ML&#8209;KEM&#8209;768</dd>
+          </div>
+          <div data-reveal style="--delay:.06s">
+            <dt>Partage</dt>
+            <dd>Chiffré dans l’application. La clé reste dans le lien, le serveur ne la reçoit jamais.</dd>
+          </div>
+          <div data-reveal style="--delay:.12s">
+            <dt>Mises à jour</dt>
+            <dd>Signées, puis vérifiées avant l’installation.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <!-- Les imprévus : une réponse concrète à chaque inquiétude -->
+    <section class="extras">
+      <div class="container">
+        <h2 class="section-title" data-reveal>Prévu pour<br><em>les imprévus.</em></h2>
+        <ul class="tiles">
+          <li class="tile" data-reveal>
+            <p class="tile-caption"><strong>Mot de passe maître oublié&#8239;?</strong> Le kit de secours, imprimé à la création du coffre, permet d’en choisir un nouveau.</p>
+            <div class="tile-visual" aria-hidden="true">
+              <div class="kit">
+                <p class="kit-head"><img src="assets/clave.svg" alt="">Kit de secours</p>
+                <p class="kit-label">Clé de récupération</p>
+                <p class="kit-code">K7QD 2MXF 9RTW P4LZ</p>
+                <span class="kit-lines"><i></i><i></i><i></i></span>
+              </div>
+            </div>
+          </li>
+          <li class="tile" data-reveal style="--delay:.06s">
+            <p class="tile-caption"><strong>Supprimé par erreur&#8239;?</strong> La corbeille garde chaque accès pendant 30&nbsp;jours.</p>
+            <div class="tile-visual" aria-hidden="true">
+              <p class="figure">30<small>jours</small></p>
+            </div>
+          </li>
+          <li class="tile" data-reveal style="--delay:.12s">
+            <p class="tile-caption"><strong>Vous vous absentez&#8239;?</strong> Le coffre se referme à la mise en veille, ou après 5&nbsp;minutes sans activité.</p>
+            <div class="tile-visual" aria-hidden="true">
+              <p class="figure">5<small>min</small></p>
+            </div>
+          </li>
+          <li class="tile" data-reveal>
+            <p class="tile-caption"><strong>Écran partagé&#8239;?</strong> La fenêtre de Clave n’apparaît ni dans les captures ni dans les visioconférences.</p>
+            <div class="tile-visual" aria-hidden="true">
+              <div class="screen">
+                <p class="screen-bar"><i></i>Vous partagez votre écran</p>
+                <div class="screen-desk">
+                  <span class="screen-win"><i></i><i></i><i></i></span>
+                  <span class="screen-win is-hidden">Fenêtre masquée</span>
+                </div>
+              </div>
+            </div>
+          </li>
+          <li class="tile" data-reveal style="--delay:.06s">
+            <p class="tile-caption"><strong>Modification regrettée&#8239;?</strong> L’historique garde les anciennes versions, prêtes à être restaurées.</p>
+            <div class="tile-visual" aria-hidden="true">
+              <ol class="versions">
+                <li><b>Aujourd’hui, 14:35</b><span>Mot de passe modifié</span></li>
+                <li class="is-picked"><b>8 décembre</b><span>Version précédente</span><em>Restaurer</em></li>
+                <li><b>2 septembre</b><span>Accès créé</span></li>
+              </ol>
+            </div>
+          </li>
+          <li class="tile" data-reveal style="--delay:.12s">
+            <p class="tile-caption"><strong>Pressé&#8239;?</strong> Ctrl&nbsp;K retrouve n’importe quel accès. Sur Mac, c’est ⌘&nbsp;K.</p>
+            <div class="tile-visual" aria-hidden="true">
+              <div class="shortcut">
+                <span class="key is-flat is-label is-wide"><b>Ctrl</b></span>
+                <span class="key is-flat is-label is-mint"><b>K</b></span>
+              </div>
+            </div>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Questions : les objections, une par une -->
+    <section class="faq" id="faq">
+      <div class="container">
+        <h2 class="section-title" data-reveal>Questions fréquentes.</h2>
+        <div class="faq-list" data-reveal style="--delay:.06s">
+          <details>
+            <summary>Clave est-il vraiment gratuit&#8239;?</summary>
+            <p>Oui, entièrement. Il n’y a ni abonnement, ni version payante, ni publicité. Clave est un projet étudiant dont le code source est public.</p>
+          </details>
+          <details>
+            <summary>Et si j’oublie mon mot de passe maître&#8239;?</summary>
+            <p>Le kit de secours, imprimé à la création du coffre, permet d’en choisir un nouveau. Sans lui, personne ne peut rouvrir le coffre, pas même nous.</p>
+          </details>
+          <details>
+            <summary>Et si mon ordinateur tombe en panne&#8239;?</summary>
+            <p>Faites une sauvegarde depuis les paramètres, sur une clé USB ou un autre disque. Elle est protégée par un mot de passe et se restaure sur tout ordinateur équipé de Clave.</p>
+          </details>
+          <details>
+            <summary>Mes mots de passe passent-ils par Internet&#8239;?</summary>
+            <p>Non. Le coffre ne quitte pas votre ordinateur. La recherche de fuites n’envoie que 5 caractères d’une empreinte, jamais le mot de passe, et un accès partagé est chiffré avant l’envoi.</p>
+          </details>
+          <details>
+            <summary>Comment passer de mon navigateur à Clave&#8239;?</summary>
+            <p>Exportez vos mots de passe depuis Chrome, Edge ou Firefox, puis importez le fichier dans Clave. Supprimez ensuite le fichier exporté&nbsp;: il n’est pas chiffré.</p>
+          </details>
+          <details>
+            <summary>Quels navigateurs sont compatibles&#8239;?</summary>
+            <p>Chrome, Edge, Brave et Arc, avec l’extension Clave. Sans extension, un clic dans Clave copie l’identifiant ou le mot de passe.</p>
+          </details>
         </div>
       </div>
     </section>
 
-    <!-- Téléchargement -->
-    <section id="telecharger" class="section download">
-      <div class="wrap">
-        <div class="download-card reveal">
-          <img src="assets/icon.png" alt="" width="72" height="72">
-          <h2>Prêt à essayer ?</h2>
-          <p>Gratuit, avec mises à jour automatiques.</p>
-          <div class="os-row">
-            <a class="os" data-os="windows" href="https://github.com/Sch0606/app-mdp/releases/download/v0.3.1/Clave_0.3.1_x64-setup.exe" download>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M3 5.5 10.5 4.4v7.1H3zm8.5-1.2L21 3v8.5h-9.5zM3 12.5h7.5v7.1L3 18.5zm8.5 0H21V21l-9.5-1.3z"/></svg>
-              <span><strong>Windows</strong><small>Windows 10 et 11 · 64 bits</small></span>
-            </a>
-            <a class="os" data-os="mac" href="https://github.com/Sch0606/app-mdp/releases/download/v0.3.1/Clave_0.3.1_universal.dmg" download>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path class="fill" d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8s2 .8 3.4.8c1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9-.1 0-2.7-1-2.7-4.1zM13.9 5c.7-.9 1.2-2 1.1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3-1.5z"/></svg>
-              <span><strong>macOS</strong><small>Apple Silicon et Intel</small></span>
-            </a>
-          </div>
-          <p class="fine">Toutes les <a href="https://github.com/Sch0606/app-mdp/releases">versions</a> et le <a id="changelog-link" href="https://github.com/Sch0606/app-mdp/releases/tag/v0.3.1">journal des modifications</a> sur GitHub.</p>
-        </div>
+    <!-- Téléchargement : la signature de la campagne -->
+    <section class="download" id="telecharger">
+      <div class="keys is-outro" aria-hidden="true">
+        <span class="key k6 is-mint"><svg><use href="#i-asterisk"/></svg></span>
+        <span class="key k7"><svg><use href="#i-asterisk"/></svg></span>
+        <span class="key k8 is-dark"><svg><use href="#i-asterisk"/></svg></span>
       </div>
-    </section>
-
-    <!-- FAQ -->
-    <section id="faq" class="section">
-      <div class="wrap narrow">
-        <div class="section-head reveal">
-          <p class="eyebrow">Questions</p>
-          <h2>Bon à savoir</h2>
+      <div class="container">
+        <img class="download-icon" src="assets/clave.svg" width="112" height="112" alt="" data-reveal>
+        <h2 class="section-title" data-reveal style="--delay:.06s">Vos mots de passe<br>restent <em>chez vous.</em></h2>
+        <p class="section-lead" data-reveal style="--delay:.12s">Gratuit, sans abonnement et sans compte à créer.</p>
+        <div class="download-actions" data-reveal style="--delay:.18s">
+          <a class="button" data-os="windows" href="https://github.com/Sch0606/app-mdp/releases/download/v0.3.6/Clave_0.3.6_x64-setup.exe">Télécharger pour Windows</a>
+          <a class="button is-secondary" data-os="mac" href="https://github.com/Sch0606/app-mdp/releases/download/v0.3.6/Clave_0.3.6_universal.dmg">Télécharger pour macOS</a>
         </div>
-        <div class="faq">
-          <details class="reveal">
-            <summary>Où sont stockées mes données ?</summary>
-            <p>Uniquement sur votre ordinateur, dans un fichier verrouillé. Vous pouvez le copier sur une clé USB : il reste protégé.</p>
-          </details>
-          <details class="reveal">
-            <summary>Que se passe-t-il si j'oublie mon mot de passe maître ?</summary>
-            <p>Utilisez votre kit de secours, créé avec le coffre. Sans lui, personne ne peut rouvrir le coffre, pas même nous.</p>
-          </details>
-          <details class="reveal">
-            <summary>Puis-je importer mes mots de passe existants ?</summary>
-            <p>Oui : depuis Chrome, Firefox, Bitwarden, KeePass, 1Password ou LastPass.</p>
-          </details>
-          <details class="reveal">
-            <summary>Clave fonctionne-t-il sans connexion Internet ?</summary>
-            <p>Oui. Internet sert seulement aux options : mises à jour, partage et vérification des fuites.</p>
-          </details>
-          <details class="reveal">
-            <summary>Quels navigateurs sont compatibles ?</summary>
-            <p>Chrome, Edge, Brave et Arc.</p>
-          </details>
-        </div>
+        <p class="download-req" data-reveal style="--delay:.24s">Windows 10 et 11, 64 bits · macOS 10.15 ou ultérieur, Apple Silicon et Intel</p>
+        <p class="download-fine"><span data-version>Version 0.3.6</span><a class="link-more" id="changelog-link" href="https://github.com/Sch0606/app-mdp/releases/tag/v0.3.6">Nouveautés</a><a class="link-more" href="https://github.com/Sch0606/app-mdp/releases">Toutes les versions</a></p>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <div class="wrap footer-inner">
-      <a class="brand" href="#top"><img src="assets/icon.png" alt="" width="24" height="24"><span>Clave</span></a>
-      <p>Projet SAE · Gestionnaire de mots de passe local.</p>
-      <nav class="footer-links" aria-label="Liens GitHub">
-        <a href="https://github.com/Sch0606/app-mdp">Code source</a>
-        <a href="https://github.com/Sch0606/app-mdp/releases">Versions</a>
-        <a href="https://github.com/Sch0606">GitHub</a>
-      </nav>
+    <div class="container">
+      <div class="footer-bar">
+        <a class="brand" href="#top"><img src="assets/clave.svg" width="22" height="22" alt="">Clave</a>
+        <nav class="footer-links" aria-label="Liens du projet">
+          <a href="https://github.com/Sch0606/app-mdp">Code source</a>
+          <a href="https://github.com/Sch0606/app-mdp/releases">Versions</a>
+          <a href="https://github.com/Sch0606/app-mdp/issues">Signaler un problème</a>
+        </nav>
+      </div>
+      <p class="footer-legal">Windows et Windows Hello sont des marques de Microsoft Corporation. macOS, Mac et Touch&nbsp;ID sont des marques d’Apple Inc. Chrome est une marque de Google LLC. Les autres noms cités appartiennent à leurs propriétaires respectifs. Clave est un projet étudiant (SAE) au code source ouvert.</p>
     </div>
   </footer>
 
-  <script src="script.js?v=4"></script>
+  <script src="script.js?v=7" defer></script>
 </body>
 </html>
