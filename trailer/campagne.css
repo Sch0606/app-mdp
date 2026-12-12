@@ -1,0 +1,155 @@
+/* Identité, scènes d’usage et offre */
+#identite { color: var(--ivoire); perspective: 1800px }
+#cadran { position: absolute; inset: 0; color: var(--menthe) }
+#apparition {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 48px;
+}
+#apparition img { filter: drop-shadow(0 26px 30px #00140e55) }
+#apparition h2 { font-size: 246px; padding-bottom: 20px; letter-spacing: -.077em; overflow: hidden }
+#apparition h2 span { display: inline-block }
+.icone-coffre { position: absolute; top: 24px; left: 20px; width: 31px; border-radius: 8px }
+#reflet {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 20%, #dcfff508 33%, #f5fffb20 50%, #b4ffe709 55%, transparent 65%);
+}
+#extension { perspective: 2100px }
+#accroche { position: absolute; left: 105px; top: 327px }
+#accroche h2 { font-size: 111px }
+#accroche p { font-size: 47px; margin-top: 56px; line-height: 1.15; letter-spacing: -.047em; color: #426057 }
+#web {
+  position: absolute;
+  width: 810px;
+  height: 714px;
+  left: 993px;
+  top: 183px;
+  perspective: 2000px;
+}
+#navigateur {
+  width: 100%;
+  height: 100%;
+  background: white;
+  box-shadow: var(--ombre), 0 0 0 1px #16392f16;
+  border-radius: 38px;
+}
+.barre-web {
+  height: 112px;
+  border-bottom: 2px solid #e6ece9;
+  background: #f6f9f8;
+  border-radius: 38px 38px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 40px;
+  color: #496259;
+}
+.points { display: flex; gap: 10px }
+.points i { width: 17px; height: 17px; background: #b6c8c0; border-radius: 50% }
+.url { display: flex; gap: 14px; align-items: center; justify-content: center; margin-left: -30px; padding: 12px; width: 445px; background: #e7eeeb; font-size: 27px; letter-spacing: -.025em; border-radius: 17px }
+.formulaire {
+  position: relative;
+  margin: 60px 90px;
+  letter-spacing: -.03em;
+}
+.formulaire h3 { font-weight: 600; font-size: 57px; letter-spacing: -.059em; margin-bottom: 40px }
+.champ, .soumettre {
+  position: relative;
+  height: 95px;
+  border-radius: 21px;
+  display: flex;
+  align-items: center;
+  padding: 0 32px;
+  font-size: 35px;
+  color: #718179;
+  letter-spacing: -.03em;
+}
+.champ { border: 2px solid #dce5e1; margin-bottom: 24px }
+.champ b { position: absolute; display: flex; gap: 10px; align-items: center; color: var(--encre); font-weight: 400 }
+#secret i { width: 14px; height: 14px; border-radius: 50%; background: var(--encre) }
+.soumettre {
+  justify-content: center;
+  margin-top: 40px;
+  color: white;
+  background: var(--foret);
+  font-weight: 600;
+}
+.soumettre svg { position: absolute }
+#suggestion {
+  position: absolute;
+  width: 640px;
+  left: 5px;
+  top: 221px;
+  border-radius: 30px;
+  color: var(--ivoire);
+  background: #111f1c;
+  box-shadow: var(--ombre);
+  padding: 20px;
+  font-size: 29px;
+  transform-origin: 50% 0;
+}
+#suggestion > div { display: flex; align-items: center; gap: 20px; padding: 4px 8px 19px }
+#suggestion .choix {
+  padding: 18px;
+  border-radius: 19px;
+  background: #253630;
+  font-size: 34px;
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -.04em;
+}
+.choix strong { width: 76px; height: 76px; font-size: 28px; background: #33534a; color: var(--menthe); display: grid; place-items: center; border-radius: 21px }
+.choix small { display: block; font-size: 27px; letter-spacing: -.02em; color: #c1d9cf; font-weight: 400 }
+.choix i { margin-left: auto; font-size: 52px; font-style: normal; color: var(--menthe); padding: 0 14px }
+#curseur { position: absolute; top: 0; left: 0; filter: drop-shadow(0 6px 6px #0005); transform-origin: 5px 5px }
+#clic { position: absolute; top: -47px; left: -47px; width: 104px; height: 104px; border: 4px solid var(--menthe); border-radius: 50% }
+#partage { color: var(--ivoire); text-align: center }
+#partage h2 { position: absolute; width: 100%; top: 169px; font-size: 109px }
+#partage em { color: var(--menthe) }
+#trajet { position: absolute; top: 325px; width: 100%; height: 620px; perspective: 2000px }
+#transfert { position: absolute; inset: 0 }
+.correspondant {
+  position: absolute;
+  top: 201px;
+  width: 218px;
+  height: 218px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg,#7ce8c02b,#0e2e25ba);
+  box-shadow: var(--ombre-foncee), inset 0 0 0 2px #adf9df40;
+  border-radius: 62px;
+  color: var(--menthe);
+}
+.expediteur { left: 174px }
+.destinataire { right: 174px }
+.destinataire svg { position: absolute }
+#tarif { text-align: center; perspective: 1500px }
+#tarif h2 { display: flex; justify-content: center; align-items: center; gap: 34px; font-size: 405px; line-height: 1; letter-spacing: -.08em; margin-top: 243px; padding-right: 28px }
+#tarif h2 span + span { font-size: .73em; color: var(--foret) }
+#tarif p { font-size: 76px; font-weight: 600; letter-spacing: -.06em; margin-top: 39px }
+#signature #marque { top: 227px }
+#signature #marque img { width: 254px; height: 254px; margin: 0 17px }
+#signature h2 { top: 563px; font-size: 69px }
+#signature p {
+  top: 738px;
+  left: 50%;
+  margin-left: -375px;
+  width: 750px;
+  height: 106px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  background: var(--foret);
+  color: white;
+  border-radius: 64px;
+  font-size: 41px;
+  font-weight: 600;
+  letter-spacing: -.04em;
+  box-shadow: 0 24px 44px -24px #0e4f3fb3;
+}
+#systemes { position: absolute; width: 100%; top: 884px; color: #446056; font-size: 35px; letter-spacing: -.03em }

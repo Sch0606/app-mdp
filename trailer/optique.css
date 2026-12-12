@@ -1,0 +1,78 @@
+/* Dessin en UHD et grille typographique en points de composition. */
+#ondes, #touches { width: 1920px; height: 1080px; opacity: 1 }
+#transfert { width: 1920px; height: 620px }
+#film {
+  --ivoire: #f9fcfb;
+  --encre: #09241e;
+  --foret: #076451;
+  --menthe: #92f7d1;
+  --nuit: #021b16;
+  --ombre: 0 64px 105px -32px #042c2336, 0 21px 31px -23px #00261c3d;
+}
+#studio, #sante {
+  background:
+    radial-gradient(ellipse 75% 100% at 20% 27%, #fff 1%, transparent 98%),
+    radial-gradient(ellipse 50% 77% at 112% 83%, #9acfb9a6, transparent),
+    linear-gradient(148deg,#e7edea 4%,#f7faf9 41%,#e0efe8 75%,#cde4dc);
+}
+#studio::before, #sante::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 89% 103% at 8% -64%,transparent 89%,#e8f4ee66 99.5%,#fff9 99.9%,transparent),
+    radial-gradient(ellipse 84% 98% at 113% 145%,transparent 93%,#c9e2d875 99%,#faffff8f 99.95%,transparent),
+    radial-gradient(ellipse 77% 94% at 113% 145%,transparent 93%,#c9e2d875 99%,#faffff8f 99.95%,transparent);
+}
+#macro { position: absolute; left: 854px; top: 267px }
+#scanner { position: absolute; left: 854px; top: 267px; height: 62px; width: 595px; opacity: 0; background: linear-gradient(105deg,transparent 30%,#7ef9cb15 49%,#b5ffe116 50%,transparent 59%) }
+#liseret {
+  opacity: 0;
+  position: absolute;
+  width: 1529px;
+  height: 817px;
+  left: 195.5px;
+  top: 222.5px;
+  border-radius: 37px;
+  background: linear-gradient(133deg,#93bfb2,#34443f 7%,#9fb5ad 16%,#373f3d 30%,#263835 66%,#b1cbc5 82%,#253532 94%,#9ba6a2);
+  box-shadow: inset 0 0 0 2px #e2fff640, inset 0 -7px 6px #000b, 0 48px 104px -14px #0009;
+}
+.signe-anime { display: block; flex-shrink: 0; transform-origin: center; overflow: visible }
+#local,#copier,#creation h2,#partage h2 { display: flex; justify-content: center; align-items: center; gap: .26em }
+#local { font-size: 80px; top: 65px }
+#serrure { width: 1.04em; height: 1.04em }
+#copier { margin-top: 186px; font-size: 122px }
+#double { width: .89em; height: .89em }
+#confirmation { top: 756px; font-size: 44px }
+#analyse { top: 260px }
+#analyse #coeur { margin: 0 0 36px -5px; width: 142px; height: 142px }
+#accroche { top: 223px }
+#saisie { width: 153px; height: 153px; margin: 0 0 30px -6px }
+#accroche p { font-size: 43px; margin-top: 43px; line-height: 1.2; letter-spacing: -.037em }
+#creation h2 { font-size: 103px; margin-top: 127px }
+#chaine { top: 351px }
+#chaine .signe { text-shadow: 0 0 24px #69e4b75c }
+#options { top: 641px; box-shadow: var(--ombre-foncee),0 0 0 7px #c6ffeb30 }
+#partage h2 { font-size: 106px; top: 167px }
+#maillons,#minuteur { width: 1.1em; height: 1.1em }
+#partage .correspondant { background: linear-gradient(140deg,#164839,#05201e); box-shadow: 0 28px 64px -17px #0009, inset 0 0 0 2px #bcffe045, inset 0 1px 5px #c5ffeb45 }
+#promesse h2 { font-size: 137px }
+em {
+  --ton: var(--foret);
+  --reflexion: #27ac88;
+  background: linear-gradient(109deg,var(--ton) 35%,var(--reflexion) 49%,var(--ton) 64%) 0% 50% / 350% 100%;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  padding-right: .04em;
+}
+#produit em,#creation em,#partage em { --ton: var(--menthe); --reflexion: #f6fff8 }
+#marque img { border-radius: 25% }
+#signature p { top: 756px; font-size: 43px; background: none; box-shadow: none; color: var(--foret) }
+#signature p svg { width: 43px; height: 43px }
+#systemes { top: 861px; letter-spacing: -.02em }
+#signature h2 { font-size: 73px }
+#signature #marque { top: 230px; left: 500px; gap: 32px }
+#signature #marque img { margin-top: 0 }
+@media (prefers-reduced-motion: reduce) {
+  #ondes { display: none }
+}

@@ -1,0 +1,144 @@
+@font-face {
+  font-family: Geist;
+  src: url("assets/geist-sans-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+}
+@font-face {
+  font-family: Geist;
+  src: url("assets/geist-sans-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+}
+:root {
+  --ivoire: #eff6f2;
+  --encre: #0c2923;
+  --foret: #15644e;
+  --menthe: #90e8c8;
+  --nuit: #071d19;
+  --carte: #f2f4f3;
+  --ombre: 0 42px 95px -28px #052d2544, 0 12px 25px -14px #00261c26;
+  --ombre-foncee: 0 48px 98px -18px #01151099, 0 14px 36px #00151138;
+  --rayon: 30px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box }
+body, #film {
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  position: relative;
+  background: var(--ivoire);
+  font-family: Geist, sans-serif;
+  color: var(--encre);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+section, #studio, #nuit, #halo, #ondes, #touches { position: absolute; inset: 0 }
+section { visibility: hidden }
+#studio, #sante {
+  background:
+    radial-gradient(ellipse at 87% 109%, #a8dac95e, transparent 53%),
+    radial-gradient(ellipse at 29% 14%, #fcfefb, transparent 77%),
+    linear-gradient(135deg,#f3f8f6,#d5e5dd);
+}
+#nuit { background: var(--nuit); overflow: hidden }
+#halo {
+  background:
+    radial-gradient(ellipse 52% 56% at 20% 65%, #418573, transparent 100%),
+    radial-gradient(ellipse at 87% 90%, #145c4e, transparent 67%),
+    radial-gradient(ellipse at 60% 0%, #174037, transparent 65%);
+}
+#ondes { opacity: .43 }
+h1, h2, strong { font-weight: 600; line-height: 1.035; letter-spacing: -.061em; word-spacing: .023em }
+em { color: var(--foret); font-style: normal }
+.ligne { display: block; overflow: hidden; white-space: nowrap; padding: .08em .12em .12em; margin: -.08em -.12em -.12em }
+.ligne > * { display: block }
+#question, #signature, #solution, #produit, #creation { text-align: center }
+#question { display: grid; place-items: center }
+#question h1 { font-size: 154px; transform: translateY(-13px) }
+#question .ligne:first-child { color: var(--foret) }
+#solution h2 { font-size: 143px; margin-top: 673px }
+#produit, #creation { color: var(--ivoire) }
+#produit em, #creation em { color: var(--menthe) }
+#local { font-size: 88px; position: absolute; width: 100%; top: 82px }
+#camera { position: absolute; inset: 0; perspective: 3200px }
+#fenetre {
+  position: absolute;
+  width: 1512px;
+  height: 800px;
+  left: 204px;
+  top: 231px;
+  overflow: hidden;
+  border-radius: var(--rayon);
+  background: var(--nuit);
+  box-shadow: var(--ombre-foncee), 0 0 0 2px #ddffee44;
+  transform-origin: 50% 50%;
+}
+#coffre, #survol, #validation, #souris, #onde-clic { position: absolute; display: block; top: 0; left: 0 }
+#survol, #validation { left: 1404px; top: 281px; border-radius: 9px }
+#survol { background: #d3fff51c; width: 34px; height: 34px }
+#onde-clic { left: 1396px; top: 273px; border-radius: 50%; width: 50px; height: 50px; border: 1.7px solid var(--menthe) }
+#souris { filter: drop-shadow(0 3px 4px #0006); transform-origin: 6px 6px }
+#copier { font-size: 118px; margin-top: 214px }
+#confirmation {
+  position: absolute;
+  top: 796px;
+  width: 100%;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  font-size: 38px;
+  letter-spacing: -.033em;
+  color: var(--menthe);
+}
+#analyse { position: absolute; left: 105px; top: 290px }
+#analyse svg { color: var(--foret); margin: 0 0 43px 3px }
+#analyse h2 { font-size: 107px }
+#analyse h2 > span:nth-child(n+3) { position: absolute; left: 0 }
+#alertes { position: absolute; top: 352px; left: 863px; perspective: 2500px; width: 945px; height: 358px }
+#alertes img { position: absolute; top: 0; left: 0; border-radius: 26px; box-shadow: var(--ombre) }
+#creation h2 { font-size: 99px; margin-top: 152px }
+#chaine {
+  position: absolute;
+  top: 343px;
+  height: 188px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  font-size: 106px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+#chaine span { position: absolute; width: 82px }
+#chaine .signe { color: var(--menthe) }
+#options {
+  position: absolute;
+  top: 617px;
+  left: 380px;
+  width: 1160px;
+  height: 271px;
+  background: var(--carte);
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow: var(--ombre-foncee);
+}
+#options img { position: absolute; left: 0; top: 0 }
+#jauge { position: absolute; top: 129px; left: 82px; height: 14px; width: 995px; background: #e8edeb; border-radius: 8px; overflow: hidden }
+#jauge div { height: 100%; background: #5a9886; transform-origin: left center; transform: scaleX(.071429) }
+#index {
+  position: absolute;
+  top: 196px;
+  left: 33px;
+  width: 269px;
+  height: 53px;
+  border: 3px solid var(--foret);
+  border-radius: 18px;
+}
+#promesse h2 { position: absolute; left: 841px; top: 388px; font-size: 141px }
+#marque { position: absolute; left: 494px; top: 291px; height: 288px; display: flex; align-items: center; gap: 38px }
+#marque strong { font-size: 240px; letter-spacing: -.077em; padding-bottom: 17px }
+#signature h2 { position: absolute; width: 100%; top: 657px; font-size: 65px; letter-spacing: -.05em }
+#signature p { position: absolute; width: 100%; top: 785px; font-size: 39px; color: #466058; letter-spacing: -.026em }
+@media (prefers-reduced-motion: reduce) {
+  #ondes { display: none }
+}

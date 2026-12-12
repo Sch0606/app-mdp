@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920,height=1080">
+  <title>Clave — Un seul à retenir</title>
+  <link rel="stylesheet" href="film.css">
+  <link rel="stylesheet" href="campagne.css">
+  <link rel="stylesheet" href="optique.css">
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+</head>
+<body>
+  <main id="film" data-composition-id="clave" data-width="1920" data-height="1080" data-start="0" data-duration="46" data-fps="60">
+    <div id="studio"></div>
+    <div id="nuit">
+      <canvas id="ondes" width="3840" height="2160" aria-hidden="true"></canvas>
+    </div>
+
+    <canvas id="touches" width="3840" height="2160" aria-hidden="true"></canvas>
+    <section id="question" class="clip" data-start="0" data-duration="3.42" data-track-index="1">
+      <h1><span class="ligne"><span>Trop de</span></span><span class="ligne"><span>mots de passe&#8239;?</span></span></h1>
+    </section>
+    <section id="solution" class="clip" data-start="3.05" data-duration="3.1" data-track-index="2">
+      <h2><span class="ligne"><span>Un seul <em>à retenir.</em></span></span></h2>
+    </section>
+
+    <section id="identite" class="clip" data-start="5.45" data-duration="2.65" data-track-index="9">
+      <svg id="cadran" width="1920" height="1080" viewBox="-960 -540 1920 1080" fill="none" aria-hidden="true">
+        <g id="traces" stroke="currentColor"></g>
+        <circle id="aiguille" r="671" stroke="currentColor" stroke-linecap="round" stroke-width="4" stroke-dasharray="260 790"/>
+      </svg>
+      <div id="apparition"><img width="260" height="260" src="assets/clave.svg" alt=""><h2><span>C</span><span>l</span><span>a</span><span>v</span><span>e</span></h2></div>
+    </section>
+    <section id="produit" class="clip" data-start="7.6" data-duration="8.1" data-track-index="3">
+      <h2 id="local"><span class="ligne"><span>Votre coffre chiffré. <em>Sur votre ordinateur.</em></span></span></h2>
+      <div id="camera">
+        <div id="liseret"></div>
+        <div id="fenetre">
+          <img id="coffre" src="assets/coffre.png" alt="Coffre de démonstration de Clave avec la fiche GitHub" width="1512" height="800">
+          <img id="macro" src="assets/macro.png" alt="" width="595" height="62">
+          <img class="icone-coffre" src="assets/clave.svg" alt="">
+          <div id="reflet"></div>
+          <div id="scanner"></div>
+          <div id="survol"></div>
+          <img id="validation" src="assets/copie.png" alt="Copié" width="34" height="34">
+          <div id="onde-clic"></div>
+        </div>
+        <svg id="souris" viewBox="0 0 38 44" width="70" height="81" aria-hidden="true">
+            <path id="fleche" d="M4 3 Q3 2 3 5 L4 35 Q4 38 7 36 L14.4 29 L20 40 Q21 42 23 41 L27 39 Q29 38 28 36 L22 25 L33 24 Q36 24 34 21Z" stroke="var(--encre)" stroke-width="2.2" fill="white" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <h2 id="copier"><span class="ligne"><span>Un clic pour <em>copier.</em></span></span></h2>
+      <div id="confirmation">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" width="38" height="38"><path d="m5 12 4 4 10-10" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Mot de passe copié.
+      </div>
+    </section>
+
+    <section id="sante" class="clip" data-start="15" data-duration="4.85" data-track-index="4">
+      <div id="analyse">
+        <div id="bilan"></div>
+        <h2><span class="ligne"><span>Repérez les</span></span><span class="ligne"><span>mots de passe</span></span>
+          <span id="faible" class="ligne"><em>faibles.</em></span><span id="reutilise" class="ligne"><em>réutilisés.</em></span>
+        </h2>
+      </div>
+      <div id="alertes">
+        <img id="carte-b" src="assets/reutilises.png" alt="Deux mots de passe réutilisés dans le coffre de démo" width="945">
+        <img id="carte-a" src="assets/faibles.png" alt="Deux mots de passe faibles dans le coffre de démo" width="945">
+      </div>
+    </section>
+
+    <section id="creation" class="clip" data-start="19.25" data-duration="5.05" data-track-index="5">
+      <h2><span class="ligne"><span>Créez un mot de passe <em>fort.</em></span></span></h2>
+      <div id="chaine" aria-label="Exemple fictif de mot de passe"></div>
+      <div id="options">
+        <img id="court" src="assets/longueur12.png" alt="12 caractères" width="1160">
+        <img id="moyen" src="assets/longueur20.png" alt="20 caractères" width="1160">
+        <img id="long" src="assets/longueur32.png" alt="32 caractères" width="1160">
+        <div id="jauge"><div></div></div>
+        <div id="index"></div>
+      </div>
+    </section>
+
+    <section id="extension" class="clip" data-start="23.6" data-duration="6.8" data-track-index="10">
+      <div id="accroche">
+        <h2><span class="ligne"><span>Connectez-vous</span></span><span class="ligne"><em>sans rien taper.</em></span></h2>
+        <p>Avec l’extension Clave<br>pour Chrome et Edge.</p>
+      </div>
+      <div id="web">
+        <div id="navigateur">
+          <div class="barre-web">
+            <div class="points"><i></i><i></i><i></i></div>
+            <div class="url"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>studio.example</div>
+            <img src="assets/clave.svg" alt="Clave" width="40" height="40">
+          </div>
+          <div class="formulaire">
+            <h3>Connexion</h3>
+            <div class="champ" id="adresse"><span>Adresse e-mail</span><b>hello@exemple.fr</b></div>
+            <div class="champ" id="secret"><span>Mot de passe</span><b></b></div>
+            <div class="soumettre"><span>Se connecter</span><svg width="52" height="52" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12 5 5 11-11" pathLength="1"/></svg></div>
+            <div id="suggestion">
+              <div><img src="assets/clave.svg" width="52" height="52" alt="">Compte disponible</div>
+              <div class="choix"><strong>ST</strong><span>Studio<small>hello@exemple.fr</small></span><i>›</i></div>
+            </div>
+          </div>
+          <div id="clic"></div>
+          <svg id="curseur" viewBox="0 0 38 44" width="65" height="75" aria-hidden="true"><use href="#fleche"/></svg>
+        </div>
+      </div>
+    </section>
+
+    <section id="partage" class="clip" data-start="29.5" data-duration="6.45" data-track-index="11">
+      <h2 id="envoi"><span class="ligne"><span>Partagez un accès <em>par lien.</em></span></span></h2>
+      <h2 id="lecture"><span class="ligne"><span>Le lien s’efface <em>après lecture.</em></span></span></h2>
+      <div id="trajet">
+        <div class="correspondant expediteur"><img width="170" src="assets/clave.svg" alt="Clave"></div>
+        <div class="correspondant destinataire">
+          <svg viewBox="0 0 100 100" width="118" height="118" fill="currentColor">
+            <circle cx="50" cy="33" r="20"/><path d="M13 85Q16 59 50 59T87 85Q50 96 13 85Z"/>
+          </svg>
+          <svg class="lu" viewBox="0 0 100 100" width="118" height="118" fill="none" stroke="currentColor" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 54 39 74 82 28" pathLength="1"/>
+          </svg>
+        </div>
+        <canvas id="transfert" width="3840" height="1240" aria-hidden="true"></canvas>
+      </div>
+    </section>
+    <section id="tarif" class="clip" data-start="35.28" data-duration="3.1" data-track-index="12">
+      <h2><span>0</span><span>€</span></h2>
+      <p>Sans abonnement.</p>
+    </section>
+
+    <section id="promesse" class="clip" data-start="37.86" data-duration="4.6" data-track-index="6">
+      <h2 id="compte"><span class="ligne"><span>Pas de compte</span></span><span class="ligne"><em>à créer.</em></span></h2>
+      <h2 id="reseau"><span class="ligne"><span>Fonctionne</span></span><span class="ligne"><em>hors ligne.</em></span></h2>
+    </section>
+    <section id="signature" class="clip" data-start="41.78" data-duration="4.22" data-track-index="7">
+      <div id="marque"><img src="assets/clave.svg" width="288" height="288" alt=""><strong>Clave</strong></div>
+      <h2>Vos mots de passe restent <em>chez vous.</em></h2>
+      <p><svg width="35" height="35" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Téléchargez Clave gratuitement</p>
+      <div id="systemes">Pour Windows et macOS</div>
+    </section>
+    <audio id="partition" data-start="0" data-duration="46" data-track-index="8" data-volume="1" src="assets/clave.wav" preload="auto"></audio>
+  </main>
+  <script src="clavier.js"></script>
+  <script src="mouvement.js"></script>
+  <script src="campagne.js"></script>
+  <script src="optique.js"></script>
+  <script src="signes.js"></script>
+  <script src="film.js"></script>
+</body>
+</html>
