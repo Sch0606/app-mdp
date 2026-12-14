@@ -127,6 +127,8 @@ struct AutofillConfig {
     enabled: bool,
     token: String,
     #[serde(default)]
+    generation: Option<String>,
+    #[serde(default)]
     desktop_enabled: bool,
 }
 
@@ -388,11 +390,13 @@ pub fn matching_accounts(
 pub fn matching_accounts_from_store(
     store: &Mutex<PasswordStore>,
     origin: &str,
+    epoch: u64,
 ) -> Result<Vec<AutofillAccount>, String> {
-    let categories = store
-        .lock()
-        .map_err(|_| "unavailable".to_string())?
-        .load()
+    let guard = store.lock().map_err(|_| "unavailable".to_string())?;
+    if guard.lock_epoch() != epoch {
+        return Err("locked".into());
+    }
+    let categories = guard.load()
         .map(crate::vault_view::Scoped)
         .map_err(|_| "locked".to_string())?;
     matching_accounts(&categories, origin)
@@ -610,11 +614,13 @@ pub fn candidate_status(
 pub fn candidate_status_from_store(
     store: &Mutex<PasswordStore>,
     candidate: &CredentialCandidate,
+    epoch: u64,
 ) -> Result<CandidateResolution, String> {
-    let categories = store
-        .lock()
-        .map_err(|_| "unavailable".to_string())?
-        .load()
+    let guard = store.lock().map_err(|_| "unavailable".to_string())?;
+    if guard.lock_epoch() != epoch {
+        return Err("locked".into());
+    }
+    let categories = guard.load()
         .map(crate::vault_view::Scoped)
         .map_err(|_| "locked".to_string())?;
     resolve_candidate(&categories, candidate)
@@ -681,6 +687,7 @@ impl AutofillRuntime {
             .unwrap_or_else(|| AutofillConfig {
                 enabled: false,
                 token: fresh_token(),
+                generation: None,
                 desktop_enabled: false,
             });
         let runtime = Self {
@@ -694,11 +701,31 @@ impl AutofillRuntime {
         runtime
     }
 
+    // Vérifier à chaque utilisation, y compris au redémarrage après une interruption
+    // entre la rotation et la mise à jour de la configuration de l’extension.
+    fn sync_generation(&self, config: &mut AutofillConfig, store: &PasswordStore) -> Result<(), String> {
+        let generation = store.pairing_generation().map_err(|e| e.to_string())?;
+        if config.generation != generation {
+            let mut next = config.clone();
+            zeroize::Zeroize::zeroize(&mut next.token);
+            next.token = fresh_token();
+            next.generation = generation;
+            self.write_config(&next)?;
+            *config = next;
+            self.nonces.lock().map_err(|_| "Appairage indisponible.")?.clear();
+        }
+        Ok(())
+    }
+
     pub fn status(&self) -> Result<AutofillStatus, String> {
-        let config = self
+        let mut config = self
             .config
             .lock()
             .map_err(|_| "Configuration de remplissage indisponible.".to_string())?;
+        {
+            let store = self.store.lock().map_err(|_| "Coffre indisponible.")?;
+            self.sync_generation(&mut config, &store)?;
+        }
         Ok(AutofillStatus {
             enabled: config.enabled,
             running: self.running.load(Ordering::Relaxed),
@@ -772,10 +799,11 @@ impl AutofillRuntime {
         copy: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), String> {
         // Même ordre de verrouillage que update_pairing.
-        let config = self.config.lock().map_err(|_| "Appairage indisponible.")?;
+        let mut config = self.config.lock().map_err(|_| "Appairage indisponible.")?;
         let store = self.store.lock().map_err(|_| "Coffre indisponible.")?;
         store.require_unlocked().map_err(|e| e.to_string())?;
         check(&store)?;
+        self.sync_generation(&mut config, &store)?;
         copy(&config.token)
     }
 
@@ -831,7 +859,9 @@ impl AutofillRuntime {
     }
 
     fn token(&self) -> Option<zeroize::Zeroizing<String>> {
-        let config = self.config.lock().ok()?;
+        let mut config = self.config.lock().ok()?;
+        let store = self.store.lock().ok()?;
+        self.sync_generation(&mut config, &store).ok()?;
         config.enabled.then(|| zeroize::Zeroizing::new(config.token.clone()))
     }
 
@@ -1058,6 +1088,10 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
         return;
     }
 
+    let Ok(epoch) = runtime.store.lock().map(|store| store.lock_epoch()) else {
+        unauthorized(request);
+        return;
+    };
     let nonce = header_value(&request, "X-Clave-Nonce");
     let signature = header_value(&request, "X-Clave-Auth");
     let Some(channel) = runtime.verify(&nonce, &route, &body, &signature) else {
@@ -1075,6 +1109,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 .store
                 .lock()
                 .ok()
+                .filter(|store| store.lock_epoch() == epoch)
                 .and_then(|store| store.autofill_session().map(str::to_owned));
             channel.reply(
                 request,
@@ -1105,7 +1140,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 );
                 return;
             };
-            match matching_accounts_from_store(runtime.store.as_ref(), &payload.origin) {
+            match matching_accounts_from_store(runtime.store.as_ref(), &payload.origin, epoch) {
                 Ok(accounts) => channel.reply(request, &accounts, &origin),
                 Err(code) if code == "locked" => respond_error(
                     request,
@@ -1138,6 +1173,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 .store
                 .lock()
                 .ok()
+                .filter(|store| store.lock_epoch() == epoch)
                 .and_then(|store| store.load().ok())
                 .map(crate::vault_view::Scoped);
             let Some(categories) = categories else {
@@ -1179,7 +1215,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 );
                 return;
             };
-            match candidate_status_from_store(runtime.store.as_ref(), &payload) {
+            match candidate_status_from_store(runtime.store.as_ref(), &payload, epoch) {
                 Ok(resolution) => channel.reply(
                     request,
                     &CandidateStatusResponse::from(resolution),
@@ -1476,9 +1512,10 @@ mod tests {
             .setup_master_password("correct horse battery staple".into())
             .unwrap();
         password_store.lock();
+        let epoch = password_store.lock_epoch();
         let store = Mutex::new(password_store);
 
-        let error = matching_accounts_from_store(&store, "https://github.com/").unwrap_err();
+        let error = matching_accounts_from_store(&store, "https://github.com/", epoch).unwrap_err();
 
         assert_eq!(error, "locked");
     }
@@ -1717,7 +1754,7 @@ mod handshake_tests {
     use data_encoding::HEXLOWER;
     use tempfile::tempdir;
 
-    use super::{sign, AutofillRuntime};
+    use super::{matching_accounts_from_store, sign, AutofillRuntime};
     use crate::store::PasswordStore;
 
     fn runtime() -> (tempfile::TempDir, AutofillRuntime) {
@@ -1745,6 +1782,23 @@ mod handshake_tests {
         runtime.config_path = runtime.config_path.join("impossible.json");
         assert!(runtime.set_desktop_enabled(true).is_err());
         assert!(!runtime.desktop_enabled());
+    }
+
+    #[test]
+    fn rotation_rejects_saved_tokens_and_challenges_even_after_restart() {
+        let (_dir, runtime) = runtime();
+        let kit = runtime.store.lock().unwrap().setup_master_password("mot de passe initial".into()).unwrap();
+        runtime.set_enabled(true).unwrap();
+        let before = runtime.token().unwrap();
+        let challenge = runtime.hello("abcdefghijklmnop").unwrap().server_nonce;
+        let epoch = runtime.store.lock().unwrap().lock_epoch();
+        runtime.store.lock().unwrap().change_master_password("mot de passe initial".into(), "mot de passe suivant".into(), &kit).unwrap();
+        runtime.store.lock().unwrap().unlock("mot de passe suivant".into()).unwrap();
+        assert!(matching_accounts_from_store(&runtime.store, "https://example.fr", epoch).is_err());
+        let again = AutofillRuntime::new(runtime.config_path.clone(), runtime.store.clone());
+        assert!(*again.token().unwrap() != *before);
+        let sig = client_signature(&before, &challenge, "/v2/status", "{}");
+        assert!(runtime.verify(&challenge, "/v2/status", "{}", &sig).is_none());
     }
 
     #[test]

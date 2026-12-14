@@ -109,7 +109,12 @@ impl SystemLockRuntime {
 
     /// Verrouille si le réglage correspondant est actif. Renvoie `true` si le coffre
     /// était ouvert et vient d'être fermé.
+    #[cfg(test)]
     pub fn handle(&self, reason: LockReason) -> bool {
+        self.handle_with(reason, || {})
+    }
+
+    fn handle_with(&self, reason: LockReason, on_lock: impl FnOnce()) -> bool {
         let applies = self
             .config
             .lock()
@@ -121,18 +126,23 @@ impl SystemLockRuntime {
         let Ok(mut store) = self.store.lock() else {
             return false;
         };
-        if reason == LockReason::Inactivity {
-            return store.lock_if_idle();
+        let locked = if reason == LockReason::Inactivity {
+            store.lock_if_idle()
+        } else {
+            store.lock()
+        };
+        if locked {
+            on_lock();
         }
-        store.lock()
+        locked
     }
 }
 
 fn on_system_event(runtime: &SystemLockRuntime, app: &AppHandle, reason: LockReason) {
-    if runtime.handle(reason) {
+    if runtime.handle_with(reason, || crate::secure_clipboard::expire_current(app)) {
         crate::desktop_autofill::reset(app);
         crate::clear_icon_cache();
-        crate::secure_clipboard::clear(app, true);
+        crate::secure_clipboard::clear(app, false);
         let _ = app.emit("system-locked", reason);
     }
 }

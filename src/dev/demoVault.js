@@ -2,6 +2,7 @@
 export function demoVault(invoke) {
   let records = new Map()
   let pairing = ''
+  let batch = []
   const summary = ({ mdp, notes, totp_secret, ...meta }, reference) => ({
     ...meta, reference, has_password: !!mdp, has_notes: !!notes, has_totp: !!totp_secret,
   })
@@ -36,7 +37,9 @@ export function demoVault(invoke) {
   return async (command, args = {}) => {
     const entry = records.get(args.cible?.reference)
     if (args.cible && !entry) throw new Error('Accès indisponible.')
-    const result = await invoke(command, args)
+    if (command === 'annuler_import' || command === 'lock') batch = []
+    const result = await invoke(command, command === 'importer_selection'
+      ? { entries: args.entries.map(({ index }) => batch[index]) } : args)
     switch (command) {
       case 'lock': pairing = ''; records.clear(); return result
       case 'autofill_status':
@@ -54,10 +57,15 @@ export function demoVault(invoke) {
       case 'restaurer_corbeille':
       case 'supprimer_acces':
       case 'fusionner_doublons':
-      case 'importer_selection': return project(result)
+      case 'importer_selection':
+        if (command === 'importer_selection') batch = []
+        return project(result)
       case 'charger_historique':
       case 'charger_corbeille': return result.map(({ categorie, timestamp, entry }) => ({ categorie, timestamp, plateforme: entry.plateforme }))
-      case 'previsualiser_import': return result.map(({ categorie, plateforme, email, site }, index) => ({ categorie, plateforme, email, site, lot: 'demo', index }))
+      case 'previsualiser_import':
+        if (!result) return null
+        batch = result
+        return { lot: 'demo', ignored: 0, entries: result.map(({ categorie, plateforme, email, site }, index) => ({ categorie, plateforme, email, site, lot: 'demo', index })) }
       case 'analyser_coffre': return analysis()
       case 'consulter_mot_de_passe': return entry.mdp
       case 'consulter_cle_totp': return entry.totp_secret

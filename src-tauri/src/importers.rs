@@ -10,7 +10,82 @@ use quick_xml::{events::Event, Reader};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::store::PasswordEntry;
+use crate::store::{PasswordEntry, MAX_IMPORT_BYTES};
+use std::{io::Read, path::Path, time::Instant};
+use zeroize::Zeroizing;
+
+pub struct PendingBackup {
+    pub id: String,
+    pub expires: Instant,
+    pub content: Zeroizing<String>,
+}
+
+pub fn read_file(path: &Path) -> Result<Zeroizing<String>, String> {
+    const ERROR: &str = "Impossible de lire ce fichier.";
+    const LARGE: &str = "Le fichier dépasse la limite de 32 Mio.";
+    // Refuser notamment les tubes nommés avant une ouverture potentiellement bloquante.
+    if !path.is_file() {
+        return Err(ERROR.into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| ERROR)?;
+    let meta = file.metadata().map_err(|_| ERROR)?;
+    if !meta.is_file() {
+        return Err(ERROR.into());
+    }
+    if meta.len() > MAX_IMPORT_BYTES as u64 {
+        return Err(LARGE.into());
+    }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(meta.len() as usize + 1));
+    file.take(MAX_IMPORT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ERROR)?;
+    if bytes.len() > MAX_IMPORT_BYTES {
+        return Err(LARGE.into());
+    }
+    if bytes.len() as u64 != meta.len() {
+        return Err("Le fichier a changé pendant la lecture.".into());
+    }
+    if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+        return Err("Le fichier doit être un texte UTF-8 valide.".into());
+    }
+    let mut text =
+        Zeroizing::new(String::from_utf8(std::mem::take(&mut *bytes)).map_err(|_| ERROR)?);
+    if text.starts_with('\u{feff}') {
+        text.remove(0);
+    }
+    Ok(text)
+}
+
+#[derive(Default, Debug)]
+pub struct Parsed {
+    pub entries: Vec<ImportCandidate>,
+    pub ignored: usize,
+}
+
+impl Parsed {
+    fn push(&mut self, candidate: ImportCandidate) -> Result<(), String> {
+        if self.entries.len() >= 50_000 {
+            return Err("Plus de 50 000 accès. Divisez le fichier avant de réessayer.".into());
+        }
+        self.entries.push(candidate);
+        Ok(())
+    }
+}
+
+impl Drop for Parsed {
+    fn drop(&mut self) {
+        for row in &mut self.entries {
+            row.entry.wipe();
+        }
+    }
+}
+
+impl std::ops::Deref for Parsed {
+    type Target = [ImportCandidate];
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImportCandidate {
@@ -23,7 +98,7 @@ pub struct ImportCandidate {
 pub const DEFAULT_IMPORT_CATEGORY: &str = "Import navigateur";
 
 /// Détecte le format d'après le contenu puis délègue au bon parseur.
-pub fn parse_import_file(text: &str) -> Result<Vec<ImportCandidate>, String> {
+pub fn parse_import_file(text: &str) -> Result<Parsed, String> {
     if text.len() > crate::store::MAX_IMPORT_BYTES {
         return Err("Fichier d’import trop volumineux.".to_string());
     }
@@ -96,7 +171,7 @@ fn bitwarden_login_type() -> u8 {
     1
 }
 
-pub fn parse_bitwarden_json(text: &str) -> Result<Vec<ImportCandidate>, String> {
+pub fn parse_bitwarden_json(text: &str) -> Result<Parsed, String> {
     let export: BitwardenExport = serde_json::from_str(text).map_err(|_| {
         "Fichier JSON non reconnu. Utilisez l’export JSON de Bitwarden.".to_string()
     })?;
@@ -112,13 +187,18 @@ pub fn parse_bitwarden_json(text: &str) -> Result<Vec<ImportCandidate>, String> 
         .map(|folder| (folder.id, folder.name))
         .collect();
 
-    let mut candidates = Vec::new();
+    let mut candidates = Parsed::default();
+    let mut folder_budget = MAX_IMPORT_BYTES;
     for item in export.items {
         // Seuls les identifiants (type 1) ont un mot de passe à importer.
         if item.kind != 1 {
+            candidates.ignored += 1;
             continue;
         }
-        let Some(login) = item.login else { continue };
+        let Some(login) = item.login else {
+            candidates.ignored += 1;
+            continue;
+        };
         let site = login
             .uris
             .unwrap_or_default()
@@ -135,17 +215,26 @@ pub fn parse_bitwarden_json(text: &str) -> Result<Vec<ImportCandidate>, String> 
             favorite: item.favorite,
             ..Default::default()
         };
-        if entry.mdp.is_empty() && entry.email.is_empty() {
+        if entry.mdp.is_empty()
+            && entry.email.is_empty()
+            && entry.totp_secret.is_empty()
+            && entry.notes.is_empty()
+        {
+            candidates.ignored += 1;
             continue;
         }
         let folder = item
             .folder_id
-            .and_then(|id| folders.get(&id).cloned())
+            .and_then(|id| folders.get(&id))
+            .map(String::as_str)
             .unwrap_or_default();
+        folder_budget = folder_budget
+            .checked_sub(folder.len())
+            .ok_or("Dossiers Bitwarden trop volumineux.")?;
         candidates.push(ImportCandidate {
-            categorie: category_or_default(&folder, "Bitwarden"),
+            categorie: category_or_default(folder, "Bitwarden"),
             entry,
-        });
+        })?;
     }
     Ok(candidates)
 }
@@ -166,7 +255,7 @@ struct KeePassEntry {
     group_path: Vec<(String, String)>,
 }
 
-pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
+pub fn parse_keepass_xml(text: &str) -> Result<Parsed, String> {
     let invalid =
         || "Fichier XML non reconnu. Utilisez l’export « KeePass XML (2.x) ».".to_string();
     let mut reader = Reader::from_str(text);
@@ -179,6 +268,7 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
     let mut pending_key = String::new();
     let mut recycle_bin = String::new();
     let mut saw_root = false;
+    let mut path_budget = MAX_IMPORT_BYTES;
 
     loop {
         let event = reader.read_event().map_err(|_| invalid())?;
@@ -188,12 +278,27 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
                     return Err(invalid());
                 }
                 let name = start.name().as_ref().to_owned();
+                if stack.is_empty() && (saw_root || name != "KeePassFile") {
+                    return Err(invalid());
+                }
+                if name == "Entry" && history_depth == 0 && current.is_some() {
+                    return Err(invalid());
+                }
                 text_buffer.clear();
                 match name.as_str() {
                     "KeePassFile" => saw_root = true,
                     "Group" => groups.push(KeePassGroup::default()),
                     "History" => history_depth += 1,
                     "Entry" if history_depth == 0 => {
+                        // Des milliers d’entrées peuvent partager un même nom de groupe très long.
+                        for group in &groups {
+                            path_budget = path_budget
+                                .checked_sub(group.uuid.len() + group.name.len() + 1)
+                                .ok_or("Arborescence KeePass trop volumineuse.")?;
+                        }
+                        if entries.len() >= 50_000 {
+                            return Err("Trop d’entrées KeePass. Divisez le fichier.".into());
+                        }
                         current = Some(KeePassEntry {
                             fields: Vec::new(),
                             tags: String::new(),
@@ -208,6 +313,9 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
                 stack.push(name);
             }
             Event::Empty(empty) => {
+                if stack.is_empty() {
+                    return Err(invalid());
+                }
                 // `<Value/>` : champ présent mais vide.
                 if empty.name().as_ref() == "Value" && history_depth == 0 {
                     if let Some(entry) = current.as_mut() {
@@ -218,9 +326,15 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
                 }
             }
             Event::Text(content) => {
+                if stack.is_empty() && !content.as_ref().trim().is_empty() {
+                    return Err(invalid());
+                }
                 text_buffer.push_str(content.as_ref());
             }
             Event::CData(content) => {
+                if stack.is_empty() {
+                    return Err(invalid());
+                }
                 text_buffer.push_str(content.as_ref());
             }
             Event::GeneralRef(reference) => {
@@ -286,7 +400,7 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
         return Err(invalid());
     }
 
-    let mut candidates = Vec::new();
+    let mut candidates = Parsed::default();
     for keepass_entry in entries {
         if !recycle_bin.is_empty()
             && keepass_entry
@@ -294,6 +408,7 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
                 .iter()
                 .any(|(uuid, _)| *uuid == recycle_bin)
         {
+            candidates.ignored += 1;
             continue;
         }
         let field = |keys: &[&str]| {
@@ -321,7 +436,12 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
             tags: split_tags(&keepass_entry.tags),
             ..Default::default()
         };
-        if entry.mdp.is_empty() && entry.email.is_empty() {
+        if entry.mdp.is_empty()
+            && entry.email.is_empty()
+            && entry.totp_secret.is_empty()
+            && entry.notes.is_empty()
+        {
+            candidates.ignored += 1;
             continue;
         }
         // Le premier groupe est la racine de la base : on utilise le groupe le plus
@@ -336,7 +456,7 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
         candidates.push(ImportCandidate {
             categorie: category_or_default(&folder, "KeePass"),
             entry,
-        });
+        })?;
     }
     Ok(candidates)
 }
@@ -345,14 +465,44 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
 // CSV : navigateurs, Bitwarden, 1Password, LastPass
 // ---------------------------------------------------------------------------
 
-pub fn parse_csv(csv_text: &str) -> Result<Vec<ImportCandidate>, String> {
+pub fn parse_csv(csv_text: &str) -> Result<Parsed, String> {
+    let csv_text = csv_text.trim_start_matches('\u{feff}');
     let delimiter = detect_import_delimiter(csv_text);
+    // csv accepte les guillemets non fermés et fusionne alors plusieurs accès.
+    let mut quoted = false;
+    let mut closed = false;
+    let mut start = true;
+    for byte in csv_text.bytes() {
+        if quoted {
+            if byte == b'"' {
+                quoted = false;
+                closed = true;
+            }
+        } else if byte == delimiter || matches!(byte, b'\r' | b'\n') {
+            start = true;
+            closed = false;
+        } else if byte == b'"' && (start || closed) {
+            quoted = true;
+            closed = false;
+            start = false;
+        } else if closed {
+            return Err("Guillemets CSV invalides.".into());
+        } else {
+            start = false;
+        }
+    }
+    if quoted {
+        return Err("Champ CSV non terminé.".into());
+    }
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
-        .flexible(true)
+        .flexible(false)
         .trim(csv::Trim::Headers)
         .from_reader(csv_text.as_bytes());
-    let headers = reader.headers().map_err(|e| e.to_string())?.clone();
+    let headers = reader
+        .headers()
+        .map_err(|_| "Fichier CSV mal formé. Vérifiez le nombre de colonnes.")?
+        .clone();
     let normalized_headers: Vec<String> = headers.iter().map(normalize_import_header).collect();
     let find = |names: &[&str]| {
         let normalized_names: Vec<String> = names
@@ -408,6 +558,19 @@ pub fn parse_csv(csv_text: &str) -> Result<Vec<ImportCandidate>, String> {
     ]);
     let pass_i = find(&["password", "mot de passe", "mdp", "pass", "login_password"])
         .ok_or("Colonne de mot de passe introuvable. Vérifiez que le fichier CSV vient bien d’un navigateur ou d’un gestionnaire compatible.")?;
+    if normalized_headers
+        .iter()
+        .filter(|h| {
+            matches!(
+                h.as_str(),
+                "password" | "motdepasse" | "mdp" | "pass" | "loginpassword"
+            )
+        })
+        .count()
+        != 1
+    {
+        return Err("Plusieurs colonnes de mot de passe. Vérifiez le fichier.".into());
+    }
     let notes_i = find(&["notes", "note", "commentaire", "comments", "extra"]);
     let totp_i = find(&[
         "totp",
@@ -425,16 +588,18 @@ pub fn parse_csv(csv_text: &str) -> Result<Vec<ImportCandidate>, String> {
     let favorite_i = find(&["favorite", "fav", "favori", "favoris"]);
     let archived_i = find(&["archived"]);
 
-    let mut candidates = Vec::new();
+    let mut candidates = Parsed::default();
     for row in reader.records() {
-        let row = row.map_err(|e| e.to_string())?;
+        let row = row.map_err(|_| "Fichier CSV mal formé. Vérifiez le nombre de colonnes.")?;
         let get = |i: Option<usize>| i.and_then(|x| row.get(x)).unwrap_or("").trim().to_string();
         let site = get(url_i);
         // LastPass exporte ses notes sécurisées avec l'URL factice `http://sn`.
         if source == "LastPass" && site.eq_ignore_ascii_case("http://sn") {
+            candidates.ignored += 1;
             continue;
         }
         if is_truthy(&get(archived_i)) {
+            candidates.ignored += 1;
             continue;
         }
         let entry = PasswordEntry {
@@ -442,13 +607,21 @@ pub fn parse_csv(csv_text: &str) -> Result<Vec<ImportCandidate>, String> {
             email: get(user_i),
             mdp: row.get(pass_i).unwrap_or("").to_string(),
             site,
-            notes: get(notes_i),
+            notes: notes_i
+                .and_then(|i| row.get(i))
+                .unwrap_or_default()
+                .to_owned(),
             totp_secret: get(totp_i),
             favorite: is_truthy(&get(favorite_i)),
             tags: split_tags(&get(tags_i)),
             ..Default::default()
         };
-        if entry.mdp.is_empty() && entry.email.is_empty() {
+        if entry.mdp.is_empty()
+            && entry.email.is_empty()
+            && entry.totp_secret.is_empty()
+            && entry.notes.is_empty()
+        {
+            candidates.ignored += 1;
             continue;
         }
         let folder = get(folder_i);
@@ -459,7 +632,7 @@ pub fn parse_csv(csv_text: &str) -> Result<Vec<ImportCandidate>, String> {
         candidates.push(ImportCandidate {
             categorie: category_or_default(folder, source),
             entry,
-        });
+        })?;
     }
     Ok(candidates)
 }
@@ -560,6 +733,42 @@ fn service_name_from_site(site: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_reader_rejects_bad_encoding_and_oversize_without_leaking_content() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        for bytes in [b"private\xff".as_slice(), b"private\0"] {
+            std::fs::write(file.path(), bytes).unwrap();
+            assert!(!read_file(file.path()).unwrap_err().contains("private"));
+        }
+        file.as_file().set_len(MAX_IMPORT_BYTES as u64 + 1).unwrap();
+        assert!(read_file(file.path()).unwrap_err().contains("32 Mio"));
+    }
+
+    #[test]
+    fn broken_rows_never_produce_a_partial_preview() {
+        for text in [
+            "username,password\nalice,private\nbob",
+            "username,password\nalice,private\nbob,\"unfinished",
+            "username,password\nalice,private,extra",
+            "username,password,mdp\nalice,private,other",
+            "{\"items\":[",
+            "<KeePassFile></KeePassFile><KeePassFile></KeePassFile>",
+        ] {
+            assert!(!parse_import_file(text).unwrap_err().contains("private"));
+        }
+    }
+
+    #[test]
+    fn quoted_multiline_and_empty_fields_are_accounted_for() {
+        let parsed =
+            parse_import_file("username\tpassword\tnotes\n\t\"  é\"\"\\\n!  \"\t note \n\t\t\n")
+                .unwrap();
+        assert_eq!(parsed.ignored, 1);
+        assert_eq!(parsed.entries.len(), 1);
+        assert_eq!(parsed.entries[0].entry.mdp, "  é\"\\\n!  ");
+        assert_eq!(parsed.entries[0].entry.notes, " note ");
+    }
 
     #[test]
     fn csv_preserves_password_whitespace() {

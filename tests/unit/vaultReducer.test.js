@@ -53,3 +53,11 @@ test('la sélection d’un accès suit le coffre et se vide quand l’accès dis
   const other = vaultReducer({ ...selected, categories: { Perso: [], Travail: [] } }, { type: 'select-category', category: 'Travail' })
   assert.equal(other.selected, null)
 })
+
+test('un accès consulté est daté localement pour le filtre Récents', () => {
+  const loaded = vaultReducer(initialVaultState, { type: 'load', categories: { Perso: [{ plateforme: 'A', last_accessed: 0 }, { plateforme: 'B' }] } })
+  const state = vaultReducer(loaded, { type: 'mark-accessed', category: 'Perso', index: 1, at: 1234 })
+  assert.equal(state.categories.Perso[1].last_accessed, 1234)
+  assert.equal(state.categories.Perso[0], loaded.categories.Perso[0])
+  assert.equal(vaultReducer(state, { type: 'mark-accessed', category: 'Inconnue', index: 0, at: 1 }), state)
+})

@@ -36,6 +36,12 @@ export function vaultReducer(state, action) {
       return { ...state, view: action.view }
     case 'select-entry':
       return { ...state, selected: action.entry ? { category: action.entry.category, index: action.entry.index } : null }
+    case 'mark-accessed': {
+      const entries = state.categories[action.category]
+      if (!entries?.[action.index]) return state
+      const next = entries.map((entry, index) => index === action.index ? { ...entry, last_accessed: action.at } : entry)
+      return { ...state, categories: { ...state.categories, [action.category]: next } }
+    }
     case 'reset':
       return initialVaultState
     default:

@@ -24,6 +24,8 @@ pub(super) enum Action {
     Share(String, share::ShareOptions),
     Export,
     Recovery,
+    ConfirmRecovery(String),
+    Restore(String),
     Master,
     Pair,
     Rotate,
@@ -84,11 +86,13 @@ impl Action {
                 "Créer un lien de partage du mot de passe pour {} secondes.\nServeur « {} »\nIdentifiant — {}. Adresse — {}. Notes — {}.",
                 options.ttl_seconds,server,yes(options.include_username),yes(options.include_url),yes(options.include_notes)),
             Self::Export => "Exporter tous les accès et leurs secrets dans une sauvegarde chiffrée remise à l’interface. Confirmez uniquement si vous venez de choisir le mot de passe de sauvegarde.".into(),
-            Self::Recovery => "Générer et afficher une nouvelle clé de récupération. L’ancienne sera invalidée.".into(),
-            Self::Master => "Modifier le mot de passe maître du coffre.".into(),
+            Self::Recovery => "Préparer un nouveau kit de secours. La clé actuelle reste active jusqu’à confirmation.".into(),
+            Self::ConfirmRecovery(id) => format!("Le PDF du kit {id} a été relu et vérifié. Activer ce kit et révoquer l’ancien ? Le coffre sera verrouillé, le déverrouillage rapide et l’association de l’extension retirés. Conservez les deux kits jusqu’à confirmation."),
+            Self::Restore(message) => message.clone(),
+            Self::Master => "Modifier le mot de passe maître, révoquer le déverrouillage rapide et verrouiller le coffre.".into(),
             Self::Pair => "Copier le code de liaison qui autorise l’appairage de l’extension.".into(),
             Self::Rotate => "Renouveler le code de liaison et déconnecter les extensions associées.".into(),
-            Self::Biometry(on) => format!("Confirmer le choix suivant — {} le déverrouillage biométrique.",choice(*on)),
+            Self::Biometry(on) => format!("Confirmer le choix suivant — {} le déverrouillage rapide. La clé sera renouvelée, le coffre verrouillé et l’extension déconnectée.",choice(*on)),
             Self::Extension(on) => format!("Confirmer le choix suivant — {} le remplissage par l’extension.",choice(*on)),
             Self::Desktop(on) => format!("Confirmer le choix suivant — {} le remplissage des applications.",choice(*on)),
             Self::Screen(on) => format!("Confirmer le choix suivant — {} la protection contre les captures d’écran.",choice(*on)),
@@ -427,6 +431,18 @@ mod tests {
     }
 
     #[test]
+    fn rotation_revokes_a_grant_and_reference_even_after_reopening() {
+        let (_dir, state, target, _) = fixture();
+        let mut grant = state.decide(state.stamp().unwrap(), Action::Password, Some(target.clone()), |_| Ok(true)).unwrap();
+        let mut store = state.store.lock().unwrap();
+        let code = store.create_recovery_key("test de session 42!".into()).unwrap();
+        store.confirm_kit(&code).unwrap();
+        store.unlock("test de session 42!".into()).unwrap();
+        assert!(grant.consume(&state, &store, &Action::Password, Some(&target)).is_err());
+        assert!(selected(&store, &target, |_| Ok(())).is_err());
+    }
+
+    #[test]
     fn one_shot_action_entry_and_purpose_are_not_transferable() {
         let (_dir, state, a, b) = fixture();
         let issue = || {
@@ -519,6 +535,8 @@ mod tests {
             Action::Seed,
             Action::Export,
             Action::Recovery,
+            Action::ConfirmRecovery("test".into()),
+            Action::Restore("test".into()),
             Action::Master,
             Action::Pair,
             Action::Rotate,

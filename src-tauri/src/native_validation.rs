@@ -54,20 +54,34 @@ fn windows_ipc() {
     let profile = dir.path().join("webview");
     let (tx, rx) = std::sync::mpsc::channel();
     let mut session = fixture(dir.path());
+    let file = dir.path().join("import.csv");
+    std::fs::write(&file, "name,username,password\nExemple,compte,synthetique-test").unwrap();
+    let preview = prepare_import(&session, session.epoch().unwrap(), &file, false).unwrap();
+    let lot = serde_json::to_string(&preview.lot).unwrap();
+    let backup = session.store.lock().unwrap().export_backup("test sauvegarde 42!".into()).unwrap();
+    let backup_file = dir.path().join("backup.json");
+    std::fs::write(&backup_file, backup).unwrap();
+    let backup_preview = prepare_import(&session, session.epoch().unwrap(), &backup_file, true).unwrap();
+    let backup_lot = serde_json::to_string(&backup_preview.lot).unwrap();
     // Seule la décision est déterministe dans ce test des routes WebView2.
     // Les dialogues système font l’objet d’un essai séparé.
     Arc::get_mut(&mut session.gate).unwrap().test_confirm =
-        Some(|action| Ok(*action == Action::Password));
+        Some(|action| Ok(matches!(action,Action::Password | Action::Restore(_))));
     let app = tauri::Builder::default().any_thread()
         .manage(session)
         .manage(desktop_autofill::DesktopAutofill::default())
-        .invoke_handler(tauri::generate_handler![auth_status,charger,consulter_mot_de_passe,exporter,lock,suggestion_application])
+        .invoke_handler(tauri::generate_handler![auth_status,charger,consulter_mot_de_passe,exporter,lock,suggestion_application,importer_selection,previsualiser_import,importer,annuler_cle_recuperation,confirmer_cle_recuperation,changer_mot_de_passe_maitre])
         .setup(move |app| {
             for (label, checks) in [
                 ("desktop-autofill", r#"
                   await invoke('suggestion_application')
                   await denied('auth_status')
                   await denied('charger')
+                  await denied('annuler_cle_recuperation')
+                  await denied('confirmer_cle_recuperation',{cleRecuperation:'test'})
+                  await denied('changer_mot_de_passe_maitre',{ancienPassword:'test',nouveauPassword:'nouveautest'})
+                  await denied('previsualiser_import',{sauvegarde:false})
+                  await denied('importer_selection',{entries:[]})
                 "#),
                 ("main", r#"
                   if (!(await invoke('auth_status')).unlocked) throw Error()
@@ -75,6 +89,15 @@ fn windows_ipc() {
                   if (JSON.stringify(view).includes('valeur-fictive')) throw Error()
                   const cible = {categorie:'Test', index:0, reference:view.Test[0].reference}
                   if (await invoke('consulter_mot_de_passe',{cible}) !== 'valeur-fictive') throw Error()
+                  const selection = {entries:[{lot:LOT_TEST,index:0}]}
+                  const imported = await invoke('importer_selection',selection)
+                  if (JSON.stringify(imported).includes('synthetique-test') || imported['Import navigateur'].length !== 1) throw Error()
+                  await denied('importer_selection',selection)
+                  const backup = {lot:BACKUP_ID,password:'test sauvegarde 42!'}
+                  await denied('importer',{...backup,lot:'invalide'})
+                  const restored = await invoke('importer',backup)
+                  if (JSON.stringify(restored).includes('valeur-fictive') || !restored.durable || restored.categories.Test.length !== 1 || restored.categories['Import navigateur'].length !== 1) throw Error()
+                  await denied('importer',backup)
                   await denied('exporter',{password:'synthétique exemple 42!',approved:true})
                   await invoke('lock')
                   await denied('consulter_mot_de_passe',{cible})
@@ -94,7 +117,7 @@ fn windows_ipc() {
                       document.title = 'validation-ok'
                     } catch { document.title = 'validation-error' }
                   },{once:true})
-                "#.replace("CHECKS", checks);
+                "#.replace("CHECKS", checks).replace("LOT_TEST", &lot).replace("BACKUP_ID", &backup_lot);
                 tauri::WebviewWindowBuilder::new(app,label,tauri::WebviewUrl::App("index.html".into()))
                     .visible(false).data_directory(profile.clone()).initialization_script(script)
                     .on_document_title_changed(move |_,title| {
@@ -174,10 +197,34 @@ fn windows_clipboard() {
     secure_clipboard::write(h, "première", 30000).unwrap();
     secure_clipboard::write(h, "seconde", 0).unwrap();
     assert_eq!(h.clipboard().read_text().unwrap(), "seconde");
+    let marker = clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing").unwrap();
+    assert!(clipboard_win::raw::is_format_avail(marker.get()));
+    h.clipboard().write_text("seconde").unwrap();
+    secure_clipboard::clear(h, true);
+    assert_eq!(h.clipboard().read_text().unwrap(), "seconde");
+    secure_clipboard::write(h, "seconde", 0).unwrap();
     h.clipboard().write_text("autre application").unwrap();
     secure_clipboard::clear(h, true);
     assert_eq!(h.clipboard().read_text().unwrap(), "autre application");
     secure_clipboard::write(h, "à effacer", 0).unwrap();
     lock(h.clone(), h.state()).unwrap();
     assert_eq!(unsafe { CountClipboardFormats() }, 0);
+}
+
+#[test]
+#[ignore = "Interroger la disponibilité Windows Hello sans enrôler d’identité réelle"]
+fn windows_hello_availability_and_absent_test_credential() {
+    let app = tauri::Builder::default()
+        .any_thread()
+        .plugin(tauri_plugin_biometry::init())
+        .build(context())
+        .unwrap();
+    let service = app.handle().biometry();
+    let status = service.status().expect("État Windows Hello indisponible");
+    println!("Windows Hello disponible : {}", status.is_available);
+    let options = DataOptions {
+        domain: format!("test.clave.{}", PasswordStore::generate_password()),
+        name: "identite-synthetique".into(),
+    };
+    assert!(!service.has_data(options).unwrap());
 }

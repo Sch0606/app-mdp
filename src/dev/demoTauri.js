@@ -19,6 +19,7 @@ export function installDemoTauri({ locked = false } = {}) {
       { plateforme: 'Figma', email: 'design@entreprise.fr', mdp: 'Fg-2026!secure', site: 'https://figma.com', notes: '', totp_secret: '', tags: [], favorite: false, updated_at: now - 60 * day },
     ],
   }
+  let biometric = true
   let auth = { configured: true, unlocked: !locked, recovery_configured: true }
   let autofill = { enabled: true, running: true, port: 32191, token: 'demo-pairing-token-1234', desktopEnabled: false, desktopSupported: true, desktopNeedsPermission: false, desktopPlatform: 'windows' }
   const listeners = new Map()
@@ -27,7 +28,19 @@ export function installDemoTauri({ locked = false } = {}) {
     switch (command) {
       case 'signaler_activite': return undefined
       case 'auth_status': return structuredClone(auth)
-      case 'biometrie_status': return { isAvailable: true, isEnabled: true, biometryType: 'WindowsHello', error: null }
+      case 'creer_cle_recuperation': return 'A1234567890123456789'
+      case 'annuler_cle_recuperation': return
+      case 'confirmer_cle_recuperation':
+        auth = { ...auth, kit_id: 'A1234567890123456789', recovery_configured: true, unlocked: false }
+        biometric = false
+        return true
+      case 'changer_mot_de_passe_maitre':
+      case 'activer_biometrie':
+      case 'desactiver_biometrie':
+        biometric = command === 'activer_biometrie'
+        auth.unlocked = false
+        return true
+      case 'biometrie_status': return { isAvailable: true, isEnabled: biometric, biometryType: 'WindowsHello', error: null }
       case 'charger': return structuredClone(vault)
       case 'unlock':
       case 'deverrouiller_biometrie':

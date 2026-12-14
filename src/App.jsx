@@ -7,11 +7,12 @@ import { LockScreen } from './components/auth/LockScreen.jsx'
 import { Toast } from './components/overlays/Toast.jsx'
 import { tauri, errorMessage } from './lib/tauri.js'
 import { refreshVaultFromExternalChange } from './lib/externalVaultSync.js'
-import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey } from './lib/hotkeys.js'
+import { updateErrorMessage } from './lib/updates.js'
+import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey, isValidLockHotkey } from './lib/hotkeys.js'
 import { motionProps } from './motion/presets.js'
 import { initialVaultState, vaultReducer } from './state/vaultReducer.js'
 import { msUntilNextSwitch, resolveDarkMode } from './lib/theme.js'
-import { MAX_IMPORT_BYTES, allEntries, generateSecurePassword, normalizeSiteUrl, normalizeTags } from './lib/security.js'
+import { allEntries, generateSecurePassword, normalizeSiteUrl, normalizeTags } from './lib/security.js'
 
 const BackupDialog = lazy(() => import('./components/overlays/BackupDialog.jsx').then((module) => ({ default: module.BackupDialog })))
 const CategoryContextMenu = lazy(() => import('./components/overlays/CategoryContextMenu.jsx').then((module) => ({ default: module.CategoryContextMenu })))
@@ -48,14 +49,6 @@ function useEventCallback(callback) {
   return useCallback((...args) => callbackRef.current(...args), [])
 }
 
-function updateErrorMessage(cause) {
-  const message = errorMessage(cause, 'La recherche de mise à jour est indisponible pour le moment.')
-  if (/404|not found|latest\.json|manifest|valid release json|release json.*remote/i.test(message)) {
-    return 'Aucune mise à jour publiée pour le moment.'
-  }
-  return message
-}
-
 export function App() {
   const reduced = useReducedMotion()
   const toastTimer = useRef()
@@ -64,12 +57,17 @@ export function App() {
   const sessionGeneration = useRef(0)
   const activityRequestGeneration = useRef({ history: 0, trash: 0 })
   const lastHeartbeat = useRef(Date.now())
-  const importInputRef = useRef(null)
-  const browserImportInputRef = useRef(null)
   const [phase, setPhase] = useState('loading')
   const [screen, setScreen] = useState('vault')
   const [configured, setConfigured] = useState(true)
   const [recoveryAvailable, setRecoveryAvailable] = useState(false)
+  const [kitStatus, setKitStatus] = useState({})
+  function recordKitStatus(auth) {
+    setRecoveryAvailable(Boolean(auth?.recovery_configured))
+    setKitStatus({ id: auth?.kit_id, warning: auth?.storage_warning })
+  }
+  const kitRequest = useRef(0)
+  const stopHotkeyCapture = useRef(null)
   const [recoveryKit, setRecoveryKit] = useState(null)
   const [systemLock, setSystemLock] = useState(defaultSystemLock)
   const [screenProtection, setScreenProtection] = useState(defaultScreenProtection)
@@ -85,7 +83,8 @@ export function App() {
   const [categoryDialog, setCategoryDialog] = useState(null)
   const [entryToDelete, setEntryToDelete] = useState(null)
   const [backupDialog, setBackupDialog] = useState(null)
-  const [importPreview, setImportPreview] = useState([])
+  const importRequest = useRef(0)
+  const [importPreview, setImportPreview] = useState(null)
   const [commandOpen, setCommandOpen] = useState(false)
   const [activityItems, setActivityItems] = useState({ history: [], trash: [] })
   const [toast, setToast] = useState('')
@@ -139,7 +138,7 @@ export function App() {
         ])
         if (!active || !isCurrentSession(session)) return
         setConfigured(auth.configured)
-        setRecoveryAvailable(Boolean(auth.recovery_configured))
+        recordKitStatus(auth)
         setBiometry(biometricStatus || emptyBiometry)
         if (auth.unlocked) {
           const data = await tauri.invoke('charger').catch(async (cause) => {
@@ -247,7 +246,13 @@ export function App() {
     }
   }, [phase])
 
+  // Quitter les paramètres abandonne une capture de raccourci en cours.
+  useEffect(() => {
+    if (screen !== 'settings') stopHotkeyCapture.current?.()
+  }, [screen])
+
   useEffect(() => () => {
+    stopHotkeyCapture.current?.()
     clearTimeout(toastTimer.current)
     clearTimeout(biometricResetTimer.current)
   }, [])
@@ -318,7 +323,7 @@ export function App() {
   }, [phase, preferences.autoLockDelay])
 
   useEffect(() => {
-    if (phase !== 'unlocked' || !preferences.lockHotkey) return undefined
+    if (phase !== 'unlocked' || !isValidLockHotkey(preferences.lockHotkey)) return undefined
     function onHotkey(event) {
       const pressed = hotkeyFromEvent(event)
       if (pressed === preferences.lockHotkey) {
@@ -365,6 +370,7 @@ export function App() {
       if (!isCurrentSession(session)) return false
     }
     sessionGeneration.current += 1
+    if (status?.recovery_configured !== undefined) recordKitStatus(status)
     dispatch({ type: 'load', categories: data })
     setScreen('vault')
     setBusy(false)
@@ -404,15 +410,19 @@ export function App() {
     const session = sessionGeneration.current
     setBusy(true)
     setError('')
+    let published = false
     try {
       const result = await tauri.invoke('recuperer_coffre', { cleRecuperation: recoveryKey, nouveauPassword: newPassword })
-      setBiometry(await tauri.invoke('biometrie_status').catch(() => emptyBiometry))
+      published = true
+      if (!isCurrentSession(session)) return
+      recordKitStatus(result)
       if (!await openVault(session, result)) return
-      showToast('Coffre récupéré. Le nouveau mot de passe maître est actif.')
+      setBiometry(emptyBiometry)
+      showToast(result.storage_warning || 'Coffre récupéré. Le nouveau mot de passe maître est actif.')
     } catch (cause) {
       await closeNativeSession(session)
       if (!isCurrentSession(session)) return
-      setError(errorMessage(cause, 'Clé de récupération incorrecte.'))
+      setError(published ? 'Le mot de passe a changé. Revenez à l’écran de connexion et utilisez le nouveau mot de passe.' : errorMessage(cause, 'Récupération interrompue. Vérifiez le nouveau mot de passe avant de recommencer.'))
     } finally {
       if (isCurrentSession(session)) setBusy(false)
     }
@@ -473,7 +483,7 @@ export function App() {
     }
   }
 
-  async function generatePassword(options) {
+  function generatePassword(options) {
     try {
       return generateSecurePassword(options)
     } catch (cause) {
@@ -627,10 +637,11 @@ export function App() {
     setCategoryDialog(null)
     setEntryToDelete(null)
     setBackupDialog(null)
-    setImportPreview([])
+    setImportPreview(null)
     setRecoveryKit(null)
     setAutofill((current) => ({ ...current, tokenPreview: '' }))
     setCommandOpen(false)
+    stopHotkeyCapture.current?.()
     activityRequestGeneration.current.history += 1
     activityRequestGeneration.current.trash += 1
     setActivityItems({ history: [], trash: [] })
@@ -686,6 +697,8 @@ export function App() {
   async function openSettings(section = 'security') {
     const session = sessionGeneration.current
     setSettingsSection(section)
+    setDrawer(null)
+    setShareTarget(null)
     setScreen('settings')
     try {
       setVersion(await tauri.app.getVersion())
@@ -711,10 +724,43 @@ export function App() {
     }
     try {
       const auth = await tauri.invoke('auth_status')
-      setRecoveryAvailable(Boolean(auth?.recovery_configured))
+      recordKitStatus(auth)
     } catch (_) {
       // Statut indicatif uniquement.
     }
+  }
+
+  async function finishRotation(session, removed, message) {
+    if (!isCurrentSession(session)) return
+    const closing = lockVault()
+    const locked = sessionGeneration.current
+    setBiometry(emptyBiometry)
+    await closing
+    const [status, auth] = await Promise.all([
+      tauri.invoke('biometrie_status').catch(() => emptyBiometry),
+      tauri.invoke('auth_status').catch(() => null),
+    ])
+    if (!isCurrentSession(locked)) return
+    if (auth) recordKitStatus(auth)
+    else setKitStatus({ warning: 'Statut du kit indisponible. Gardez les deux kits jusqu’à vérification après redémarrage.' })
+    if (!auth || auth.storage_warning) message = 'Résultat à vérifier. Conservez vos kits et contrôlez le coffre après redémarrage.'
+    setBiometry(status)
+    showToast(removed === false ? message + ' L’ancien accès est révoqué, mais le nettoyage du trousseau reste à vérifier.' : message)
+  }
+
+  useEffect(() => {
+    if (recoveryKit?.mode !== 'pending') return
+    const timeout = window.setTimeout(() => {
+      cancelKit()
+      showToast('Délai de vérification du kit écoulé.')
+    }, 300000)
+    return () => window.clearTimeout(timeout)
+  }, [recoveryKit])
+
+  function cancelKit() {
+    kitRequest.current += 1
+    if (recoveryKit?.mode === 'pending') tauri.invoke('annuler_cle_recuperation').catch(() => {})
+    setRecoveryKit(null)
   }
 
   async function handleSettingsAction(type, payload) {
@@ -723,25 +769,25 @@ export function App() {
       switch (type) {
         case 'lock': await lockVault(); break
         case 'feedback': showToast(payload); break
-        case 'enable-biometry': {
-          const status = await tauri.invoke('activer_biometrie', { password: payload })
-          setBiometry(status)
-          showToast('Déverrouillage rapide activé.')
-          break
-        }
+        case 'enable-biometry':
         case 'disable-biometry': {
-          const status = await tauri.invoke('desactiver_biometrie')
-          setBiometry(status)
-          showToast('Déverrouillage rapide désactivé.')
+          const enable = type === 'enable-biometry'
+          const removed = await tauri.invoke(enable ? 'activer_biometrie' : 'desactiver_biometrie', payload)
+          await finishRotation(session, removed, enable ? 'Déverrouillage rapide activé.' : 'Déverrouillage rapide désactivé.')
           break
         }
         case 'change-password': {
-          await tauri.invoke('changer_mot_de_passe_maitre', { ancienPassword: payload.old, nouveauPassword: payload.next })
-          const nextBiometry = await tauri.invoke('biometrie_status').catch(() => biometry)
-          setBiometry(nextBiometry)
-          showToast(biometry.isEnabled && !nextBiometry.isEnabled
-            ? 'Mot de passe modifié. Réactivez le déverrouillage rapide.'
-            : 'Mot de passe maître modifié.')
+          const removed = await tauri.invoke('changer_mot_de_passe_maitre', {
+            ancienPassword: payload.old, nouveauPassword: payload.next, cleRecuperation: payload.cleRecuperation,
+          })
+          await finishRotation(session, removed, 'Mot de passe maître modifié. Le coffre est verrouillé.')
+          break
+        }
+        case 'confirm-recovery-kit': {
+          const removed = await tauri.invoke('confirmer_cle_recuperation')
+          if (!isCurrentSession(session)) return
+          setRecoveryAvailable(true)
+          await finishRotation(session, removed, 'Kit activé. L’ancienne clé ne fonctionne plus.')
           break
         }
         case 'open-website': {
@@ -767,24 +813,41 @@ export function App() {
           }
           break
         case 'record-hotkey': {
-          showToast('Appuyez sur les touches à utiliser pour verrouiller.')
-          document.addEventListener('keydown', function capture(event) {
+          stopHotkeyCapture.current?.()
+          showToast('Appuyez sur les touches à utiliser pour verrouiller (Échap pour annuler).')
+          // Phase de capture : le raccourci actuel ne verrouille pas pendant la saisie.
+          const capture = (event) => {
             event.preventDefault()
+            event.stopImmediatePropagation()
             // Les touches de modification seules ne terminent pas la capture.
             if (isModifierOnly(event)) return
-            document.removeEventListener('keydown', capture)
+            stop()
             const value = hotkeyFromEvent(event)
+            if (event.key === 'Escape' && value === 'Escape') {
+              showToast('Choix du raccourci annulé.')
+              return
+            }
+            if (!isValidLockHotkey(value)) {
+              showToast('Ajoutez Ctrl, Alt ou ⌘ à la touche (ou choisissez une touche F1 à F24).')
+              return
+            }
             if (isReservedHotkey(value)) {
               showToast(`${displayHotkey(value)} est réservé par macOS. Choisissez une autre combinaison.`)
               return
             }
             updatePreference('lockHotkey', value)
-          })
+          }
+          const stop = () => {
+            window.removeEventListener('keydown', capture, true)
+            if (stopHotkeyCapture.current === stop) stopHotkeyCapture.current = null
+          }
+          stopHotkeyCapture.current = stop
+          window.addEventListener('keydown', capture, true)
           break
         }
         case 'export': setBackupDialog({ mode: 'export' }); break
-        case 'import': importInputRef.current?.click(); break
-        case 'browser-import': browserImportInputRef.current?.click(); break
+        case 'import':
+        case 'browser-import': await chooseImport(type === 'import'); break
         case 'set-autofill-enabled': {
           const status = await tauri.invoke('set_autofill_enabled', { enabled: payload })
           if (!isCurrentSession(session)) return
@@ -823,10 +886,10 @@ export function App() {
           break
         }
         case 'create-recovery-kit': {
-          const key = await tauri.invoke('creer_cle_recuperation', { password: payload })
-          if (!isCurrentSession(session)) return
-          setRecoveryKit({ key, mode: recoveryAvailable ? 'regenerated' : 'setup' })
-          setRecoveryAvailable(true)
+          const request = ++kitRequest.current
+          const id = await tauri.invoke('creer_cle_recuperation', { password: payload })
+          if (!isCurrentSession(session) || request !== kitRequest.current) return
+          setRecoveryKit({ id, mode: 'pending' })
           return true
         }
         case 'copy-autofill-token':
@@ -843,11 +906,24 @@ export function App() {
         default: break
       }
     } catch (cause) {
+      if (!isCurrentSession(session)) return
       const message = type === 'check-update' || type === 'install-update'
         ? updateErrorMessage(cause)
         : errorMessage(cause)
+      if (type === 'confirm-recovery-kit') {
+        const auth = await tauri.invoke('auth_status').catch(() => null)
+        if (!isCurrentSession(session)) return
+        if (!auth || !auth.unlocked || auth.kit_id === recoveryKit?.id) {
+          await finishRotation(session, true, 'Vérifiez le numéro actif avant de retirer un kit.')
+          return
+        }
+        recordKitStatus(auth)
+        showToast(message + ' Aucun nouveau kit activé. Conservez le kit actuel.')
+        return
+      }
       showToast(message)
-      setUpdateStatus(message)
+      // Seules les erreurs de mise à jour s’affichent dans « À propos ».
+      if (type === 'check-update' || type === 'install-update') setUpdateStatus(message)
     }
   }
 
@@ -869,76 +945,63 @@ export function App() {
         }
         showToast('Sauvegarde créée.')
       } else {
-        const data = await tauri.invoke('importer', { password, backupJson: backupDialog.content })
+        const data = await tauri.invoke('importer', { password, lot: backupDialog.lot })
         if (!isCurrentSession(session)) return
-        dispatch({ type: 'load', categories: data })
+        dispatch({ type: 'load', categories: data.categories })
         setScreen('vault')
-        showToast('Sauvegarde importée.')
+        showToast(data.durable ? 'Sauvegarde fusionnée. Les clés actuelles sont conservées.' : 'Fusion publiée. Synchronisation incertaine, conservez la sauvegarde et vérifiez le coffre après redémarrage.')
       }
       setBackupDialog(null)
     } catch (cause) {
-      showToast(errorMessage(cause))
+      if (isCurrentSession(session)) showToast(errorMessage(cause))
     }
   }
 
-  async function onBackupFile(event) {
-    const session = sessionGeneration.current
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    if (file.size > MAX_IMPORT_BYTES) {
-      showToast('Le fichier dépasse la limite de 32 Mio.')
-      return
-    }
-    const content = await file.text()
-    if (isCurrentSession(session)) setBackupDialog({ mode: 'import', content })
+  function cancelImport(lot) {
+    if (lot) tauri.invoke('annuler_import', { lot }).catch(() => {})
   }
 
-  async function onBrowserImportFile(event) {
+  async function chooseImport(sauvegarde) {
+    const request = ++importRequest.current
     const session = sessionGeneration.current
-    const file = event.target.files?.[0]
-    event.target.value = ''
-    if (!file) return
-    if (file.size > MAX_IMPORT_BYTES) {
-      showToast('Le fichier dépasse la limite de 32 Mio.')
-      return
-    }
     try {
-      const csvText = await file.text()
-      if (!isCurrentSession(session)) return
-      const entries = await tauri.invoke('previsualiser_import', { csvText })
-      if (!isCurrentSession(session)) return
-      const detectedEntries = entries || []
-      if (!detectedEntries.length) {
-        showToast('Aucun mot de passe détecté dans ce fichier.')
-        return
-      }
-      setImportPreview(detectedEntries)
+      const preview = await tauri.invoke('previsualiser_import', { sauvegarde })
+      if (!preview) return
+      if (request !== importRequest.current || !isCurrentSession(session)) return cancelImport(preview.lot)
+      if (sauvegarde) setBackupDialog({ mode: 'import', lot: preview.lot })
+      else if (preview.entries.length) setImportPreview(preview)
+      else showToast(`Aucun mot de passe détecté dans ce fichier.${preview.ignored ? ' Éléments écartés : ' + preview.ignored : ''}`)
     } catch (cause) {
-      showToast(errorMessage(cause, 'Import impossible. Vérifiez le fichier enregistré depuis votre navigateur ou votre application.'))
+      if (request === importRequest.current && isCurrentSession(session)) showToast(errorMessage(cause, 'Import impossible. Vérifiez le fichier.'))
     }
   }
 
   async function confirmBrowserImport(entries) {
     const session = sessionGeneration.current
     try {
-      const data = await tauri.invoke('importer_selection', { entries })
+      const data = await tauri.invoke('importer_selection', { entries: entries.map(({ lot, index }) => ({ lot, index })) })
       if (!isCurrentSession(session)) return
       dispatch({ type: 'load', categories: data })
-      setImportPreview([])
+      setImportPreview(null)
       setScreen('vault')
       showToast(`${entries.length} accès importé${entries.length > 1 ? 's' : ''}.`)
     } catch (cause) {
-      showToast(errorMessage(cause))
+      if (isCurrentSession(session)) showToast(errorMessage(cause))
     }
   }
 
   async function handleVaultAction(type, payload) {
     switch (type) {
-      case 'select-category': dispatch({ type, category: payload }); break
+      case 'select-category':
+        setDrawer(null)
+        setShareTarget(null)
+        dispatch({ type, category: payload })
+        break
       case 'query': dispatch({ type: 'set-query', query: payload }); break
       case 'filter': dispatch({ type: 'set-filter', filter: payload }); break
       case 'view': {
+        setDrawer(null)
+        setShareTarget(null)
         const session = sessionGeneration.current
         dispatch({ type: 'set-view', view: payload })
         if (payload === 'history' || payload === 'trash') {
@@ -959,13 +1022,11 @@ export function App() {
         break
       }
       case 'new-entry': {
-        const session = sessionGeneration.current
-        const entry = payload?.generate ? { mdp: await generatePassword() } : null
-        if (!isCurrentSession(session)) break
+        const generate = Boolean(payload?.generate)
         dispatch({ type: 'set-view', view: 'access' })
         dispatch({ type: 'select-entry', entry: null })
         setShareTarget(null)
-        setDrawer({ category: vault.activeCategory, index: null, entry })
+        setDrawer({ category: vault.activeCategory, index: null, entry: null, generate })
         break
       }
       case 'edit-entry':
@@ -979,7 +1040,7 @@ export function App() {
         setDrawer(null)
         setShareTarget(null)
         dispatch({ type: 'select-entry', entry: payload })
-        if (payload) tauri.invoke('marquer_consulte', { categorie: payload.category, index: payload.index }).catch(() => {})
+        if (payload) markAccessed(payload)
         break
       case 'share-entry': setDrawer(null); setShareTarget(payload); break
       case 'delete-entry': setEntryToDelete(payload); break
@@ -1014,24 +1075,32 @@ export function App() {
       case 'copy': return copySecure(payload.value, payload.message)
       case 'restore-history': {
         const session = sessionGeneration.current
-        const result = await tauri.invoke('restaurer_historique', { index: payload })
-        if (!isCurrentSession(session)) break
-        dispatch({ type: 'load', categories: result })
-        const items = await tauri.invoke('charger_historique')
-        if (!isCurrentSession(session)) break
-        setActivityItems((current) => ({ ...current, history: items }))
-        showToast('Version restaurée.')
+        try {
+          const result = await tauri.invoke('restaurer_historique', { index: payload })
+          if (!isCurrentSession(session)) break
+          dispatch({ type: 'load', categories: result })
+          const items = await tauri.invoke('charger_historique')
+          if (!isCurrentSession(session)) break
+          setActivityItems((current) => ({ ...current, history: items }))
+          showToast('Version restaurée.')
+        } catch (cause) {
+          if (isCurrentSession(session)) showToast(errorMessage(cause, 'L’opération n’a pas pu être terminée.'))
+        }
         break
       }
       case 'restore-trash': {
         const session = sessionGeneration.current
-        const result = await tauri.invoke('restaurer_corbeille', { index: payload })
-        if (!isCurrentSession(session)) break
-        dispatch({ type: 'load', categories: result })
-        const items = await tauri.invoke('charger_corbeille')
-        if (!isCurrentSession(session)) break
-        setActivityItems((current) => ({ ...current, trash: items }))
-        showToast('Accès restauré.')
+        try {
+          const result = await tauri.invoke('restaurer_corbeille', { index: payload })
+          if (!isCurrentSession(session)) break
+          dispatch({ type: 'load', categories: result })
+          const items = await tauri.invoke('charger_corbeille')
+          if (!isCurrentSession(session)) break
+          setActivityItems((current) => ({ ...current, trash: items }))
+          showToast('Accès restauré.')
+        } catch (cause) {
+          if (isCurrentSession(session)) showToast(errorMessage(cause, 'L’opération n’a pas pu être terminée.'))
+        }
         break
       }
       case 'merge-duplicates': {
@@ -1053,23 +1122,31 @@ export function App() {
       }
       case 'delete-trash': {
         const session = sessionGeneration.current
-        await tauri.invoke('supprimer_corbeille', { index: payload })
-        if (!isCurrentSession(session)) break
-        activityRequestGeneration.current.history += 1
-        setActivityItems({ history: [], trash: [] })
-        const items = await tauri.invoke('charger_corbeille')
-        if (!isCurrentSession(session)) break
-        setActivityItems({ history: [], trash: items })
-        showToast('Accès supprimé définitivement.')
+        try {
+          await tauri.invoke('supprimer_corbeille', { index: payload })
+          if (!isCurrentSession(session)) break
+          activityRequestGeneration.current.history += 1
+          setActivityItems({ history: [], trash: [] })
+          const items = await tauri.invoke('charger_corbeille')
+          if (!isCurrentSession(session)) break
+          setActivityItems({ history: [], trash: items })
+          showToast('Accès supprimé définitivement.')
+        } catch (cause) {
+          if (isCurrentSession(session)) showToast(errorMessage(cause, 'L’opération n’a pas pu être terminée.'))
+        }
         break
       }
       case 'empty-trash': {
         const session = sessionGeneration.current
-        await tauri.invoke('vider_corbeille')
-        if (!isCurrentSession(session)) break
-        activityRequestGeneration.current.history += 1
-        setActivityItems({ history: [], trash: [] })
-        showToast('Corbeille vidée.')
+        try {
+          await tauri.invoke('vider_corbeille')
+          if (!isCurrentSession(session)) break
+          activityRequestGeneration.current.history += 1
+          setActivityItems({ history: [], trash: [] })
+          showToast('Corbeille vidée.')
+        } catch (cause) {
+          if (isCurrentSession(session)) showToast(errorMessage(cause, 'L’opération n’a pas pu être terminée.'))
+        }
         break
       }
       case 'add-category': setCategoryDialog({ type: 'create', value: '' }); break
@@ -1079,14 +1156,27 @@ export function App() {
     }
   }
 
+  // Date la consultation côté coffre, puis localement pour le filtre « Récents ».
+  function markAccessed(entry) {
+    const session = sessionGeneration.current
+    tauri.invoke('marquer_consulte', { categorie: entry.category, index: entry.index })
+      .then(() => {
+        if (isCurrentSession(session)) dispatch({ type: 'mark-accessed', category: entry.category, index: entry.index, at: Math.floor(Date.now() / 1000) })
+      })
+      .catch(() => {})
+  }
+
   async function handleCommandAction(action, entry) {
     if (!entry) return
     if (action === 'edit') {
+      // La palette s’ouvre aussi depuis les paramètres : revenir au coffre.
+      setScreen('vault')
       dispatch({ type: 'select-category', category: entry.category })
       dispatch({ type: 'select-entry', entry })
+      setShareTarget(null)
       setDrawer({ category: entry.category, index: entry.index, entry })
       setCommandOpen(false)
-      tauri.invoke('marquer_consulte', { categorie: entry.category, index: entry.index }).catch(() => {})
+      markAccessed(entry)
       return
     }
     if (action === 'copy-password') {
@@ -1108,9 +1198,9 @@ export function App() {
       // Uniquement une adresse http(s) normalisée, jamais la saisie brute.
       const site = normalizeSiteUrl(entry.site)
       if (site) {
-        window.open(site, '_blank', 'noopener,noreferrer')
         setCommandOpen(false)
-        tauri.invoke('marquer_consulte', { categorie: entry.category, index: entry.index }).catch(() => {})
+        await tauri.openUrl(site).catch(() => window.open(site, '_blank', 'noopener,noreferrer'))
+        markAccessed(entry)
       }
     }
   }
@@ -1130,7 +1220,7 @@ export function App() {
   const knownTags = useMemo(() => [...new Set(Object.values(vault.categories).flat().flatMap((entry) => entry.tags || []))].sort(), [vault.categories])
   const selectedEntry = vault.selected ? vault.categories[vault.selected.category]?.[vault.selected.index] : null
   const detailPane = drawer
-    ? <EntryDrawer indicator={report?.indicators?.[drawer.entry?.reference]} key={`edit-${drawer.category}-${drawer.index ?? 'new'}`} open entry={drawer.entry} knownTags={knownTags} onClose={() => setDrawer(null)} onSave={saveEntry} onGenerate={generatePassword} />
+    ? <EntryDrawer indicator={report?.indicators?.[drawer.entry?.reference]} key={`edit-${drawer.category}-${drawer.index ?? 'new'}`} open generateOnOpen={drawer.generate} entry={drawer.entry} knownTags={knownTags} onClose={() => setDrawer(null)} onSave={saveEntry} onGenerate={generatePassword} />
     : selectedEntry
       ? <EntryDetail strength={report?.indicators?.[selectedEntry.reference]} key={selectedEntry.reference} entry={{ ...selectedEntry, category: vault.selected.category, index: vault.selected.index }} onAction={stableVaultAction} />
       : null
@@ -1146,6 +1236,7 @@ export function App() {
           <LockScreen
             key="lock"
             configured={configured}
+            kitStatus={kitStatus}
             recoveryAvailable={recoveryAvailable}
             biometry={biometry}
             biometricState={biometricState}
@@ -1178,8 +1269,18 @@ export function App() {
                     autofill={autofill}
                     systemLock={systemLock}
                     screenProtection={screenProtection}
+                    kitStatus={kitStatus}
                     recoveryConfigured={recoveryAvailable}
-                    onClose={() => setScreen('vault')}
+                    onClose={() => {
+                      if (recoveryKit?.mode === 'pending') cancelKit()
+                      else kitRequest.current += 1
+                      importRequest.current += 1
+                      cancelImport(backupDialog?.lot)
+                      cancelImport(importPreview?.lot)
+                      setImportPreview(null)
+                      setBackupDialog(null)
+                      setScreen('vault')
+                    }}
                     onPreference={updatePreference}
                     onAction={handleSettingsAction}
                   />
@@ -1236,7 +1337,7 @@ export function App() {
         onClose={() => setCategoryDialog(null)}
         actions={<><button className="secondary-button" id="cancel-rename" type="button" onClick={() => setCategoryDialog(null)}>Annuler</button><button className="primary-button" id="confirm-rename" type="button" onClick={renameCategory}>Renommer</button></>}
       >
-        <label className="dialog-field"><span>Nouveau nom</span><input id="rename-input" value={categoryDialog?.value || ''} onChange={(event) => setCategoryDialog((current) => ({ ...current, value: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Enter') renameCategory() }} autoFocus /></label>
+        <label className="dialog-field"><span>Nouveau nom</span><input id="rename-input" maxLength={60} value={categoryDialog?.value || ''} onChange={(event) => setCategoryDialog((current) => ({ ...current, value: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Enter') renameCategory() }} autoFocus /></label>
       </Dialog>
       <Dialog
         open={categoryDialog?.type === 'delete'}
@@ -1246,10 +1347,10 @@ export function App() {
         onClose={() => setCategoryDialog(null)}
         actions={<><button className="secondary-button" id="cancel-delete" type="button" onClick={() => setCategoryDialog(null)}>Annuler</button><button className="danger-button" id="confirm-delete" type="button" onClick={deleteCategory}>Supprimer</button></>}
       />
-      <BackupDialog state={backupDialog} onClose={() => setBackupDialog(null)} onConfirm={confirmBackup} />
-      <ImportPreviewDialog entries={importPreview} onClose={() => {
-        if (importPreview[0]?.lot) tauri.invoke('annuler_import', { lot: importPreview[0].lot }).catch(() => {})
-        setImportPreview([])
+      <BackupDialog state={backupDialog} onClose={() => { cancelImport(backupDialog?.lot); setBackupDialog(null) }} onConfirm={confirmBackup} />
+      <ImportPreviewDialog key={importPreview?.lot} entries={importPreview?.entries} ignored={importPreview?.ignored} onClose={() => {
+        cancelImport(importPreview?.lot)
+        setImportPreview(null)
       }} onConfirm={confirmBrowserImport} />
       <ShareDialog
         key={shareTarget?.reference}
@@ -1261,10 +1362,8 @@ export function App() {
         onConfigure={() => { setShareTarget(null); openSettings('sharing') }}
         onClose={() => setShareTarget(null)}
       />
-      <RecoveryKitDialog kit={recoveryKit} onCopy={(key) => copySecure(key, 'Clé de récupération copiée.')} onFeedback={showToast} onClose={() => setRecoveryKit(null)} />
+      <RecoveryKitDialog kit={recoveryKit} onCopy={(key) => copySecure(key, 'Clé de récupération copiée.')} onFeedback={showToast} onClose={cancelKit} onActivate={() => handleSettingsAction('confirm-recovery-kit')} />
       </Suspense>
-      <input ref={importInputRef} id="import-file" className="sr-only" type="file" accept="application/json,.json" onChange={onBackupFile} tabIndex="-1" />
-      <input ref={browserImportInputRef} id="browser-import-file" className="sr-only" type="file" accept="text/csv,text/plain,application/json,application/xml,text/xml,.csv,.tsv,.txt,.json,.xml" onChange={onBrowserImportFile} tabIndex="-1" />
       <Suspense fallback={null}>
       <CommandPalette
         open={commandOpen}

@@ -56,13 +56,20 @@ export function TotpCode({ entry, onCopy }) {
     let tickTimer
 
     async function refresh() {
+      if (document.hidden) return
       try {
         const result = await readField('generer_totp', entry, manual > 0)
-        if (!active) return
+        if (!active || document.hidden) return
         const current = Math.floor(Date.now() / 1000)
+        const expiresAt = result.expires_at ?? current + Number(result.remaining)
+        const delay = expiresAt * 1000 - Date.now()
+        if (!(delay > 0 && delay <= 30_000)) return
         setNow(current)
-        setTotp({ ...result, expiresAt: current + Math.max(Number(result?.remaining) || 0, 1) })
-        refreshTimer = setTimeout(manual ? () => setTotp(null) : refresh, Math.max(Number(result?.remaining) || 30, 1) * 1000)
+        setTotp({ code: result.code, expiresAt })
+        refreshTimer = setTimeout(() => {
+          setTotp(null)
+          if (!manual && active) refresh()
+        }, delay)
       } catch (_) {
         if (active) setTotp(null)
       } finally {
@@ -70,6 +77,14 @@ export function TotpCode({ entry, onCopy }) {
       }
     }
 
+    function conceal() {
+      if (!document.hidden) return
+      active = false
+      clearTimeout(refreshTimer)
+      setTotp(null)
+      setWaiting(false)
+    }
+    document.addEventListener('visibilitychange', conceal)
     setTotp(null)
     refresh()
     tickTimer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
@@ -77,6 +92,7 @@ export function TotpCode({ entry, onCopy }) {
       active = false
       clearTimeout(refreshTimer)
       clearInterval(tickTimer)
+      document.removeEventListener('visibilitychange', conceal)
     }
   }, [entry.reference, entry.category, entry.index, manual])
 

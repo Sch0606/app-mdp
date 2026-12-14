@@ -67,10 +67,9 @@ const managerFormats = [
   ['LastPass', 'Options avancées › Exporter › fichier CSV'],
 ]
 
-export function SettingsView({ initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, recoveryConfigured, version, updateStatus, updateAvailable, onClose, onPreference, onAction }) {
+export function SettingsView({ initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, kitStatus, recoveryConfigured, version, updateStatus, updateAvailable, onClose, onPreference, onAction }) {
   const reduced = useReducedMotion()
   const [section, setSection] = useState(initialSection)
-  const [biometricPassword, setBiometricPassword] = useState('')
   const [passwords, setPasswords] = useState({ old: '', next: '', confirm: '' })
   const [recoveryPassword, setRecoveryPassword] = useState('')
   const [shareServer, setShareServer] = useState(preferences.shareServer)
@@ -84,8 +83,20 @@ export function SettingsView({ initialSection = 'security', preferences, darkMod
       onAction('feedback', 'Les deux nouveaux mots de passe ne correspondent pas.')
       return
     }
-    await onAction('change-password', passwords)
+    const kit = event.currentTarget.elements.kit
+    const cleRecuperation = kit?.value || ''
+    if (kit) kit.value = ''
     setPasswords({ old: '', next: '', confirm: '' })
+    await onAction('change-password', { ...passwords, cleRecuperation })
+  }
+
+  function submitBiometry(event) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const password = form.elements.master.value
+    const cleRecuperation = form.elements.kit?.value || ''
+    form.reset()
+    onAction(biometry.isEnabled ? 'disable-biometry' : 'enable-biometry', { password, cleRecuperation })
   }
 
   async function submitRecoveryKit(event) {
@@ -122,7 +133,13 @@ export function SettingsView({ initialSection = 'security', preferences, darkMod
           {sections.map(([value, label, Icon]) => {
             const active = value === section
             return (
-              <button key={value} className={active ? 'active' : ''} type="button" data-settings-section={value} aria-selected={active} onClick={() => setSection(value)}>
+              <button key={value} className={active ? 'active' : ''} type="button" data-settings-section={value} aria-selected={active} onClick={() => {
+                if (!active) {
+                  setPasswords({ old: '', next: '', confirm: '' })
+                  setRecoveryPassword('')
+                  setSection(value)
+                }
+              }}>
                 {active && <motion.span className="settings-nav-indicator" layoutId="settings-nav-indicator" transition={spring} />}
                 <Icon size={17} /><span>{label}</span>
               </button>
@@ -156,7 +173,9 @@ export function SettingsView({ initialSection = 'security', preferences, darkMod
                       <span className="settings-icon"><LifeBuoy size={20} /></span>
                       <span>
                         <strong id="recovery-kit-status">{recoveryConfigured ? 'Clé de récupération active' : 'Aucune clé de récupération'}</strong>
-                        <small>{recoveryConfigured ? 'Créer un nouveau kit rend l’ancien inutilisable.' : 'Sans elle, si vous oubliez votre mot de passe maître, vos accès sont perdus.'}</small>
+                        {kitStatus?.id && <small>Numéro actif · {kitStatus.id}</small>}
+                        {kitStatus?.warning && <small role="alert">{kitStatus.warning}</small>}
+                        <small>{recoveryConfigured ? 'L’ancien kit reste actif jusqu’à la vérification du nouveau PDF et à la confirmation. Choisissez un nouveau fichier local, hors synchronisation.' : 'Sans elle, si vous oubliez votre mot de passe maître, vos accès sont perdus.'}</small>
                       </span>
                     </div>
                     <label className="settings-field"><span>Mot de passe maître</span><input id="recovery-kit-password" type="password" value={recoveryPassword} onChange={(event) => setRecoveryPassword(event.target.value)} autoComplete="current-password" /></label>
@@ -165,24 +184,29 @@ export function SettingsView({ initialSection = 'security', preferences, darkMod
                     </button>
                   </form>
 
-                  <article className="settings-card">
+                  <form className="settings-card" onSubmit={submitBiometry}>
                     <div><p className="section-label">Déverrouillage rapide</p><h2>{authMethod}</h2></div>
                     <div className="biometry-setting">
                       <span className="settings-icon"><Fingerprint size={20} /></span>
                       <span><strong>{biometry.isEnabled ? 'Déverrouillage rapide activé' : biometry.isAvailable ? 'Déverrouillage rapide disponible' : 'Déverrouillage rapide indisponible'}</strong><small>{!biometry.isAvailable && biometry.error ? biometry.error : biometry.biometryType && biometry.biometryType !== 'None' ? authMethod : 'Cet appareil'}</small></span>
                     </div>
-                    {biometry.isAvailable && !biometry.isEnabled && (
-                      <label className="settings-field"><span>Mot de passe maître</span><input type="password" value={biometricPassword} onChange={(event) => setBiometricPassword(event.target.value)} autoComplete="current-password" /></label>
-                    )}
-                    <div className="settings-actions">
-                      {!biometry.isEnabled && biometry.isAvailable && <button className="primary-button" id="enable-biometry" type="button" disabled={!biometricPassword} onClick={() => { setBiometricPassword(''); onAction('enable-biometry', biometricPassword) }}>Activer</button>}
-                      {biometry.isEnabled && <button className="secondary-button" id="disable-biometry" type="button" onClick={() => onAction('disable-biometry')}>Désactiver</button>}
-                    </div>
-                  </article>
+                    {(biometry.isAvailable || biometry.isEnabled) && <>
+                      <label className="settings-field"><span>Mot de passe maître</span><input id="biometry-master" name="master" required type="password" autoComplete="current-password" /></label>
+                      {recoveryConfigured && <label className="settings-field"><span>Clé du kit actuel à conserver</span><input id="biometry-kit" name="kit" required type="password" autoComplete="off" /></label>}
+                      <small>Cette opération renouvelle la clé du coffre et le verrouille. Si le kit est perdu, créez-en un nouveau avant de continuer. Le format v5 exige une version compatible de Clave. Il faudra réassocier l’extension.</small>
+                      <div className="settings-actions">
+                        {biometry.isEnabled
+                          ? <button className="secondary-button" id="disable-biometry" type="submit">Désactiver</button>
+                          : <button className="primary-button" id="enable-biometry" type="submit">Activer</button>}
+                      </div>
+                    </>}
+                  </form>
 
                   <form className="settings-card change-password-card" id="change-master-form" onSubmit={submitPassword}>
                     <div><p className="section-label">Mot de passe maître</p><h2>Changer le mot de passe</h2></div>
                     <label className="settings-field"><span>Mot de passe actuel</span><input type="password" value={passwords.old} onChange={(event) => setPasswords((current) => ({ ...current, old: event.target.value }))} autoComplete="current-password" /></label>
+                    {recoveryConfigured && <label className="settings-field"><span>Clé du kit actuel à conserver</span><input id="change-master-kit" name="kit" required type="password" autoComplete="off" /></label>}
+                    <small>Le coffre sera verrouillé et le déverrouillage rapide désactivé. Si le kit est perdu, créez-en un nouveau avant de continuer. Le format v5 exige une version compatible de Clave. Il faudra réassocier l’extension.</small>
                     <label className="settings-field"><span>Nouveau mot de passe</span><input type="password" placeholder={`${MIN_NEW_PASSWORD_LENGTH} caractères minimum`} value={passwords.next} onChange={(event) => setPasswords((current) => ({ ...current, next: event.target.value }))} minLength={MIN_NEW_PASSWORD_LENGTH} autoComplete="new-password" /></label>
                     <label className="settings-field"><span>Confirmer</span><input type="password" value={passwords.confirm} onChange={(event) => setPasswords((current) => ({ ...current, confirm: event.target.value }))} minLength={MIN_NEW_PASSWORD_LENGTH} autoComplete="new-password" /></label>
                     <button className="secondary-button" type="submit" disabled={!passwords.old || !validNewPassword(passwords.next)}>Enregistrer le mot de passe</button>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { readField } from '../lib/vaultSecrets.js'
 
 // L’horloge murale couvre la veille et l’horloge monotone résiste à un recul de l’heure.
@@ -14,7 +14,8 @@ export function useSecretField(command, entry) {
   const value = field && field.reference === entry?.reference && remaining(field.start) > 0
     ? field.value : null
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    hide()
     // Un dialogue système prend le focus pendant la demande. Les valeurs
     // déjà visibles restent masquées immédiatement, même dans ce cas.
     const conceal = () => { if (!pending.current) hide() }
@@ -29,10 +30,12 @@ export function useSecretField(command, entry) {
       window.removeEventListener('pagehide', hide)
       document.removeEventListener('visibilitychange', visibility)
     }
-  }, [entry?.reference])
+  }, [command, entry?.reference])
   useEffect(() => {
     if (!field) return undefined
-    const timer = setTimeout(() => setField(null), Math.max(0, remaining(field.start)))
+    const timer = setTimeout(() => {
+      if (field.request === version.current) hide()
+    }, Math.max(0, remaining(field.start)))
     return () => clearTimeout(timer)
   }, [field])
 
@@ -53,7 +56,7 @@ export function useSecretField(command, entry) {
     try {
       const result = await readField(command, entry)
       if (request !== version.current || document.hidden || remaining(start) <= 0) return
-      setField({ reference: entry.reference, value: result, start })
+      setField({ request, reference: entry.reference, value: result, start })
     } catch (cause) {
       if (request === version.current) setError(typeof cause === 'string' ? cause : 'Accès indisponible. Sélectionnez-le de nouveau.')
     } finally {

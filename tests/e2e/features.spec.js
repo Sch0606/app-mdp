@@ -26,7 +26,7 @@ async function installTauri(page, options = {}) {
       switch (command) {
         case 'signaler_activite': return undefined
         case 'auth_status': return structuredClone(auth)
-        case 'biometrie_status': return { isAvailable: false, isEnabled: false, biometryType: 'None', error: null }
+        case 'biometrie_status': return { isAvailable: !!options.biometry, isEnabled: !!options.biometry, biometryType: 'None', error: null }
         case 'charger': return structuredClone(vault)
         case 'unlock': auth = { ...auth, unlocked: true }; return structuredClone(auth)
         case 'lock': auth = { ...auth, unlocked: false }; return structuredClone(auth)
@@ -37,7 +37,24 @@ async function installTauri(page, options = {}) {
           if (args.cleRecuperation.replace(/[^a-z0-9]/gi, '').toUpperCase() !== 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567') throw new Error('Cle de recuperation incorrecte.')
           auth = { ...auth, unlocked: true }
           return structuredClone(auth)
-        case 'creer_cle_recuperation': auth = { ...auth, recovery_configured: true }; return 'WXYZ-WXYZ-WXYZ-WXYZ-WXYZ-WXYZ-WXYZ-WXYZ'
+        case 'creer_cle_recuperation': return 'A1234567890123456789'
+        case 'annuler_cle_recuperation': return
+        case 'confirmer_cle_recuperation':
+          if (options.wrongPdf) {
+            options.wrongPdf = false
+            throw new Error('Le PDF ne correspond pas au fichier provisoire enregistré.')
+          }
+          auth = { ...auth, recovery_configured: true, kit_id: 'A1234567890123456789', unlocked: false }
+          if (options.lostAck) {
+            auth.storage_warning = 'Génération différente. Conservez vos deux kits.'
+            throw new Error('Réponse interrompue')
+          }
+          return true
+        case 'changer_mot_de_passe_maitre':
+        case 'desactiver_biometrie':
+          auth = { ...auth, unlocked: false }
+          options.biometry = false
+          return !options.cleanupFailure
         case 'verifier_fuites': return { compromised: [{ categorie: 'Perso', index: 0, count: 9_659_365 }], checked: 2, requests: 2 }
         case 'verrouillage_systeme_status': return structuredClone(systemLock)
         case 'definir_verrouillage_systeme':
@@ -195,7 +212,7 @@ test('verrouille l’interface sur un événement système', async ({ page }) =>
 })
 
 test('règle le verrouillage système et régénère le kit de secours', async ({ page }) => {
-  await installTauri(page)
+  await installTauri(page, { wrongPdf: true })
   await page.locator('#settings-button').click()
   await page.locator('#toggle-lock-on-sleep').uncheck()
   await expect.poll(() => page.evaluate(() => window.__calls.filter((item) => item.command === 'definir_verrouillage_systeme').at(-1)?.args))
@@ -205,8 +222,21 @@ test('règle le verrouillage système et régénère le kit de secours', async (
   await expect(page.locator('#recovery-kit-status')).toHaveText('Clé de récupération active')
   await page.locator('#recovery-kit-password').fill('Secret-Maitre-1')
   await page.locator('#create-recovery-kit').click()
-  await expect(page.locator('#recovery-key-value')).toContainText('WXYZ-WXYZ')
-  await expect(page.locator('.recovery-kit').locator('..').locator('..')).toContainText('L’ancienne ne fonctionne plus')
+  await expect(page.locator('#pending-kit-id')).toContainText('A1234567890123456789')
+  await expect(page.locator('#recovery-key-value')).toHaveCount(0)
+  await expect(page.locator('#copy-recovery-key')).toHaveCount(0)
+  await expect(page.getByRole('dialog', { name: 'Kit de secours' })).toContainText('L’ancien reste actif')
+  await expect(page.locator('#confirm-recovery-kit')).toBeDisabled()
+  await page.locator('#recovery-kit-saved').check()
+  await page.locator('#confirm-recovery-kit').click()
+  await expect(page.locator('#toast')).toContainText('Le PDF ne correspond pas')
+  await expect(page.locator('#pending-kit-id')).toBeVisible()
+  await page.locator('#confirm-recovery-kit').click()
+  await expect(page.locator('#active-kit-id')).toContainText('A1234567890123456789')
+  expect(await page.evaluate(() => window.__calls.filter(c => c.command === 'confirmer_cle_recuperation').every(c => !c.args.cleRecuperation))).toBe(true)
+  await expect(page.locator('#master-password')).toBeVisible()
+  await expect(page.locator('#recovery-key-value')).toHaveCount(0)
+  await expect(page.locator('#toast')).toContainText('L’ancienne clé ne fonctionne plus')
 })
 
 test('partage via le serveur officiel sans configuration, ou via son propre serveur', async ({ page }) => {
@@ -242,8 +272,58 @@ test('importe depuis un gestionnaire en conservant les dossiers', async ({ page 
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Sauvegarde' }).click()
   await expect(page.locator('.manager-formats')).toContainText('KeePass')
-  await page.locator('#browser-import-file').setInputFiles({ name: 'export.xml', mimeType: 'text/xml', buffer: Buffer.from('<KeePassFile/>') })
+  await page.locator('#settings-import-browser').click()
   await expect(page.locator('.import-preview-category')).toHaveText(['Banques', 'Import KeePass'])
   await page.locator('#confirm-import-preview').click()
   await expect(page.getByRole('button', { name: /Banques, 1 accès/ })).toBeVisible()
+})
+
+test('annuler le nouveau kit conserve la session et ne valide aucune clé', async ({ page }) => {
+  await installTauri(page)
+  await page.locator('#settings-button').click()
+  await page.locator('#recovery-kit-password').fill('Secret-Maitre-1')
+  await page.locator('#create-recovery-kit').click()
+  await page.locator('#cancel-recovery-kit').click()
+  await expect(page.locator('#recovery-key-value')).toHaveCount(0)
+  await expect(page.locator('#recovery-kit-status')).toHaveText('Clé de récupération active')
+  expect(await page.evaluate(() => window.__calls.filter(c => c.command.endsWith('cle_recuperation')).map(c => c.command)))
+    .toEqual(['creer_cle_recuperation', 'annuler_cle_recuperation'])
+})
+
+test('le changement conserve le kit sur présentation de sa clé et verrouille l’interface', async ({ page }) => {
+  await installTauri(page)
+  await page.locator('#settings-button').click()
+  const form = page.locator('#change-master-form')
+  await form.getByLabel('Mot de passe actuel').fill('Initial-1')
+  await form.getByLabel('Nouveau mot de passe').fill('Suivant1')
+  await form.getByLabel('Confirmer').fill('Suivant1')
+  await form.getByRole('button').click()
+  expect(await page.evaluate(() => window.__calls.some(c => c.command === 'changer_mot_de_passe_maitre'))).toBe(false)
+  await page.locator('#change-master-kit').fill('kit-synthétique')
+  await form.getByRole('button').click()
+  await expect(page.locator('#master-password')).toBeVisible()
+  expect(await page.evaluate(() => window.__calls.find(c => c.command === 'changer_mot_de_passe_maitre').args.cleRecuperation)).toBe('kit-synthétique')
+})
+
+test('la révocation verrouille le coffre même si le trousseau ne répond pas', async ({ page }) => {
+  await installTauri(page, { biometry: true, cleanupFailure: true })
+  await page.locator('#settings-button').click()
+  await page.locator('#biometry-master').fill('Initial-1')
+  await page.locator('#biometry-kit').fill('kit-synthétique')
+  await page.locator('#disable-biometry').click()
+  await expect(page.locator('#master-password')).toBeVisible()
+  await expect(page.locator('#toast')).toContainText('nettoyage du trousseau')
+})
+
+test('une réponse perdue après publication impose de contrôler le numéro actif', async ({ page }) => {
+  await installTauri(page, { lostAck: true })
+  await page.locator('#settings-button').click()
+  await page.locator('#recovery-kit-password').fill('Secret-Maitre-1')
+  await page.locator('#create-recovery-kit').click()
+  await page.locator('#recovery-kit-saved').check()
+  await page.locator('#confirm-recovery-kit').click()
+  await expect(page.locator('#active-kit-id')).toContainText('A1234567890123456789')
+  await expect(page.getByText('Génération différente. Conservez vos deux kits.')).toBeVisible()
+  await expect(page.locator('#toast')).toContainText('Résultat à vérifier')
+  await expect(page.locator('#pending-kit-id')).toHaveCount(0)
 })

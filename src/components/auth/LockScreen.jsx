@@ -24,7 +24,7 @@ function shellMotion(reduced) {
     : { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0, scale: 1.015, transition: { duration: 0.22, ease: [0.4, 0, 1, 1] } }, transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] } }
 }
 
-export function LockScreen({ configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
+export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
   const reduced = useReducedMotion()
   const [password, setPassword] = useState('')
   const [visible, setVisible] = useState(false)
@@ -91,7 +91,7 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
             <button className="text-button auth-link" id="cancel-recovery" type="button" onClick={() => { setRecovering(false); setRecoveryError(''); setRecovery({ key: '', next: '', confirm: '' }) }}><ArrowLeft size={15} /> Retour au mot de passe</button>
           </form>
         </motion.section></Beam>
-        <p className="auth-footnote">Votre clé de récupération restera valable ensuite.</p>
+        <p className="auth-footnote">Votre kit restera valable. Le coffre passera au format v5, incompatible avec les anciennes versions. Le déverrouillage rapide sera désactivé et l’extension devra être associée à nouveau.</p>
       </motion.main>
     )
   }
@@ -139,6 +139,8 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
           <button className="primary-button auth-submit" type="submit" disabled={busy || !passwordValid}>
             {busy ? 'Vérification...' : configured ? 'Déverrouiller' : 'Créer le coffre'}
           </button>
+          {kitStatus?.warning && <p role="alert">{kitStatus.warning}</p>}
+          {kitStatus?.id && <p id="active-kit-id">Kit actif indiqué par le coffre · {kitStatus.id}</p>}
           {configured && recoveryAvailable && (
             <button className="text-button auth-link" id="forgot-password" type="button" onClick={() => { setPassword(''); setVisible(false); setRecovering(true) }}>Mot de passe oublié ?</button>
           )}

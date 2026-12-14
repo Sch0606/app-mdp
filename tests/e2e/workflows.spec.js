@@ -99,7 +99,7 @@ test.beforeEach(async ({ page }) => {
       }
       if (command === 'exporter') return '{"version":3}'
       if (command === 'previsualiser_import') {
-        if (args.csvText?.includes('empty-import')) return []
+        if (window.__emptyImport) return []
         return [{ plateforme: 'Compte importé', email: 'import@example.fr', mdp: 'Import-Secret-123!', site: 'https://example.com', notes: '', totp_secret: '', icon_url: '' }]
       }
       if (command === 'importer_selection') {
@@ -501,11 +501,7 @@ test('exporte une sauvegarde depuis les paramètres', async ({ page }) => {
 test('prévisualise puis importe un fichier navigateur', async ({ page }) => {
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Sauvegarde' }).click()
-  await page.locator('#browser-import-file').setInputFiles({
-    name: 'passwords.csv',
-    mimeType: 'text/csv',
-    buffer: Buffer.from('name,url,username,password\nCompte importé,https://example.com,import@example.fr,Import-Secret-123!'),
-  })
+  await page.locator('#settings-import-browser').click()
 
   await expect(page.getByRole('dialog', { name: 'Accès trouvés' })).toBeVisible()
   await page.locator('#confirm-import-preview').click()
@@ -515,11 +511,8 @@ test('prévisualise puis importe un fichier navigateur', async ({ page }) => {
 test('affiche un retour clair quand le fichier navigateur ne contient aucun mot de passe', async ({ page }) => {
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Sauvegarde' }).click()
-  await page.locator('#browser-import-file').setInputFiles({
-    name: 'empty-import.csv',
-    mimeType: 'text/csv',
-    buffer: Buffer.from('name,url,username,password\nempty-import,,,'),
-  })
+  await page.evaluate(() => { window.__emptyImport = true })
+  await page.locator('#settings-import-browser').click()
 
   await expect(page.getByRole('dialog', { name: 'Accès trouvés' })).toHaveCount(0)
   await expect(page.locator('#toast')).toContainText('Aucun mot de passe')
@@ -730,4 +723,157 @@ test('un téléchargement interrompu libère l’URL de la sauvegarde', async ({
   await page.locator('#confirm-backup').click()
   await expect.poll(() => page.evaluate(() => window.__released)).toBe(true)
   await expect(page.getByRole('dialog', { name: 'Créer une sauvegarde' })).toBeVisible()
+})
+
+test('annule le lot natif sans transmettre de fichier ni de secret à l’interface', async ({ page }) => {
+  const logged = []
+  page.on('console', message => logged.push(message.text()))
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Sauvegarde' }).click()
+  await page.locator('#settings-import-browser').click()
+  await expect(page.locator('#import-preview-list')).toContainText('Compte importé')
+  await expect(page.locator('body')).not.toContainText('Import-Secret-123!')
+  await page.locator('#cancel-import-preview').click()
+  await expect(page.locator('#import-preview-list')).toHaveCount(0)
+  const calls = await page.evaluate(() => window.__calls.filter(c => c.command.includes('import')))
+  expect(calls.map(c => [c.command, c.args])).toEqual([
+    ['previsualiser_import', { sauvegarde: false }], ['annuler_import', { lot: 'demo' }],
+  ])
+  expect(logged.join(' ')).not.toContain('Import-Secret-123!')
+})
+
+test('quitter la fiche détruit le brouillon et les notes privées', async ({ page }) => {
+  await page.locator('#new-access').click()
+  await page.locator('#mdp').fill('Brouillon-42!')
+  await page.locator('#entry-notes').fill('Note du brouillon')
+  await page.locator('#entry-totp').fill('JBSWY3DPEHPK3PXP')
+  await page.locator('#settings-button').click()
+  await page.locator('#close-settings').click()
+  await expect(page.locator('#new-access')).toBeVisible()
+  await expect(page.locator('#mdp')).toHaveCount(0)
+  await page.locator('#new-access').click()
+  for (const id of ['mdp', 'entry-notes', 'entry-totp']) await expect(page.locator('#' + id)).toHaveValue('')
+})
+
+test('la réponse 2FA expirée ne réaffiche pas le code', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.addEventListener('DOMContentLoaded', () => {
+      const core = window.__TAURI__.core
+      const invoke = core.invoke
+      core.invoke = (name, args) => name === 'generer_totp'
+        ? Promise.resolve({ code: '999999', remaining: 30, expires_at: 1 })
+        : invoke(name, args)
+    })
+  })
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Afficher le code temporaire de Google' })).toBeVisible()
+  await expect(page.locator('.entry-totp-pill')).toHaveCount(0)
+})
+
+test('le mot de passe de sauvegarde quitte le champ dès la confirmation', async ({ page }) => {
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Sauvegarde' }).click()
+  await page.locator('#settings-import-vault').click()
+  await page.locator('#backup-password').fill('Synthétique-42!')
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = (name, args) => name === 'importer'
+      ? new Promise((_, reject) => {
+        window.__keys = Object.keys(args).sort()
+        window.__interrupt = () => reject(new Error('Import interrompu'))
+      })
+      : invoke(name, args)
+  })
+  await page.locator('#confirm-backup').click()
+  await expect(page.locator('#backup-password')).toHaveValue('')
+  expect(await page.evaluate(() => window.__keys)).toEqual(['lot', 'password'])
+  await page.evaluate(() => window.__interrupt())
+  await expect(page.locator('#backup-password')).toBeEnabled()
+})
+
+test('un aperçu reçu après le retour au coffre est annulé', async ({ page }) => {
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Sauvegarde' }).click()
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = (name, args) => name === 'previsualiser_import'
+      ? new Promise(resolve => {
+        window.__finish = () => resolve({ lot: 'retard', entries: [{ plateforme: 'Tardif', index: 0, lot: 'retard' }] })
+      })
+      : invoke(name, args)
+  })
+  await page.locator('#settings-import-browser').click()
+  await page.locator('#close-settings').click()
+  await page.evaluate(() => window.__finish())
+  await expect.poll(() => page.evaluate(() => window.__calls.some(c => c.command === 'annuler_import' && c.args.lot === 'retard'))).toBe(true)
+  await expect(page.locator('#import-preview-list')).toHaveCount(0)
+})
+
+// Audit du 14/12/2026 : chaque scénario échouait avant sa correction.
+async function failCommand(page, command, message) {
+  await page.evaluate(([name, text]) => {
+    const original = window.__TAURI__.core.invoke
+    window.__TAURI__.core.invoke = (cmd, args) => cmd === name ? Promise.reject(new Error(text)) : original(cmd, args)
+  }, [command, message])
+}
+
+test('une restauration de la corbeille qui échoue affiche l’erreur', async ({ page }) => {
+  await failCommand(page, 'restaurer_corbeille', 'Restauration impossible.')
+  await page.getByRole('tab', { name: 'Corbeille' }).click()
+  await page.getByRole('button', { name: 'Restaurer l’accès' }).click()
+  await expect(page.locator('#toast')).toContainText('Restauration impossible.')
+})
+
+test('une erreur d’un réglage ne remplace pas le statut de mise à jour', async ({ page }) => {
+  await failCommand(page, 'set_autofill_enabled', 'Extension indisponible.')
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Remplissage' }).click()
+  await page.locator('#toggle-autofill').click()
+  await expect(page.locator('#toast')).toContainText('Extension indisponible.')
+  await page.getByRole('button', { name: 'À propos' }).click()
+  await expect(page.locator('#update-status')).toHaveText('Version installée.')
+})
+
+test('la palette ouverte depuis les paramètres ramène à l’éditeur de l’accès', async ({ page }) => {
+  await page.locator('#settings-button').click()
+  await page.keyboard.press('Control+k')
+  await page.locator('#command-search').fill('Google')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#plateforme')).toHaveValue('Google')
+})
+
+test('la palette ouvre le site avec le navigateur du système', async ({ page }) => {
+  await page.keyboard.press('Control+k')
+  await page.locator('#command-search').fill('Google')
+  await page.keyboard.press('Control+o')
+  await expect.poll(() => page.evaluate(() => window.__calls.find((call) => call.command === 'plugin:opener|open_url')?.args.url))
+    .toBe('https://google.com')
+  expect(await page.evaluate(() => window.__opened)).toBeUndefined()
+})
+
+test('le raccourci de verrouillage refuse une touche seule et Échap annule', async ({ page }) => {
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Raccourcis' }).click()
+  await page.locator('#record-lock-hotkey').click()
+  await page.keyboard.press('a')
+  await expect(page.locator('#toast')).toContainText('Ajoutez Ctrl, Alt ou ⌘')
+  await page.locator('#record-lock-hotkey').click()
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Control+Shift+L')
+  await expect(page.locator('#lock-hotkey-display')).toHaveText('Aucun')
+  await page.locator('#record-lock-hotkey').click()
+  await page.keyboard.press('Control+Shift+L')
+  await expect(page.locator('#lock-hotkey-display')).toHaveText('Ctrl+Shift+L')
+  // Pendant une nouvelle capture, l’ancien raccourci ne verrouille pas.
+  await page.locator('#record-lock-hotkey').click()
+  await page.keyboard.press('Control+Shift+L')
+  await expect(page.locator('#settings-page')).toBeVisible()
+})
+
+test('un accès consulté apparaît aussitôt dans les récents', async ({ page }) => {
+  await page.getByRole('button', { name: 'Afficher Google' }).click({ position: { x: 20, y: 10 } })
+  await page.locator('#filter-recent').click()
+  await expect(page.getByRole('button', { name: 'Afficher Google' })).toBeVisible()
 })

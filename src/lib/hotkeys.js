@@ -34,6 +34,16 @@ export function hotkeyFromEvent(event) {
   ].filter(Boolean).join('+')
 }
 
+// Sans Ctrl, Alt ou ⌘, une simple frappe (« A », Entrée…) verrouillerait le coffre
+// pendant la saisie. Seules les touches de fonction sont admises seules.
+export function isValidLockHotkey(value) {
+  if (!value) return false
+  const parts = value.endsWith('++') ? [...value.slice(0, -2).split('+').filter(Boolean), '+'] : value.split('+')
+  const key = parts.at(-1)
+  if (/^F([1-9]|1\d|2[0-4])$/.test(key)) return true
+  return parts.slice(0, -1).some((part) => part === 'Ctrl' || part === 'Alt' || part === 'Meta')
+}
+
 export function isReservedHotkey(value, mac = isMac) {
   return mac && MAC_RESERVED.has(value)
 }

@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Manager};
+#[cfg(not(windows))]
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use zeroize::Zeroizing;
 
@@ -16,6 +17,7 @@ struct Receipt {
     key: Zeroizing<[u8; 32]>,
     tag: [u8; 32],
     expires: Option<Instant>,
+    sequence: Option<std::num::NonZeroU32>,
 }
 
 impl Receipt {
@@ -29,6 +31,7 @@ impl Receipt {
             _ => 30000,
         };
         Self {
+            sequence: None,
             key,
             tag: mac.finalize().into_bytes().into(),
             expires: (delay != 0).then(|| Instant::now() + Duration::from_millis(delay)),
@@ -42,53 +45,139 @@ impl Receipt {
 }
 
 impl ClipboardState {
+    #[cfg(test)]
     fn write_with(
         &self,
         text: &str,
         delay: u64,
         write: impl FnOnce(&str) -> Result<(), String>,
     ) -> Result<(), String> {
+        self.publish(text, delay, |value| write(value).map(|_| None))
+    }
+
+    fn publish(
+        &self,
+        text: &str,
+        delay: u64,
+        write: impl FnOnce(&str) -> Result<Option<std::num::NonZeroU32>, String>,
+    ) -> Result<(), String> {
         let mut slot = self.0.lock().map_err(|_| "Presse-papiers indisponible.")?;
-        let receipt = Receipt::new(text, delay);
-        write(text)?;
+        if text.contains('\0') {
+            return Err("Texte incompatible avec le presse-papiers.".into());
+        }
+        let mut receipt = Receipt::new(text, delay);
+        receipt.sequence = write(text)?;
         *slot = Some(receipt);
         Ok(())
     }
 
     // Conserver le reçu si le système est temporairement indisponible.
+    #[cfg(any(test, not(windows)))]
     fn clear_with(
         &self,
         force: bool,
         read: impl FnOnce() -> Option<String>,
         clear: impl FnOnce() -> bool,
     ) {
+        self.cleanup(force, |receipt| {
+            let Some(current) = read().map(Zeroizing::new) else {
+                return false;
+            };
+            !receipt.matches(&current) || clear()
+        })
+    }
+
+    fn expire_current(&self) {
+        if let Ok(mut slot) = self.0.lock() {
+            if let Some(receipt) = slot.as_mut() {
+                receipt.expires = Some(Instant::now());
+            }
+        }
+    }
+
+    fn cleanup(&self, force: bool, remove: impl FnOnce(&Receipt) -> bool) {
         let Ok(mut slot) = self.0.lock() else { return };
         let Some(receipt) = slot.as_mut() else { return };
         if !force && !receipt.expires.is_some_and(|t| t <= Instant::now()) {
             return;
         }
         receipt.expires = Some(Instant::now());
-        let Some(current) = read().map(Zeroizing::new) else {
-            return;
-        };
-        if receipt.matches(&current) && !clear() {
+        if !remove(receipt) {
             return;
         }
         *slot = None;
     }
 }
 
+const FAILED: &str = "Écriture dans le presse-papiers impossible.";
+
+#[cfg(windows)]
+fn publish_text(value: &str) -> Result<Option<std::num::NonZeroU32>, String> {
+    use clipboard_win::{options::NoClear, raw, register_format, Clipboard};
+    let format = register_format("ExcludeClipboardContentFromMonitorProcessing").ok_or(FAILED)?;
+    let _open = Clipboard::new_attempts(10).map_err(|_| FAILED)?;
+    raw::empty().map_err(|_| FAILED)?;
+    // Poser le marqueur avant le secret, pendant la même ouverture exclusive.
+    raw::set_without_clear(format.get(), &[0; 4]).map_err(|_| FAILED)?;
+    raw::set_string_with(value, NoClear).map_err(|_| FAILED)?;
+    Ok(raw::seq_num())
+}
+
+#[cfg(not(windows))]
+fn publish_text(value: &str) -> Result<Option<std::num::NonZeroU32>, String> {
+    #[cfg(target_os = "macos")]
+    use arboard::SetExtApple;
+    #[cfg(target_os = "linux")]
+    use arboard::SetExtLinux;
+    let mut clipboard = arboard::Clipboard::new().map_err(|_| FAILED)?;
+    let setter = clipboard.set();
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let setter = setter.exclude_from_history();
+    setter.text(value).map_err(|_| FAILED)?;
+    Ok(None)
+}
+
 pub fn write(app: &AppHandle, text: &str, delay: u64) -> Result<(), String> {
     app.state::<ClipboardState>()
-        .write_with(text, delay, |value| {
-            app.clipboard()
-                .write_text(value)
-                .map_err(|_| "Écriture dans le presse-papiers impossible.".into())
-        })
+        .publish(text, delay, publish_text)
+}
+
+#[cfg(windows)]
+fn clear_windows(receipt: &Receipt) -> bool {
+    use clipboard_win::{raw, Clipboard};
+    let Ok(_open) = Clipboard::new_attempts(10) else {
+        return false;
+    };
+    // La comparaison et l’effacement se font sous la même ouverture exclusive.
+    if receipt.sequence.is_some() && receipt.sequence != raw::seq_num() {
+        return true;
+    }
+    if !raw::is_format_avail(clipboard_win::formats::CF_UNICODETEXT) {
+        return true;
+    }
+    let mut bytes = Zeroizing::new(Vec::new());
+    if raw::get_string(&mut bytes).is_err() {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    !receipt.matches(text) || raw::empty().is_ok()
+}
+
+// Sous le verrou du coffre, marquer uniquement la copie de cette session.
+// Le nettoyage système peut ensuite s’exécuter après une nouvelle ouverture.
+pub fn expire_current(app: &AppHandle) {
+    if let Some(state) = app.try_state::<ClipboardState>() {
+        state.expire_current();
+    }
 }
 
 pub fn clear(app: &AppHandle, force: bool) {
     if let Some(state) = app.try_state::<ClipboardState>() {
+        #[cfg(windows)]
+        state.cleanup(force, clear_windows);
+        #[cfg(not(windows))]
         state.clear_with(
             force,
             || app.clipboard().read_text().ok(),
@@ -157,4 +246,29 @@ fn clipboard_cleanup_only_matches_our_value() {
     assert!(!receipt.matches("autre copie"));
     assert!(receipt.expires.is_some());
     assert!(Receipt::new("autre", 0).expires.is_none());
+}
+
+#[test]
+fn old_deadline_cannot_clear_a_new_copy_even_with_identical_text() {
+    let state = ClipboardState::default();
+    state.write_with("test", 30000, |_| Ok(())).unwrap();
+    state.expire_current();
+    state.write_with("test", 120000, |_| Ok(())).unwrap();
+    state.cleanup(false, |_| panic!("La nouvelle copie reste valide"));
+    assert!(state.write_with("abc\0def", 0, |_| panic!()).is_err());
+    state.clear_with(true, || Some("test".into()), || true);
+    assert!(state.0.lock().unwrap().is_none());
+}
+
+#[test]
+fn lock_marks_an_untimed_copy_and_cleanup_retries_without_forcing_the_next_one() {
+    let state = ClipboardState::default();
+    state.write_with("ancienne", 0, |_| Ok(())).unwrap();
+    state.expire_current();
+    state.clear_with(false, || Some("ancienne".into()), || false);
+    state.write_with("nouvelle", 0, |_| Ok(())).unwrap();
+    state.cleanup(false, |_| panic!("Nouvelle session"));
+    state.expire_current();
+    state.clear_with(false, || Some("nouvelle".into()), || true);
+    assert!(state.0.lock().unwrap().is_none());
 }

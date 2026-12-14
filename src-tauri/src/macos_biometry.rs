@@ -235,10 +235,6 @@ pub fn status() -> BiometryUiStatus {
     }
 }
 
-pub fn is_enabled() -> bool {
-    has_stored_password().unwrap_or(false)
-}
-
 fn add_item(keychain: Keychain, password: &str) -> i32 {
     let data = CFData::from_bytes(password.as_bytes());
     let label = CFString::from_str(KEYCHAIN_LABEL);

@@ -147,13 +147,14 @@ export function filterEntries(entries, query = '', filter = 'all', now = Math.fl
   const terms = String(query).trim().split(/\s+/).filter(Boolean)
   // `#banque` cherche une étiquette ; les autres mots cherchent dans le texte et les étiquettes.
   const tagTerms = terms.filter((term) => term.startsWith('#') && term.length > 1).map((term) => normalizeText(term.slice(1)))
-  const normalizedQuery = normalizeText(terms.filter((term) => !term.startsWith('#')).join(' '))
+  // Chaque mot doit apparaître, dans n’importe quel ordre (« banque lea »).
+  const textTerms = terms.filter((term) => !term.startsWith('#')).map(normalizeText).filter(Boolean)
   const tagFilter = filter.startsWith('tag:') ? filter.slice(4) : ''
 
   return entries.filter((entry) => {
     const tags = entry.tags || []
     const searchable = normalizeText(`${entry.plateforme || ''} ${entry.email || ''} ${entry.site || ''} ${tags.join(' ')}`)
-    if (normalizedQuery && !searchable.includes(normalizedQuery)) return false
+    if (textTerms.some((term) => !searchable.includes(term))) return false
     if (tagTerms.some((term) => !tags.some((tag) => normalizeText(tag).startsWith(term)))) return false
     if (tagFilter) return tags.includes(tagFilter)
     if (filter === 'favorites') return Boolean(entry.favorite)

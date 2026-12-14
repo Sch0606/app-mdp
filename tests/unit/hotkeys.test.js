@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey } from '../../src/lib/hotkeys.js'
+import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey, isValidLockHotkey } from '../../src/lib/hotkeys.js'
 
 const key = (overrides) => ({ ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, key: '', code: '', ...overrides })
 
@@ -27,4 +27,17 @@ test('affichage avec les symboles macOS ou les noms PC', () => {
   assert.equal(displayHotkey('Ctrl+Alt+Shift+Meta+L', false), 'Ctrl+Alt+Shift+Win+L')
   assert.equal(displayHotkey('Ctrl++', false), 'Ctrl++')
   assert.equal(displayHotkey('', true), '')
+})
+
+test('un raccourci de verrouillage exige Ctrl, Alt ou ⌘, sauf pour une touche de fonction', () => {
+  assert.ok(isValidLockHotkey('Ctrl+Shift+L'))
+  assert.ok(isValidLockHotkey('Alt+L'))
+  assert.ok(isValidLockHotkey('Meta+L'))
+  assert.ok(isValidLockHotkey('F9'))
+  assert.ok(isValidLockHotkey('Shift+F12'))
+  assert.equal(isValidLockHotkey('A'), false)
+  assert.equal(isValidLockHotkey('Shift+A'), false)
+  assert.equal(isValidLockHotkey('Escape'), false)
+  assert.equal(isValidLockHotkey('Enter'), false)
+  assert.equal(isValidLockHotkey(''), false)
 })

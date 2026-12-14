@@ -196,19 +196,6 @@ impl AppState {
             .start(self, &action)
     }
 
-    async fn verify_approved<T: Send + 'static>(
-        &self,
-        stamp: Stamp,
-        action: impl FnOnce(&mut PasswordStore) -> Result<T, store::StoreError> + Send + 'static,
-    ) -> Result<T, String> {
-        let state = self.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            state.verify_at(stamp.epoch, true, Some(stamp), action)
-        })
-        .await
-        .map_err(|_| "L’authentification a été interrompue.".to_string())?
-    }
-
     async fn authenticate<T: Send + 'static>(
         &self,
         requires_open: bool,
@@ -233,11 +220,7 @@ async fn unlock_from_biometry(
     tauri::async_runtime::spawn_blocking(move || {
         let secret = zeroize::Zeroizing::new(secret);
         state.verify(epoch, false, |store| {
-            match store.unlock_with_vault_key(&secret) {
-                Ok(()) => {}
-                Err(store::StoreError::InvalidKey) => store.unlock(secret.to_string())?,
-                Err(error) => return Err(error),
-            }
+            store.unlock_biometric(&secret)?;
             Ok(store.prepare_open())
         })
     })
@@ -439,104 +422,158 @@ fn auth_status(state: State<AppState>) -> Result<AuthStatus, String> {
 }
 
 #[tauri::command]
-#[cfg(not(target_os = "macos"))]
-async fn biometrie_status(app: AppHandle) -> Result<BiometryUiStatus, String> {
-    run_biometry(move || map_biometry_status(&app)).await
-}
-
-#[tauri::command]
-#[cfg(target_os = "macos")]
-fn biometrie_status() -> Result<BiometryUiStatus, String> {
-    Ok(macos_biometry::status())
-}
-
-#[tauri::command]
-#[cfg(not(target_os = "macos"))]
-async fn activer_biometrie(
-    window: tauri::WebviewWindow,
+async fn biometrie_status(
     app: AppHandle,
     state: State<'_, AppState>,
-    password: String,
 ) -> Result<BiometryUiStatus, String> {
-    let stamp = state.approve(&window, Action::Biometry(true)).await?;
-    let vault_key = state
-        .verify_approved(stamp, move |store| {
-            store.unlock(password)?;
-            store.vault_key_for_biometry()
-        })
-        .await?;
-
-    let session = state.inner().clone();
-    let mut vault_key = zeroize::Zeroizing::new(vault_key);
-    run_biometry(move || {
-        let status = app.biometry().status().map_err(|error| error.to_string())?;
-        if !status.is_available {
-            return Err(status
-                .error
-                .unwrap_or_else(|| "Biometrie indisponible sur cet appareil.".to_string()));
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let enrolled = store
+            .lock()
+            .map_err(|_| "Coffre indisponible.")?
+            .biometric_enrollment()
+            .map_err(|e| e.to_string())?;
+        #[cfg(target_os = "macos")]
+        let mut status = {
+            let _ = app;
+            macos_biometry::status()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let mut status = map_biometry_status(&app).unwrap_or(BiometryUiStatus {
+            is_available: false,
+            is_enabled: false,
+            biometry_type: "None".into(),
+            error: Some("Déverrouillage rapide indisponible sur cet appareil.".into()),
+        });
+        if let Some(enabled) = enrolled {
+            if enabled && !status.is_enabled {
+                status.is_available = false;
+                status.error =
+                    Some("Enrôlement introuvable. Désactivez-le avant de le recréer.".into());
+            }
+            status.is_enabled = enabled;
         }
+        Ok(status)
+    })
+    .await
+    .map_err(|_| "Vérification biométrique interrompue.".to_string())?
+}
 
-        stamp.recheck(&session)?;
+// Sérialiser aussi la partie système, sans conserver le verrou du coffre pendant une invite.
+async fn lifecycle<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    static ACTIVE: Mutex<()> = Mutex::new(());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = ACTIVE
+            .try_lock()
+            .map_err(|_| "Une modification des clés est déjà en cours.")?;
+        task()
+    })
+    .await
+    .map_err(|_| "Opération interrompue. Vérifiez le coffre avant de recommencer.".to_string())?
+}
+
+fn remove_enrollment(app: &AppHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos_biometry::remove_password().is_ok_and(|s| !s.is_enabled)
+    }
+    #[cfg(windows)]
+    {
+        app.biometry().remove_data(biometry_data_options()).is_ok()
+            && matches!(app.biometry().has_data(biometry_data_options()), Ok(false))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = app;
+        true
+    }
+}
+
+fn save_enrollment(app: &AppHandle, mut secret: zeroize::Zeroizing<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos_biometry::store_password(&secret).map(|_| ())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if !map_biometry_status(app).is_ok_and(|s| s.is_available) {
+            return Err("Déverrouillage rapide indisponible sur cet appareil.".into());
+        }
         app.biometry()
             .set_data(SetDataOptions {
-                domain: BIOMETRY_DOMAIN.to_string(),
-                name: BIOMETRY_MASTER_PASSWORD_NAME.to_string(),
-                data: std::mem::take(&mut *vault_key),
+                domain: BIOMETRY_DOMAIN.into(),
+                name: BIOMETRY_MASTER_PASSWORD_NAME.into(),
+                data: std::mem::take(&mut *secret),
             })
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| {
+                "Enregistrement biométrique impossible. Utilisez le mot de passe maître."
+                    .to_string()
+            })
+    }
+}
 
-        map_biometry_status(&app)
+fn finish_rotation(app: &AppHandle, remove: bool) -> bool {
+    desktop_autofill::reset(app);
+    clear_icon_cache();
+    secure_clipboard::clear(app, false);
+    !remove || remove_enrollment(app)
+}
+
+#[tauri::command]
+async fn activer_biometrie(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+    password: String,
+    cle_recuperation: Option<String>,
+) -> Result<bool, String> {
+    let mut password = zeroize::Zeroizing::new(password);
+    let code = zeroize::Zeroizing::new(cle_recuperation.unwrap_or_default());
+    let stamp = state.approve(&window, Action::Biometry(true)).await?;
+    let state = state.inner().clone();
+    lifecycle(move || {
+        let secret = PasswordStore::new_biometric_credential();
+        let rotation = state.verify_at(stamp.epoch, true, Some(stamp), |store| {
+            store.prepare_biometry(std::mem::take(&mut *password), &code, Some(&secret))
+        })?;
+        stamp.recheck(&state)?;
+        save_enrollment(&app, secret)?;
+        state.verify_at(stamp.epoch, true, Some(stamp), |store| {
+            store.commit_rotation(rotation)?;
+            secure_clipboard::expire_current(&app);
+            Ok(())
+        })?;
+        Ok(finish_rotation(&app, false))
     })
     .await
 }
 
 #[tauri::command]
-#[cfg(target_os = "macos")]
-async fn activer_biometrie(
-    window: tauri::WebviewWindow,
-    state: State<'_, AppState>,
-    password: String,
-) -> Result<BiometryUiStatus, String> {
-    let stamp = state.approve(&window, Action::Biometry(true)).await?;
-    let vault_key = state
-        .verify_approved(stamp, move |store| {
-            store.unlock(password)?;
-            store.vault_key_for_biometry()
-        })
-        .await?;
-
-    let vault_key = zeroize::Zeroizing::new(vault_key);
-    stamp.recheck(&state)?;
-    macos_biometry::store_password(&vault_key)
-}
-
-#[tauri::command]
-#[cfg(not(target_os = "macos"))]
 async fn desactiver_biometrie(
     window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<BiometryUiStatus, String> {
+    password: String,
+    cle_recuperation: Option<String>,
+) -> Result<bool, String> {
+    let mut password = zeroize::Zeroizing::new(password);
+    let code = zeroize::Zeroizing::new(cle_recuperation.unwrap_or_default());
     let stamp = state.approve(&window, Action::Biometry(false)).await?;
-    let session = state.inner().clone();
-    run_biometry(move || {
-        stamp.recheck(&session)?;
-        app.biometry()
-            .remove_data(biometry_data_options())
-            .map_err(|error| error.to_string())?;
-        map_biometry_status(&app)
+    let state = state.inner().clone();
+    lifecycle(move || {
+        state.verify_at(stamp.epoch, true, Some(stamp), |store| {
+            let rotation = store.prepare_biometry(std::mem::take(&mut *password), &code, None)?;
+            store.commit_rotation(rotation)?;
+            secure_clipboard::expire_current(&app);
+            Ok(())
+        })?;
+        Ok(finish_rotation(&app, true))
     })
     .await
-}
-
-#[tauri::command]
-#[cfg(target_os = "macos")]
-async fn desactiver_biometrie(
-    window: tauri::WebviewWindow,
-    state: State<'_, AppState>,
-) -> Result<BiometryUiStatus, String> {
-    state.approve(&window, Action::Biometry(false)).await?;
-    macos_biometry::remove_password()
 }
 
 #[tauri::command]
@@ -600,19 +637,83 @@ async fn creer_cle_recuperation(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     password: String,
-) -> Result<SessionReply<SecretReply>, String> {
-    let password = zeroize::Zeroizing::new(password);
+) -> Result<String, String> {
+    let mut password = zeroize::Zeroizing::new(password);
     let stamp = state.approve(&window, Action::Recovery).await?;
-    let key = state
-        .verify_approved(stamp, move |store| {
-            store.create_recovery_key(password.to_string())
-        })
-        .await?;
-    Ok(SessionReply {
-        state: state.inner().clone(),
-        stamp,
-        value: SecretReply(zeroize::Zeroizing::new(key)),
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let code =
+            zeroize::Zeroizing::new(state.verify_at(stamp.epoch, true, Some(stamp), |store| {
+                store.create_recovery_key(std::mem::take(&mut *password))
+            })?);
+        let path = rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title("Enregistrer le kit provisoire dans un nouveau fichier local")
+            .add_filter("PDF", &["pdf"])
+            .set_file_name("clave-kit-provisoire.pdf")
+            .save_file();
+        let mut store = state.active_session(stamp.epoch)?;
+        let result = path
+            .ok_or_else(|| "Enregistrement annulé. Le kit actif reste inchangé.".to_string())
+            .and_then(|path| store.save_kit_pdf(&path, &code).map_err(|e| e.to_string()));
+        if result.is_err() {
+            store.cancel_kit();
+        }
+        result
     })
+    .await
+    .map_err(|_| "Enregistrement interrompu. Aucun nouveau kit activé.".to_string())?
+}
+
+#[tauri::command]
+fn annuler_cle_recuperation(state: State<AppState>) -> Result<(), String> {
+    state
+        .store
+        .lock()
+        .map_err(|_| "Coffre indisponible.")?
+        .cancel_kit();
+    Ok(())
+}
+
+#[tauri::command]
+async fn confirmer_cle_recuperation(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    main_only(window.label())?;
+    let epoch = state.epoch()?;
+    state.require_open()?;
+    let picker = window.clone();
+    let check = state.inner().clone();
+    let (path, id) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let path = rfd::FileDialog::new()
+            .set_parent(&picker)
+            .set_title("Relire le PDF provisoire enregistré")
+            .add_filter("PDF", &["pdf"])
+            .pick_file()
+            .ok_or("Vérification annulée. Le kit actif reste inchangé.")?;
+        let id = check
+            .active_session(epoch)?
+            .verify_kit_pdf(&path)
+            .map_err(|e| e.to_string())?;
+        Ok((path, id))
+    })
+    .await
+    .map_err(|_| "Vérification interrompue.")??;
+    let stamp = state
+        .approve(&window, Action::ConfirmRecovery(id.clone()))
+        .await?;
+    let state = state.inner().clone();
+    lifecycle(move || {
+        state.verify_at(epoch, true, Some(stamp), |store| {
+            store.activate_kit_pdf(&path, &id)?;
+            secure_clipboard::expire_current(&app);
+            Ok(())
+        })?;
+        Ok(finish_rotation(&app, true))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -622,23 +723,18 @@ async fn recuperer_coffre(
     cle_recuperation: String,
     nouveau_password: String,
 ) -> Result<AuthStatus, String> {
-    let status = state
-        .authenticate(false, move |store| {
+    let epoch = state.epoch()?;
+    let state = state.inner().clone();
+    lifecycle(move || {
+        let status = state.verify(epoch, false, |store| {
             store.recover_with_key(cle_recuperation, nouveau_password)?;
+            secure_clipboard::expire_current(&app);
             Ok(store.prepare_open())
-        })
-        .await?;
-
-    // Révoquer l’enrôlement biométrique après une récupération.
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app;
-        let _ = macos_biometry::remove_password();
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = app.biometry().remove_data(biometry_data_options());
-
-    Ok(status)
+        })?;
+        finish_rotation(&app, true);
+        Ok(status)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -827,44 +923,26 @@ async fn changer_mot_de_passe_maitre(
     state: State<'_, AppState>,
     ancien_password: String,
     nouveau_password: String,
-) -> Result<AuthStatus, String> {
-    #[cfg(target_os = "macos")]
-    let touch_id_was_enabled = macos_biometry::is_enabled();
-
+    cle_recuperation: Option<String>,
+) -> Result<bool, String> {
+    let mut current = zeroize::Zeroizing::new(ancien_password);
+    let mut next = zeroize::Zeroizing::new(nouveau_password);
+    let code = zeroize::Zeroizing::new(cle_recuperation.unwrap_or_default());
     let stamp = state.approve(&window, Action::Master).await?;
-    let (auth_status, _vault_key) = state
-        .verify_approved(stamp, move |store| {
-            store.change_master_password(ancien_password, nouveau_password)?;
-            #[cfg(target_os = "macos")]
-            let key = store
-                .vault_key_for_biometry()
-                .ok()
-                .map(zeroize::Zeroizing::new);
-            #[cfg(not(target_os = "macos"))]
-            let key = ();
-            Ok((store.auth_status(), key))
-        })
-        .await?;
-
-    // Touch ID conserve la clé du coffre, inchangée : elle est réécrite pour
-    // convertir un ancien enrôlement qui contenait le mot de passe maître.
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app;
-        if touch_id_was_enabled
-            && _vault_key
-                .as_deref()
-                .map_or(true, |key| macos_biometry::store_password(key).is_err())
-        {
-            let _ = macos_biometry::remove_password();
-        }
-    }
-    // Windows Hello conserverait l'ancien mot de passe (le réenregistrer exigerait une
-    // nouvelle invite) : on le retire, l'interface propose alors de le réactiver.
-    #[cfg(not(target_os = "macos"))]
-    let _ = app.biometry().remove_data(biometry_data_options());
-
-    Ok(auth_status)
+    let state = state.inner().clone();
+    lifecycle(move || {
+        state.verify_at(stamp.epoch, true, Some(stamp), |store| {
+            store.change_master_password(
+                std::mem::take(&mut *current),
+                std::mem::take(&mut *next),
+                &code,
+            )?;
+            secure_clipboard::expire_current(&app);
+            Ok(())
+        })?;
+        Ok(finish_rotation(&app, true))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -885,10 +963,11 @@ fn lock(app: AppHandle, state: State<AppState>) -> Result<AuthStatus, String> {
     let mut store = state.store.lock().unwrap_or_else(|error| error.into_inner());
     store.lock();
     let status = store.auth_status();
+    secure_clipboard::expire_current(&app);
     drop(store);
     desktop_autofill::reset(&app);
     clear_icon_cache();
-    secure_clipboard::clear(&app, true);
+    secure_clipboard::clear(&app, false);
     Ok(status)
 }
 
@@ -910,9 +989,12 @@ fn charger(
         .finish_open(ouverture)
         .map(|data| project(&store, data));
     let relocked = was_open && !store.has_session_key();
+    if relocked {
+        secure_clipboard::expire_current(&app);
+    }
     drop(store);
     if relocked {
-        secure_clipboard::clear(&app, true);
+        secure_clipboard::clear(&app, false);
         desktop_autofill::reset(&app);
         clear_icon_cache();
         let _ = app.emit("system-locked", "lecture");
@@ -1465,27 +1547,93 @@ fn icon_data_url(content_type: &str, bytes: &[u8]) -> Option<String> {
     ))
 }
 
+#[derive(serde::Serialize)]
+struct ImportPreview {
+    lot: String,
+    entries: Vec<vault_view::Preview>,
+    ignored: usize,
+}
+
+fn prepare_import(
+    state: &AppState,
+    epoch: u64,
+    path: &std::path::Path,
+    backup: bool,
+) -> Result<ImportPreview, String> {
+    drop(state.active_session(epoch)?);
+    let content = importers::read_file(path)?;
+    let lot = PasswordStore::generate_password();
+    let expires = std::time::Instant::now() + Duration::from_secs(300);
+    if backup {
+        let mut store = state.active_session(epoch)?;
+        store.pending_backup = Some(importers::PendingBackup {
+            id: lot.clone(),
+            expires,
+            content,
+        });
+        return Ok(ImportPreview {
+            lot,
+            entries: Vec::new(),
+            ignored: 0,
+        });
+    }
+    let mut parsed = importers::parse_import_file(&content)?;
+    drop(content);
+    let batch = vault_view::Batch {
+        id: lot.clone(),
+        entries: std::mem::take(&mut parsed.entries),
+        expires,
+    };
+    let entries = batch.preview();
+    let mut store = state.active_session(epoch)?;
+    store.import_batch = (!entries.is_empty()).then_some(batch);
+    Ok(ImportPreview {
+        lot,
+        entries,
+        ignored: parsed.ignored,
+    })
+}
+
 #[tauri::command]
-fn previsualiser_import(
-    state: State<AppState>,
-    csv_text: String,
-) -> Result<Vec<vault_view::Preview>, String> {
+async fn previsualiser_import(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    sauvegarde: bool,
+) -> Result<Option<ImportPreview>, String> {
+    main_only(window.label())?;
     let epoch = state.epoch()?;
     state.require_open()?;
-    let entries = importers::parse_import_file(&zeroize::Zeroizing::new(csv_text))?;
-    let batch = vault_view::Batch {
-        id: PasswordStore::generate_password(),
-        entries,
-        expires: std::time::Instant::now() + Duration::from_secs(300),
-    };
-    let preview = batch.preview();
-    state.active_session(epoch)?.import_batch = Some(batch);
-    Ok(preview)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        static PICKER: Mutex<()> = Mutex::new(());
+        let _guard = PICKER
+            .try_lock()
+            .map_err(|_| "Un import est déjà en cours.")?;
+        let dialog = rfd::FileDialog::new().set_parent(&window);
+        let dialog = if sauvegarde {
+            dialog
+                .set_title("Importer une sauvegarde Clave")
+                .add_filter("Sauvegarde", &["json", "clave-backup"])
+        } else {
+            dialog
+                .set_title("Importer des accès")
+                .add_filter("Accès", &["csv", "tsv", "txt", "json", "xml"])
+        };
+        let Some(path) = dialog.pick_file() else {
+            return Ok(None);
+        };
+        prepare_import(&state, epoch, &path, sauvegarde).map(Some)
+    })
+    .await
+    .map_err(|_| "La lecture du fichier a été interrompue.".to_string())?
 }
 
 #[tauri::command]
 fn annuler_import(state: State<AppState>, lot: String) -> Result<(), String> {
     let mut store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
+    if store.pending_backup.as_ref().is_some_and(|b| b.id == lot) {
+        store.pending_backup = None;
+    }
     if store.import_batch.as_ref().is_some_and(|b| b.id == lot) {
         store.import_batch = None;
     }
@@ -1505,35 +1653,31 @@ fn import_candidates(store: &PasswordStore, entries: Vec<ImportCandidate>) -> Re
             (categorie, candidate.entry)
         })
         .collect();
-    store.add_passwords(items).map_err(|e| e.to_string())?;
     store
-        .load()
-        .map(|data| project(&store, data))
+        .add_passwords(items)
+        .map(|data| project(store, data))
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn importer_selection(
-    state: State<AppState>,
+async fn importer_selection(
+    state: State<'_, AppState>,
     entries: Vec<vault_view::Pick>,
 ) -> Result<View, String> {
-    let mut store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
-    store.require_unlocked().map_err(|e| e.to_string())?;
-    let selected = vault_view::Batch::take_current(&mut store.import_batch, entries)?;
-    import_candidates(&store, selected)
-}
-
-#[tauri::command]
-fn importer_navigateur(state: State<AppState>, csv_text: String) -> Result<View, String> {
     let epoch = state.epoch()?;
-    state.require_open()?;
-    let entries = importers::parse_import_file(&zeroize::Zeroizing::new(csv_text))?;
-    let store = state.active_session(epoch)?;
-    import_candidates(&store, entries)
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = state.active_session(epoch)?;
+        let selected = vault_view::Batch::take_current(&mut store.import_batch, entries)?;
+        import_candidates(&store, selected)
+    })
+    .await
+    .map_err(|_| "L’import a été interrompu.".to_string())?
 }
 
 #[derive(serde::Serialize)]
 struct TotpCode {
+    expires_at: u64,
     code: String,
     remaining: u64,
 }
@@ -1761,6 +1905,7 @@ fn totp_at(secret: &str, now: u64) -> Result<TotpCode, String> {
     Ok(TotpCode {
         code: format!("{:06}", value % 1_000_000),
         remaining: 30 - now % 30,
+        expires_at: now.saturating_add(30 - now % 30),
     })
 }
 
@@ -1803,6 +1948,63 @@ mod tests {
     }
 
     #[test]
+    fn native_import_requires_selection_preserves_duplicates_and_rejects_interruption() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut store = PasswordStore::new(path.join("data"), path.join("key"), path.join("auth"));
+        store
+            .setup_master_password("exemple synthétique 42!".into())
+            .unwrap();
+        store
+            .add_password(
+                DEFAULT_IMPORT_CATEGORY.into(),
+                PasswordEntry {
+                    plateforme: "Test".into(),
+                    email: "u".into(),
+                    mdp: "initial".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let state = AppState {
+            store: Arc::new(Mutex::new(store)),
+            unlock_guard: Default::default(),
+            gate: Default::default(),
+        };
+        let epoch = state.epoch().unwrap();
+        let file = path.join("fixture.csv");
+        std::fs::write(&file, "\u{feff}name,username,password,notes,totp\nTest,u,  privé  ,noteprivée,OTPTEST\nTest,u,  privé  ,noteprivée,OTPTEST").unwrap();
+        let preview = prepare_import(&state, epoch, &file, false).unwrap();
+        let json = serde_json::to_string(&preview).unwrap();
+        for secret in ["privé", "noteprivée", "OTPTEST", "fixture.csv"] {
+            assert!(!json.contains(secret));
+        }
+        let mut store = state.active_session(epoch).unwrap();
+        assert_eq!(store.load().unwrap()[DEFAULT_IMPORT_CATEGORY].len(), 1);
+        let picks = (0..2)
+            .map(|index| vault_view::Pick {
+                lot: preview.lot.clone(),
+                index,
+            })
+            .collect();
+        let rows = vault_view::Batch::take_current(&mut store.import_batch, picks).unwrap();
+        import_candidates(&store, rows).unwrap();
+        let data = store.load().unwrap();
+        let entries = &data[DEFAULT_IMPORT_CATEGORY];
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0].mdp, "initial");
+        assert_eq!(entries[1].mdp, "  privé  ");
+        assert_ne!(entries[1].lineage, entries[2].lineage);
+        drop(store);
+        let backup = prepare_import(&state, epoch, &file, true).unwrap();
+        assert!(!serde_json::to_string(&backup).unwrap().contains("privé"));
+        state.store.lock().unwrap().lock();
+        assert!(state.store.lock().unwrap().pending_backup.is_none());
+        assert!(prepare_import(&state, epoch, &file, false).is_err());
+    }
+
+    #[test]
     fn late_reply_is_rejected_even_after_unlock() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path();
@@ -1832,6 +2034,7 @@ mod tests {
         let otp = super::totp_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59).unwrap();
         assert_eq!(otp.code, "287082");
         assert_eq!(otp.remaining, 1);
+        assert_eq!(otp.expires_at, 60);
         assert!(super::totp_at("!!!!", 59).is_err());
     }
 
@@ -1996,7 +2199,7 @@ async fn exporter(
     state: State<'_, AppState>,
     password: String,
 ) -> Result<SessionReply<String>, String> {
-    let password = zeroize::Zeroizing::new(password);
+    let mut password = zeroize::Zeroizing::new(password);
     let mut permit = state.authorize(&window, Action::Export, None).await?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -2006,7 +2209,7 @@ async fn exporter(
             let store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
             stamp = permit.consume(&state, &store, &Action::Export, None)?;
             value = store
-                .export_backup(password.to_string())
+                .export_backup(std::mem::take(&mut *password))
                 .map_err(|e| e.to_string())?;
         }
         Ok(SessionReply {
@@ -2019,23 +2222,60 @@ async fn exporter(
     .map_err(|_| "La sauvegarde a été interrompue.".to_string())?
 }
 
+#[derive(serde::Serialize)]
+struct Restoration {
+    categories: View,
+    durable: bool,
+}
+
 #[tauri::command]
 async fn importer(
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
     password: String,
-    backup_json: String,
-) -> Result<View, String> {
+    lot: String,
+) -> Result<Restoration, String> {
+    let mut password = zeroize::Zeroizing::new(password);
+    main_only(window.label())?;
     let epoch = state.epoch()?;
-    let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let store = state.active_session(epoch)?;
+    let check = state.inner().clone();
+    let selected = lot.clone();
+    let verified = tauri::async_runtime::spawn_blocking(move || {
+        let store = check.active_session(epoch)?;
+        let backup = store
+            .pending_backup
+            .as_ref()
+            .filter(|b| b.id == selected && b.expires > std::time::Instant::now())
+            .ok_or("Sauvegarde expirée. Rouvrez le fichier.")?;
         store
-            .import_backup(password, backup_json)
-            .map(|data| project(&store, data))
-            .map_err(|error| error.to_string())
+            .verify_backup(std::mem::take(&mut *password), backup.content.as_str())
+            .map_err(|e| e.to_string())
     })
     .await
-    .map_err(|_| "L’import a été interrompu.".to_string())?
+    .map_err(|_| "La vérification a été interrompue.")??;
+    let stamp = state
+        .approve(&window, Action::Restore(verified.notice.clone()))
+        .await?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut store = state.active_session(epoch)?;
+        stamp.check(&state, &store)?;
+        if !store
+            .pending_backup
+            .as_ref()
+            .is_some_and(|b| b.id == lot && b.expires > std::time::Instant::now())
+        {
+            return Err("Sauvegarde expirée ou annulée. Rouvrez le fichier.".to_string());
+        }
+        let (data, durable) = store.merge_backup(verified).map_err(|e| e.to_string())?;
+        store.pending_backup = None;
+        Ok(Restoration {
+            categories: project(&store, data),
+            durable,
+        })
+    })
+    .await
+    .map_err(|_| "L’import a été interrompu. Vérifiez le contenu du coffre.".to_string())?
 }
 
 fn should_keep_running_after_close(window_label: &str) -> bool {
@@ -2269,6 +2509,8 @@ pub fn run() {
             deverrouiller_biometrie,
             setup_master_password,
             creer_cle_recuperation,
+            confirmer_cle_recuperation,
+            annuler_cle_recuperation,
             recuperer_coffre,
             unlock,
             changer_mot_de_passe_maitre,
@@ -2302,7 +2544,6 @@ pub fn run() {
             resoudre_icone_site,
             previsualiser_import,
             importer_selection,
-            importer_navigateur,
             generer_totp,
             exporter,
             importer,

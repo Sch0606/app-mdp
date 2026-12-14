@@ -25,7 +25,7 @@ const generatorToggles = [
 ]
 const pendingStrength = { level: 'medium', label: 'Analyse', score: 0, suggestions: [] }
 
-export function EntryDrawer({ indicator, open, entry, knownTags = [], onClose, onSave, onGenerate }) {
+export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags = [], onClose, onSave, onGenerate }) {
   const reduced = useReducedMotion()
   const [form, setForm] = useState(blankEntry)
   const [showDraft, setVisible] = useState(false)
@@ -49,9 +49,24 @@ export function EntryDrawer({ indicator, open, entry, knownTags = [], onClose, o
   useEffect(() => {
     changed.current.clear()
     setForm(entry ? { ...blankEntry, ...entry, tags: entry.tags || [] } : blankEntry)
+    generated.current = false
+    if (generateOnOpen && open) generate()
     setVisible(false)
     setTagDraft('')
-  }, [entry, open])
+  }, [entry, open, generateOnOpen])
+
+  useEffect(() => {
+    if (!showDraft) return
+    const hide = () => setVisible(false)
+    const timer = setTimeout(hide, 30_000)
+    window.addEventListener('blur', hide)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('blur', hide)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  }, [showDraft])
 
   useEffect(() => {
     setIconPreview(embeddedIcon(form.icon_url)
@@ -148,8 +163,8 @@ export function EntryDrawer({ indicator, open, entry, knownTags = [], onClose, o
     setGenerator((current) => ({ ...current, length }))
   }
 
-  async function generate(options = generator) {
-    const password = await onGenerate(options)
+  function generate(options = generator) {
+    const password = onGenerate(options)
     if (password) {
       update('mdp', password, true)
     }
@@ -202,7 +217,7 @@ export function EntryDrawer({ indicator, open, entry, knownTags = [], onClose, o
                 <span>Mot de passe</span>
                 <div className="drawer-secret">
                   <KeyRound size={17} />
-                  <input id="mdp" type={visible ? 'text' : 'password'} value={storedPassword ? password.value ?? '' : form.mdp} onChange={(event) => update('mdp', event.target.value)} placeholder={storedPassword ? 'Inchangé' : 'Mot de passe'} />
+                  <input id="mdp" autoComplete="new-password" spellCheck={false} type={visible ? 'text' : 'password'} value={storedPassword ? password.value ?? '' : form.mdp} onChange={(event) => update('mdp', event.target.value)} placeholder={storedPassword ? 'Inchangé' : 'Mot de passe'} />
                   <button type="button" className="icon-button" onClick={storedPassword ? password.toggle : () => setVisible((value) => !value)} aria-label={visible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}>
                     {visible ? <EyeOff size={17} /> : <Eye size={17} />}
                   </button>
@@ -254,7 +269,7 @@ export function EntryDrawer({ indicator, open, entry, knownTags = [], onClose, o
                 <small>{iconLoading ? 'Recherche de l’icône…' : iconPreview.iconUrl ? 'Icône du site détectée' : form.site.trim() ? 'Aucune icône trouvée : les initiales seront affichées' : 'Icône par défaut'}</small>
               </div>
               {untouched('totp_secret') && entry.has_totp && <button className="secondary-button" type="button" onClick={seed.toggle}>{seed.value === null ? 'Afficher' : 'Masquer'} la clé 2FA</button>}
-              <label><span>Code de double vérification (facultatif)</span><input id="entry-totp" placeholder={untouched('totp_secret') && entry.has_totp ? 'Inchangé' : 'Clé secrète donnée par le site'} value={seed.value ?? form.totp_secret} onChange={(event) => update('totp_secret', event.target.value)} /></label>
+              <label><span>Code de double vérification (facultatif)</span><input id="entry-totp" autoComplete="off" spellCheck={false} autoCorrect="off" placeholder={untouched('totp_secret') && entry.has_totp ? 'Inchangé' : 'Clé secrète donnée par le site'} value={seed.value ?? form.totp_secret} onChange={(event) => update('totp_secret', event.target.value)} /></label>
               <div className="tag-field">
                 <label htmlFor="entry-tags">Étiquettes</label>
                 <div className="tag-input">
@@ -275,7 +290,7 @@ export function EntryDrawer({ indicator, open, entry, knownTags = [], onClose, o
                 )}
               </div>
               {untouched('notes') && entry.has_notes && <button className="secondary-button" type="button" onClick={notes.toggle}>{notes.value === null ? 'Afficher' : 'Masquer'} les notes</button>}
-              <label><span>Notes</span><textarea id="entry-notes" rows="4" placeholder={untouched('notes') && entry.has_notes ? 'Inchangé' : ''} value={notes.value ?? form.notes} onChange={(event) => update('notes', event.target.value)} /></label>
+              <label><span>Notes</span><textarea id="entry-notes" autoComplete="off" spellCheck={false} autoCorrect="off" rows="4" placeholder={untouched('notes') && entry.has_notes ? 'Inchangé' : ''} value={notes.value ?? form.notes} onChange={(event) => update('notes', event.target.value)} /></label>
               <div className="drawer-actions">
                 <button type="button" className="secondary-button" onClick={onClose}>Annuler</button>
                 <button type="submit" className="primary-button btn-ajouter" disabled={!form.plateforme.trim() || (!form.mdp && !storedPassword) || saving}>{saving ? 'Enregistrement…' : 'Enregistrer'}</button>

@@ -60,6 +60,16 @@ test('filterEntries cherche dans le service et l identifiant', () => {
   assert.deepEqual(filterEntries(entries, 'WORK', 'all'), [entries[1]])
 })
 
+test('filterEntries accepte plusieurs mots dans n’importe quel ordre', () => {
+  const entries = [
+    { plateforme: 'Crédit Agricole', email: 'lea@example.fr', mdp: 'A' },
+    { plateforme: 'GitHub', email: 'dev@work.fr', mdp: 'B' },
+  ]
+  assert.deepEqual(filterEntries(entries, 'credit lea', 'all'), [entries[0]])
+  assert.deepEqual(filterEntries(entries, 'lea agricole', 'all'), [entries[0]])
+  assert.deepEqual(filterEntries(entries, 'github lea', 'all'), [])
+})
+
 test('filterEntries applique les filtres favoris et recents', () => {
   const now = 2_000_000
   const entries = [
