@@ -24,7 +24,7 @@ const actions = [
   { id: 'copy-email', label: 'Identifiant', icon: UserRound, shortcut: `${mod}U` },
   { id: 'edit', label: 'Modifier', icon: Edit3, shortcut: 'Entrée' },
   { id: 'open-site', label: 'Site', icon: ExternalLink, shortcut: `${mod}O`, needs: (entry) => entry.site },
-  { id: 'totp', label: '2FA', icon: ShieldCheck, shortcut: `${mod}T`, needs: (entry) => entry.totp_secret },
+  { id: 'totp', label: '2FA', icon: ShieldCheck, shortcut: `${mod}T`, needs: (entry) => entry.has_totp },
 ]
 
 export function CommandPalette({ open, entries, onClose, onAction }) {

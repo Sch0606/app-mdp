@@ -24,7 +24,7 @@ export function ActivityList({ mode, items, onAction }) {
   return (
     <div id="liste-mdp" className="entry-list activity-list">
       {items.map((record, index) => ({ record, index })).reverse().map(({ record, index }) => {
-        const entry = record.entry || {}
+        const entry = record.entry || record
         return (
           <article className="activity-row" key={`${record.timestamp}-${index}`}>
             <span className="entry-avatar">{entry.plateforme?.slice(0, 2).toUpperCase() || '—'}</span>

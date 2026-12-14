@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  embeddedIcon,
+  validNewPassword,
   filterEntries,
   generateSecurePassword,
   normalizeSiteUrl,
@@ -9,6 +11,19 @@ import {
   siteIconFallback,
 } from '../../src/lib/security.js'
 import { auditEntries, passwordStrength } from '../../src/lib/passwordStrength.js'
+
+test('une nouvelle phrase secrète comporte au moins 8 caractères Unicode', () => {
+  assert.equal(validNewPassword('🔒'.repeat(7)), false)
+  assert.equal(validNewPassword(' 1234567 '), false)
+  assert.equal(validNewPassword('🔒'.repeat(8)), true)
+  assert.equal(normalizeSiteUrl('https://utilisateur:code@example.org'), '')
+})
+
+test('une image importée ne contacte aucune URL distante', () => {
+  assert.equal(embeddedIcon('https://example.org/i.png'), '')
+  assert.equal(embeddedIcon('data:text/html,non'), '')
+  assert.equal(embeddedIcon('data:image/png;base64,abc'), 'data:image/png;base64,abc')
+})
 
 function deterministicCrypto(values) {
   let offset = 0

@@ -1,19 +1,26 @@
-//! Windows : champ repéré par MSAA (événement de focus), valeur tapée au
-//! clavier dans l’application visée, ramenée au premier plan si besoin.
+//! Windows : UI Automation pour les contrôles modernes, MSAA pour les
+//! applications plus anciennes. L’écriture vise toujours le contrôle identifié.
 
 use std::{
-    mem::{size_of, ManuallyDrop},
-    sync::OnceLock,
+    mem::ManuallyDrop,
+    sync::{mpsc, OnceLock},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use windows::{
-    core::{Interface, PWSTR},
+    core::{Interface, BSTR, PWSTR},
     Win32::{
         Foundation::{CloseHandle, HWND},
         System::{
-            Com::{CoInitializeEx, IDispatch, COINIT_APARTMENTTHREADED},
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_INPROC_SERVER,
+                COINIT_MULTITHREADED,
+            },
+            Ole::{
+                SafeArrayDestroy, SafeArrayGetDim, SafeArrayGetElement, SafeArrayGetElemsize,
+                SafeArrayGetLBound, SafeArrayGetUBound,
+            },
             Threading::{
                 GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
                 PROCESS_QUERY_LIMITED_INFORMATION,
@@ -22,30 +29,51 @@ use windows::{
         },
         UI::{
             Accessibility::{
-                AccessibleChildren, AccessibleObjectFromEvent, IAccessible, SetWinEventHook,
-                HWINEVENTHOOK, ROLE_SYSTEM_TEXT,
-            },
-            Input::KeyboardAndMouse::{
-                SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-                KEYEVENTF_UNICODE, VIRTUAL_KEY,
+                AccessibleChildren, AccessibleObjectFromEvent, CUIAutomation, IAccessible,
+                IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern, SetWinEventHook,
+                UIA_EditControlTypeId, UIA_ValuePatternId, HWINEVENTHOOK, ROLE_SYSTEM_TEXT,
             },
             WindowsAndMessaging::{
-                DispatchMessageW, GetAncestor, GetForegroundWindow, GetMessageW, GetWindowLongW,
-                GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow, TranslateMessage,
-                EVENT_OBJECT_FOCUS, GA_ROOT, GWL_EXSTYLE, MSG, STATE_SYSTEM_PROTECTED,
-                STATE_SYSTEM_READONLY, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-                WS_EX_NOACTIVATE,
+                DispatchMessageW, GetAncestor, GetForegroundWindow, GetMessageW, GetWindowTextW,
+                GetWindowThreadProcessId, TranslateMessage, EVENT_OBJECT_FOCUS,
+                EVENT_SYSTEM_CAPTUREEND, EVENT_SYSTEM_FOREGROUND, GA_ROOT, MSG,
+                STATE_SYSTEM_FOCUSED, STATE_SYSTEM_PROTECTED, STATE_SYSTEM_READONLY,
+                WINEVENT_OUTOFCONTEXT,
             },
         },
     },
 };
 
-use super::{classify_field, is_ignored_program, FieldKind, FieldRect, FocusChange, FocusedField};
+use super::{
+    classify_field, is_ignored_program, FieldKind, FieldRect, FocusChange, FocusedField, CHANGED,
+};
+
+#[path = "windows_click.rs"]
+mod click;
+use click::TextClick;
 
 pub const SUPPORTED: bool = true;
 
-/// Fenêtre principale de l’application visée.
-pub type Target = isize;
+#[derive(Clone, Copy, PartialEq)]
+struct FocusEvent {
+    hwnd: isize,
+    object: i32,
+    child: i32,
+}
+
+#[derive(Clone, PartialEq)]
+enum Control {
+    Automation { pid: i32, id: Vec<i32> },
+    Legacy { event: FocusEvent, rect: FieldRect },
+    Drawn(TextClick),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Target {
+    root: isize,
+    pid: u32,
+    control: Control,
+}
 
 /// État « grisé » d’un objet accessible (oleacc.h).
 const STATE_SYSTEM_UNAVAILABLE: u32 = 0x1;
@@ -61,48 +89,152 @@ const NEIGHBOUR_DEPTH: usize = 2;
 const NEIGHBOUR_BUDGET: usize = 80;
 const NEIGHBOUR_MAX_CHILDREN: i32 = 50;
 
-struct Watcher {
-    is_enabled: Box<dyn Fn() -> bool + Send + Sync>,
-    on_change: Box<dyn Fn(FocusChange) + Send + Sync>,
+enum Event {
+    Focus(FocusEvent),
+    Foreground,
+    CaptureEnd(isize),
 }
 
-static WATCHER: OnceLock<Watcher> = OnceLock::new();
+static EVENTS: OnceLock<mpsc::Sender<Event>> = OnceLock::new();
 
-/// Lance l’observateur de focus dans son propre fil.
+/// L’observateur ne fait aucun appel COM dans le rappel Windows. Le fil
+/// d’accessibilité regroupe les rafales et vérifie aussi le focus des
+/// applications UIA qui n’émettent pas d’événement MSAA.
 pub fn watch(
     is_enabled: Box<dyn Fn() -> bool + Send + Sync>,
     on_change: Box<dyn Fn(FocusChange) + Send + Sync>,
 ) {
-    if WATCHER
-        .set(Watcher {
-            is_enabled,
-            on_change,
-        })
-        .is_err()
-    {
+    let (sender, events) = mpsc::channel();
+    if EVENTS.set(sender).is_err() {
         return;
     }
     thread::spawn(|| unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let hook = SetWinEventHook(
+        for event in [
             EVENT_OBJECT_FOCUS,
-            EVENT_OBJECT_FOCUS,
-            None,
-            Some(on_focus),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-        );
-        if hook.is_invalid() {
-            eprintln!("Remplissage des applications indisponible : observateur de focus refusé.");
-            return;
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_CAPTUREEND,
+        ] {
+            let hook = SetWinEventHook(
+                event,
+                event,
+                None,
+                Some(on_focus),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            if hook.is_invalid() {
+                eprintln!(
+                    "Événements de focus indisponibles. Clave utilise l’accessibilité Windows."
+                );
+            }
         }
         let mut message = MSG::default();
-        while GetMessageW(&mut message, None, 0, 0).as_bool() {
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
     });
+    thread::spawn(move || {
+        let Ok(_com) = ComThread::start() else { return };
+        let automation = automation();
+        let mut previous = None;
+        let mut legacy_event = None;
+        let mut click = None;
+        loop {
+            let event = events.recv_timeout(Duration::from_millis(400)).ok();
+            let pending = event.into_iter().chain(events.try_iter());
+            if !is_enabled() {
+                pending.for_each(drop);
+                previous = None;
+                legacy_event = None;
+                click = None;
+                continue;
+            }
+            let mut clicked = false;
+            for event in pending {
+                match event {
+                    Event::Foreground => {
+                        legacy_event = None;
+                        click = None;
+                    }
+                    Event::Focus(event) => {
+                        // La vue des suggestions peut émettre son propre événement
+                        // sans prendre le premier plan à l’application.
+                        if root_of(HWND(event.hwnd as _)) == unsafe { GetForegroundWindow() } {
+                            legacy_event = Some(event);
+                            click = None;
+                        }
+                    }
+                    Event::CaptureEnd(hwnd) => {
+                        let root = root_of(HWND(hwnd as _));
+                        if root == unsafe { GetForegroundWindow() }
+                            && process_id(root) != unsafe { GetCurrentProcessId() }
+                        {
+                            click = TextClick::capture(root);
+                            clicked = click.is_some();
+                        }
+                    }
+                }
+            }
+            click = click.filter(TextClick::active);
+            let field = inspect(automation.as_ref(), legacy_event, click);
+            if field
+                .as_ref()
+                .is_some_and(|field| field.kind != FieldKind::Unverified)
+            {
+                click = None;
+            }
+            let key = field.as_ref().map(|f| (f.target.clone(), f.kind, f.rect));
+            if key != previous || (clicked && key.is_some()) {
+                previous = key;
+                on_change(field.map_or(FocusChange::Elsewhere, FocusChange::Field));
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn on_focus(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    object: i32,
+    child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if let Some(sender) = EVENTS.get() {
+        let _ = sender.send(match event {
+            EVENT_OBJECT_FOCUS => Event::Focus(FocusEvent {
+                hwnd: hwnd.0 as isize,
+                object,
+                child,
+            }),
+            EVENT_SYSTEM_CAPTUREEND => Event::CaptureEnd(hwnd.0 as isize),
+            _ => Event::Foreground,
+        });
+    }
+}
+
+struct ComThread;
+
+impl ComThread {
+    fn start() -> Result<Self, String> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
+            .ok()
+            .map(|_| Self)
+            .map_err(|_| "Accessibilité Windows indisponible.".to_string())
+    }
+}
+
+impl Drop for ComThread {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+fn automation() -> Option<IUIAutomation> {
+    unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()
 }
 
 pub fn needs_permission(_prompt: bool) -> bool {
@@ -354,9 +486,8 @@ fn program_of(hwnd: HWND) -> Option<String> {
     )
 }
 
-fn never_activates(hwnd: HWND) -> bool {
-    let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-    style & WS_EX_NOACTIVATE.0 != 0
+fn root_of(hwnd: HWND) -> HWND {
+    unsafe { GetAncestor(hwnd, GA_ROOT) }
 }
 
 fn process_id(hwnd: HWND) -> u32 {
@@ -371,7 +502,13 @@ fn window_title(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..length])
 }
 
-fn focused_field(hwnd: HWND, object: i32, child: i32) -> Option<(FieldKind, FieldRect)> {
+fn legacy_field(event: FocusEvent) -> Option<(FieldKind, FieldRect, Element)> {
+    let FocusEvent {
+        hwnd,
+        object,
+        child,
+    } = event;
+    let hwnd = HWND(hwnd as _);
     let mut accessible: Option<IAccessible> = None;
     let mut variant = VARIANT::default();
     unsafe {
@@ -402,7 +539,9 @@ fn focused_field(hwnd: HWND, object: i32, child: i32) -> Option<(FieldKind, Fiel
         return None;
     }
     let state = element.state()?;
-    if state & (STATE_SYSTEM_READONLY | STATE_SYSTEM_UNAVAILABLE) != 0 {
+    if state & (STATE_SYSTEM_READONLY | STATE_SYSTEM_UNAVAILABLE) != 0
+        || state & STATE_SYSTEM_FOCUSED == 0
+    {
         return None;
     }
     let name = element.name();
@@ -411,109 +550,207 @@ fn focused_field(hwnd: HWND, object: i32, child: i32) -> Option<(FieldKind, Fiel
     } else {
         name
     };
-    let kind = classify_field(&label, state & STATE_SYSTEM_PROTECTED != 0)
-        .or_else(|| near_password_field(&element).then_some(FieldKind::Username))?;
-    Some((kind, element.location()?))
+    let protected = state & STATE_SYSTEM_PROTECTED != 0;
+    let kind = classify_field(&label, protected).or_else(|| {
+        (!protected && label.trim().is_empty() && near_password_field(&element))
+            .then_some(FieldKind::Username)
+    })?;
+    Some((kind, element.location()?, element))
 }
 
-unsafe extern "system" fn on_focus(
-    _hook: HWINEVENTHOOK,
-    _event: u32,
-    hwnd: HWND,
-    object: i32,
-    child: i32,
-    _thread: u32,
-    _time: u32,
-) {
-    let Some(watcher) = WATCHER.get() else { return };
-    if hwnd.is_invalid() {
-        return;
-    }
-    if !(watcher.is_enabled)() {
-        (watcher.on_change)(FocusChange::Elsewhere);
-        return;
-    }
-    let root = unsafe { GetAncestor(hwnd, GA_ROOT) };
-    let root = if root.is_invalid() { hwnd } else { root };
-    // Fenêtres de Clave (vues web comprises, rattachées à ses fenêtres). La
-    // fenêtre de suggestions ne prend jamais l’activation : un clic dedans ne
-    // la masque pas. La fenêtre principale, elle, met fin à la suggestion.
-    if process_id(root) == unsafe { GetCurrentProcessId() } {
-        if !never_activates(root) {
-            (watcher.on_change)(FocusChange::Elsewhere);
+/// L’identifiant UIA est un tableau opaque d’entiers. On le copie pour ne
+/// jamais transférer de référence COM entre l’observateur et la commande.
+fn runtime_id(element: &IUIAutomationElement) -> Option<Vec<i32>> {
+    // SAFETY : GetRuntimeId cède le tableau à l’appelant. Sa forme et la
+    // taille des éléments sont vérifiées avant lecture, puis il est libéré.
+    unsafe {
+        let array = element.GetRuntimeId().ok()?;
+        if array.is_null() {
+            return None;
         }
-        return;
+        let result = (|| {
+            if SafeArrayGetDim(array) != 1 || SafeArrayGetElemsize(array) != 4 {
+                return None;
+            }
+            let start = SafeArrayGetLBound(array, 1).ok()?;
+            let end = SafeArrayGetUBound(array, 1).ok()?;
+            if !(0..128).contains(&end.checked_sub(start)?) {
+                return None;
+            }
+            (start..=end)
+                .map(|i| {
+                    let mut value = 0i32;
+                    SafeArrayGetElement(array, &i, (&mut value as *mut i32).cast()).ok()?;
+                    Some(value)
+                })
+                .collect()
+        })();
+        let _ = SafeArrayDestroy(array);
+        result
     }
-    // Le programme est celui qui possède le champ : une application du
-    // Microsoft Store vit dans une fenêtre d’ApplicationFrameHost.
-    let program = program_of(hwnd).or_else(|| program_of(root));
-    let change = match program {
-        Some(program) if !is_ignored_program(&program) => {
-            match focused_field(hwnd, object, child) {
-                Some((kind, rect)) => FocusChange::Field(FocusedField {
-                    target: root.0 as isize,
-                    root: root.0 as isize,
-                    title: window_title(root),
-                    program,
-                    kind,
-                    rect,
-                }),
-                None => FocusChange::Elsewhere,
+}
+
+fn automation_field(
+    automation: &IUIAutomation,
+    root: HWND,
+) -> Option<(FieldKind, FieldRect, Control, IUIAutomationValuePattern)> {
+    // SAFETY : les interfaces COM ne quittent pas ce fil initialisé en MTA.
+    unsafe {
+        let element = automation.GetFocusedElement().ok()?;
+        if element.CurrentControlType().ok()? != UIA_EditControlTypeId
+            || !element.CurrentHasKeyboardFocus().ok()?.as_bool()
+            || !element.CurrentIsEnabled().ok()?.as_bool()
+            || element.CurrentIsOffscreen().ok()?.as_bool()
+        {
+            return None;
+        }
+        let pattern = element
+            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+            .ok()?;
+        if pattern.CurrentIsReadOnly().ok()?.as_bool() {
+            return None;
+        }
+        let label = [
+            element.CurrentName(),
+            element.CurrentAutomationId(),
+            element.CurrentHelpText(),
+            element
+                .CurrentLabeledBy()
+                .and_then(|label| label.CurrentName()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+        let kind = classify_field(&label, element.CurrentIsPassword().ok()?.as_bool())?;
+        let bounds = element.CurrentBoundingRectangle().ok()?;
+        let rect = FieldRect {
+            x: f64::from(bounds.left),
+            y: f64::from(bounds.top),
+            width: f64::from(bounds.right) - f64::from(bounds.left),
+            height: f64::from(bounds.bottom) - f64::from(bounds.top),
+            physical: true,
+        };
+        if rect.width <= 0.0 || rect.height <= 0.0 {
+            return None;
+        }
+        let control = Control::Automation {
+            pid: element.CurrentProcessId().ok()?,
+            id: runtime_id(&element)?,
+        };
+        // Certains contrôles (WebView, applications du Store) appartiennent
+        // à un autre processus. Vérifier la fenêtre qui les héberge.
+        let native = element.CurrentNativeWindowHandle().ok()?;
+        if !native.is_invalid() && root_of(native) != root {
+            return None;
+        }
+        if !element.CurrentHasKeyboardFocus().ok()?.as_bool() {
+            return None;
+        }
+        Some((kind, rect, control, pattern))
+    }
+}
+
+fn inspect(
+    automation: Option<&IUIAutomation>,
+    event: Option<FocusEvent>,
+    click: Option<TextClick>,
+) -> Option<FocusedField> {
+    let root = root_of(unsafe { GetForegroundWindow() });
+    let pid = process_id(root);
+    if root.is_invalid() || pid == 0 || pid == unsafe { GetCurrentProcessId() } {
+        return None;
+    }
+    let mut program = program_of(root)?;
+    if is_ignored_program(&program) {
+        return None;
+    }
+    let event = event.filter(|e| root_of(HWND(e.hwnd as _)) == root);
+    if program.eq_ignore_ascii_case("applicationframehost") {
+        program = program_of(HWND(event?.hwnd as _))?;
+        if is_ignored_program(&program) {
+            return None;
+        }
+    }
+    let (kind, rect, control) = if let Some((kind, rect, control, _)) =
+        automation.and_then(|ui| automation_field(ui, root))
+    {
+        (kind, rect, control)
+    } else if let Some((event, (kind, rect, _))) =
+        event.and_then(|event| legacy_field(event).map(|field| (event, field)))
+    {
+        (kind, rect, Control::Legacy { event, rect })
+    } else {
+        let click = click?;
+        if click.root != root.0 as isize || !click.opaque(automation?) {
+            return None;
+        }
+        (FieldKind::Unverified, click.anchor(), Control::Drawn(click))
+    };
+    if root != root_of(unsafe { GetForegroundWindow() }) {
+        return None;
+    }
+    Some(FocusedField {
+        target: Target {
+            root: root.0 as isize,
+            pid,
+            control,
+        },
+        root: root.0 as isize,
+        title: window_title(root),
+        program,
+        kind,
+        rect,
+    })
+}
+
+pub fn fill(
+    target: &Target,
+    kind: FieldKind,
+    value: &str,
+    current: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let _com = ComThread::start()?;
+    let active = || {
+        let root = root_of(unsafe { GetForegroundWindow() });
+        root.0 as isize == target.root && process_id(root) == target.pid && current()
+    };
+    if !active() {
+        return Err(CHANGED.to_string());
+    }
+    let result = match &target.control {
+        Control::Drawn(click) => {
+            if kind != FieldKind::Unverified || !click.opaque(&automation().ok_or(CHANGED)?) {
+                return Err(CHANGED.to_string());
+            }
+            return click.insert(value, &active);
+        }
+        Control::Automation { .. } => {
+            let (now, _, control, pattern) = automation()
+                .as_ref()
+                .and_then(|ui| automation_field(ui, HWND(target.root as _)))
+                .ok_or(CHANGED)?;
+            if now != kind || control != target.control || !active() {
+                return Err(CHANGED.to_string());
+            }
+            unsafe { pattern.SetValue(&BSTR::from(value)) }
+        }
+        Control::Legacy { event, rect } => {
+            let (now, bounds, element) = legacy_field(*event).ok_or(CHANGED)?;
+            if now != kind
+                || bounds != *rect
+                || root_of(HWND(event.hwnd as _)).0 as isize != target.root
+                || !active()
+            {
+                return Err(CHANGED.to_string());
+            }
+            unsafe {
+                element
+                    .object
+                    .put_accValue(&element.id(), &BSTR::from(value))
             }
         }
-        // Navigateur, Clave, invite du système, ou programme illisible
-        // (application lancée en administrateur).
-        _ => FocusChange::Elsewhere,
     };
-    (watcher.on_change)(change);
-}
-
-fn type_text(text: &str) -> Result<(), String> {
-    let mut inputs = Vec::with_capacity(text.len() * 4);
-    for unit in text.encode_utf16() {
-        for flags in [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP] {
-            inputs.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VIRTUAL_KEY(0),
-                        wScan: unit,
-                        dwFlags: flags,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-        }
-    }
-    let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-    if sent as usize == inputs.len() {
-        Ok(())
-    } else {
-        Err("Windows a refusé la saisie dans cette application.".to_string())
-    }
-}
-
-fn is_foreground(target: Target) -> bool {
-    unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }.0 as isize == target
-}
-
-/// Tape la valeur dans le champ. Si un clic dans la fenêtre de suggestions a
-/// fait passer Clave au premier plan, l’application visée y revient d’abord :
-/// Windows lui rend alors le focus de son champ.
-pub fn fill(target: &Target, value: &str) -> Result<(), String> {
-    if !is_foreground(*target) {
-        unsafe {
-            let _ = SetForegroundWindow(HWND(*target as _));
-        }
-        let deadline = Instant::now() + Duration::from_millis(600);
-        while !is_foreground(*target) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(20));
-        }
-        if !is_foreground(*target) {
-            return Err("L’application visée n’est plus au premier plan.".to_string());
-        }
-        thread::sleep(Duration::from_millis(80));
-    }
-    type_text(value)
+    result.map_err(|_| "Cette application a refusé le remplissage du champ.".to_string())
 }

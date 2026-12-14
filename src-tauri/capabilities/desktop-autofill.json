@@ -3,5 +3,5 @@
   "identifier": "desktop-autofill",
   "description": "Permissions de la fenetre de suggestions du remplissage des applications (BETA)",
   "windows": ["desktop-autofill"],
-  "permissions": ["core:default"]
+  "permissions": ["suggestions-bureau", "core:event:allow-listen", "core:event:allow-unlisten"]
 }

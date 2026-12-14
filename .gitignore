@@ -17,10 +17,14 @@ test-results/
 .env.*
 !.env.example
 passwords.json
+auth.json
+auth.pending
+autofill.json
+clave-backup-*.json
 *.vault
 *.clave
 *.clave-backup
 vault*.json
 backup*/
 *.bak
-kit-de-secours*.pdf
+*kit-de-secours*.pdf

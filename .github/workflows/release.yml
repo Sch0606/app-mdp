@@ -6,13 +6,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   build:
+    permissions:
+      contents: write
     name: Build ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -30,6 +32,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: 22
@@ -38,9 +42,11 @@ jobs:
       - name: Check release tag matches app version
         if: github.event_name == 'release'
         shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           app_version=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          tag="${{ github.event.release.tag_name }}"
+          tag="$RELEASE_TAG"
           tag_version=$(echo "$tag" | sed -E 's/^[vV]\.?//')
           if [ "$tag_version" != "$app_version" ]; then
             echo "::error::Le tag $tag ne correspond pas à la version de l'app ($app_version). Mettez à jour package.json, Cargo.toml et tauri.conf.json avant de publier."
@@ -79,12 +85,14 @@ jobs:
     needs: build
     steps:
       - name: Check latest.json is published
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" = "release" ]; then
-            url="https://github.com/${{ github.repository }}/releases/download/${{ github.event.release.tag_name }}/latest.json"
+          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
+            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/latest.json"
           else
-            url="https://github.com/${{ github.repository }}/releases/latest/download/latest.json"
+            url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
           fi
           for attempt in 1 2 3 4 5; do
             if curl --fail --silent --show-error --location "$url" -o latest.json; then

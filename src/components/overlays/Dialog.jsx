@@ -4,7 +4,9 @@ import { TaskPanel, taskSlot } from './TaskPanel.jsx'
 
 // Les tâches (renommer, sauvegarder, partager…) s'affichent dans la page quand un point
 // d'ancrage #task-slot existe ; la fenêtre modale ne sert plus que de repli.
-export function Dialog({ open, className = '', title, description, children, onClose, actions, labelledBy, dismissible = true }) {
+// Avec `modal`, la tâche s'affiche toujours dans une fenêtre centrée (confirmation de
+// suppression, création de catégorie).
+export function Dialog({ modal = false, open, className = '', title, description, children, onClose, actions, labelledBy, dismissible = true }) {
   const describedBy = description ? `${labelledBy}-description` : undefined
   const body = (
     <>
@@ -14,7 +16,7 @@ export function Dialog({ open, className = '', title, description, children, onC
       {actions && <footer>{actions}</footer>}
     </>
   )
-  const slot = taskSlot()
+  const slot = modal ? null : taskSlot()
   if (slot) {
     return (
       <TaskPanel open={open} slot={slot} labelledBy={labelledBy} describedBy={describedBy} className={`dialog ${className}`.trim()} onClose={onClose} closeOnEscape={dismissible}>

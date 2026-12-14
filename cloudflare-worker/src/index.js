@@ -10,6 +10,7 @@
 // navigateurs n'envoient pas. Il ne stocke qu'un texte chiffré opaque, détruit à la
 // première lecture. Rien de ce qui est reçu n'est journalisé.
 
+import { HttpError, allowed, readJson } from './request.js'
 import viewerHtml from './public/viewer.html'
 import viewerCss from './public/viewer.css'
 import viewerJs from './public/viewer.js'
@@ -18,7 +19,6 @@ const MIN_TTL_SECONDS = 5 * 60
 const MAX_TTL_SECONDS = 7 * 24 * 60 * 60
 // Environ 10 Ko de données chiffrées une fois décodées (base64url : 4 caractères pour 3 octets).
 const MAX_CIPHERTEXT_LENGTH = 14 * 1024
-const MAX_BODY_BYTES = 16 * 1024
 const ID_PATTERN = /^[A-Za-z0-9_-]{22}$/
 const CIPHERTEXT_PATTERN = /^[A-Za-z0-9_-]+$/
 
@@ -41,13 +41,6 @@ const CORS_HEADERS = {
 const STATIC_FILES = {
   '/viewer.js': [viewerJs, 'text/javascript; charset=utf-8'],
   '/viewer.css': [viewerCss, 'text/css; charset=utf-8'],
-}
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message)
-    this.status = status
-  }
 }
 
 function respond(status, body, headers = {}) {
@@ -77,30 +70,6 @@ function validateCreation(body) {
   if (ciphertext.length > MAX_CIPHERTEXT_LENGTH) return 'Secret trop volumineux.'
   if (!Number.isInteger(ttl) || ttl < MIN_TTL_SECONDS || ttl > MAX_TTL_SECONDS) return 'Durée de validité invalide.'
   return ''
-}
-
-async function readJson(request) {
-  const declared = Number(request.headers.get('content-length') || 0)
-  if (declared > MAX_BODY_BYTES) throw new HttpError(413, 'Requête trop volumineuse.')
-  const text = await request.text()
-  if (text.length > MAX_BODY_BYTES) throw new HttpError(413, 'Requête trop volumineuse.')
-  try {
-    return JSON.parse(text || 'null')
-  } catch (_) {
-    throw new HttpError(400, 'JSON invalide.')
-  }
-}
-
-/** Limitation par adresse IP via le binding Rate Limiting, s'il est configuré. */
-async function allowed(limiter, request) {
-  if (!limiter) return true
-  const key = request.headers.get('cf-connecting-ip') || 'unknown'
-  try {
-    const { success } = await limiter.limit({ key })
-    return success
-  } catch (_) {
-    return true
-  }
 }
 
 /** Les quotas de l'offre gratuite (D1, Workers) se traduisent en 429 côté client. */

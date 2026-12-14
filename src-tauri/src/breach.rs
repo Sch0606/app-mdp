@@ -5,23 +5,18 @@
 //! les suffixes connus pour ce préfixe et la comparaison se fait localement.
 //! Ni le mot de passe ni son hachage complet ne quittent l'appareil.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::{Mutex, OnceLock},
-    time::{Duration, Instant},
-};
+use std::{collections::HashMap, time::Duration};
 
 use serde::Serialize;
 use sha1::{Digest, Sha1};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::store::CategoryMap;
 
 const RANGE_ENDPOINT: &str = "https://api.pwnedpasswords.com/range/";
-const RANGE_CACHE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 const PREFIX_LENGTH: usize = 5;
 
 type RangeMap = HashMap<String, u64>;
-static RANGE_CACHE: OnceLock<Mutex<HashMap<String, (Instant, RangeMap)>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CompromisedEntry {
@@ -56,67 +51,49 @@ pub fn parse_range(body: &str) -> RangeMap {
 
 /// Cœur testable : `fetch_range` reçoit uniquement un préfixe de 5 caractères.
 pub fn check_categories(
-    categories: &CategoryMap,
+    categories: CategoryMap,
     mut fetch_range: impl FnMut(&str) -> Result<RangeMap, String>,
 ) -> Result<BreachReport, String> {
-    // Regroupe par hachage pour ne faire qu'une requête par préfixe.
-    let mut by_hash: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+    // Libère les entrées avant la première requête. Le tri permet de ne garder
+    // qu’une plage en mémoire sans cache de préfixes entre deux vérifications.
+    let mut hashes = Vec::new();
     for (category, entries) in categories {
-        for (index, entry) in entries.iter().enumerate() {
-            if entry.mdp.is_empty() {
-                continue;
+        for (index, mut entry) in entries.into_iter().enumerate() {
+            if !entry.mdp.is_empty() {
+                let hash = Zeroizing::new(sha1_hex_upper(&entry.mdp));
+                hashes.push((hash, category.clone(), index));
             }
-            by_hash
-                .entry(sha1_hex_upper(&entry.mdp))
-                .or_default()
-                .push((category.clone(), index));
+            entry.mdp.zeroize();
+            entry.totp_secret.zeroize();
+            entry.notes.zeroize();
         }
     }
-
-    let mut ranges: HashMap<String, RangeMap> = HashMap::new();
-    let mut compromised = Vec::new();
-    for (hash, locations) in &by_hash {
-        let (prefix, suffix) = hash.split_at(PREFIX_LENGTH);
-        if !ranges.contains_key(prefix) {
-            ranges.insert(prefix.to_string(), fetch_range(prefix)?);
-        }
-        if let Some(count) = ranges[prefix].get(suffix) {
-            for (categorie, index) in locations {
-                compromised.push(CompromisedEntry {
-                    categorie: categorie.clone(),
-                    index: *index,
-                    count: *count,
-                });
+    hashes.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    let mut report = BreachReport {
+        compromised: Vec::new(),
+        checked: 0,
+        requests: 0,
+    };
+    for group in hashes.chunk_by(|a, b| a.0[..PREFIX_LENGTH] == b.0[..PREFIX_LENGTH]) {
+        let range = fetch_range(&group[0].0[..PREFIX_LENGTH])?;
+        report.requests += 1;
+        for matches in group.chunk_by(|a, b| a.0.as_str() == b.0.as_str()) {
+            report.checked += 1;
+            if let Some(&count) = range.get(&matches[0].0[PREFIX_LENGTH..]) {
+                for (_, categorie, index) in matches {
+                    report.compromised.push(CompromisedEntry {
+                        categorie: categorie.clone(),
+                        index: *index,
+                        count,
+                    });
+                }
             }
         }
     }
-
-    Ok(BreachReport {
-        compromised,
-        checked: by_hash.len(),
-        requests: ranges.len(),
-    })
+    Ok(report)
 }
 
-/// Récupère une plage, avec un cache mémoire de quelques heures par préfixe.
-pub fn cached_range(prefix: &str) -> Result<RangeMap, String> {
-    let cache = RANGE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock() {
-        if let Some((fetched_at, range)) = guard.get(prefix) {
-            if fetched_at.elapsed() < RANGE_CACHE_TTL {
-                return Ok(range.clone());
-            }
-        }
-    }
-
-    let range = fetch_range(prefix)?;
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(prefix.to_string(), (Instant::now(), range.clone()));
-    }
-    Ok(range)
-}
-
-fn fetch_range(prefix: &str) -> Result<RangeMap, String> {
+pub fn fetch_range(prefix: &str) -> Result<RangeMap, String> {
     if prefix.len() != PREFIX_LENGTH || !prefix.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("Préfixe de hachage invalide.".to_string());
     }
@@ -139,10 +116,9 @@ fn fetch_range(prefix: &str) -> Result<RangeMap, String> {
             response.status().as_u16()
         ));
     }
-    let body = response
-        .text()
+    let body = crate::safe_fetch::read_limited(response, 2 * 1024 * 1024)
         .map_err(|_| "Réponse illisible de Have I Been Pwned.".to_string())?;
-    Ok(parse_range(&body))
+    Ok(parse_range(&String::from_utf8_lossy(&body)))
 }
 
 #[cfg(test)]
@@ -188,7 +164,7 @@ mod tests {
         categories.insert("Pro".into(), vec![entry(""), entry("password")]);
 
         let mut requested = Vec::new();
-        let report = check_categories(&categories, |prefix| {
+        let report = check_categories(categories, |prefix| {
             requested.push(prefix.to_string());
             Ok(if prefix == "5BAA6" {
                 parse_range("1E4C9B93F3F0682250B6CF8331B7EE68FD8:42")
@@ -227,7 +203,7 @@ mod tests {
     fn network_errors_are_reported() {
         let mut categories = CategoryMap::new();
         categories.insert("Perso".into(), vec![entry("secret")]);
-        let error = check_categories(&categories, |_| Err("hors ligne".into())).unwrap_err();
+        let error = check_categories(categories, |_| Err("hors ligne".into())).unwrap_err();
         assert_eq!(error, "hors ligne");
     }
 }

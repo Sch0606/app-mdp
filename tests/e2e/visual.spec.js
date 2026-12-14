@@ -1,6 +1,8 @@
+import { demoVault } from '../../src/dev/demoVault.js'
 import { test, expect } from '@playwright/test'
 
 async function installVault(page, { locked = false } = {}) {
+  await page.addInitScript({ content: `window.demoVault = ${demoVault.toString()}` })
   await page.addInitScript(({ locked }) => {
     // Ces scénarios décrivent le thème clair ; le thème sombre est le défaut de l’app.
     if (localStorage.getItem('clave-dark-mode') === null) localStorage.setItem('clave-dark-mode', 'false')
@@ -9,6 +11,7 @@ async function installVault(page, { locked = false } = {}) {
       { plateforme: 'Banque principale', email: 'lea@example.fr', mdp: 'Secret-123!', site: '', notes: '', totp_secret: '', favorite: false, updated_at: 2_000_000 },
     ]
     const invoke = async (command) => {
+      if (command === 'signaler_activite') return undefined
       if (command === 'auth_status') return { configured: true, unlocked: !locked }
       if (command === 'biometrie_status') return { isAvailable: true, isEnabled: true, biometryType: 'Face', error: null }
       if (command === 'charger') return { Perso: entries, Travail: [] }
@@ -19,7 +22,7 @@ async function installVault(page, { locked = false } = {}) {
       return undefined
     }
     window.__TAURI__ = {
-      core: { invoke },
+      core: { invoke: window.demoVault(invoke) },
       clipboardManager: { writeText: async () => {}, readText: async () => '', clear: async () => {} },
       updater: { check: async () => null }, process: { relaunch: async () => {} }, app: { getVersion: async () => '0.3.0' },
     }

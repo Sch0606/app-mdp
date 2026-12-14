@@ -41,3 +41,13 @@ test('ne tente pas de recharger un coffre verrouillé', async () => {
   assert.equal(invoked, false)
   assert.equal(dispatched, false)
 })
+
+test('un rechargement terminé après verrouillage ne restaure aucune donnée', async () => {
+  const refreshed = await refreshVaultFromExternalChange({
+    phase: 'unlocked',
+    invoke: async () => ({ Test: [] }),
+    isCurrent: () => false,
+    dispatch: () => assert.fail('La session est terminée'),
+  })
+  assert.equal(refreshed, false)
+})

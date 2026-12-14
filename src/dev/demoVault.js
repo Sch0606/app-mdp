@@ -1,0 +1,75 @@
+// Simulation réservée aux données fictives de la démo et des tests Playwright.
+export function demoVault(invoke) {
+  let records = new Map()
+  let pairing = ''
+  const summary = ({ mdp, notes, totp_secret, ...meta }, reference) => ({
+    ...meta, reference, has_password: !!mdp, has_notes: !!notes, has_totp: !!totp_secret,
+  })
+  function project(vault) {
+    records = new Map()
+    return Object.fromEntries(Object.entries(vault).map(([category, entries]) => [category, entries.map((entry, index) => {
+      const ref = JSON.stringify([category, index])
+      records.set(ref, entry)
+      return summary(entry, ref)
+    })]))
+  }
+  function analysis() {
+    const indicators = {}
+    const pairs = []
+    const domain = e => (e.site || '').replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0]
+    const rows = [...records]
+    let alerts = 0
+    rows.forEach(([ref, entry], i) => {
+      const weak = (entry.mdp || '').length < 10
+      const reused = rows.some(([key, e]) => key !== ref && e.mdp === entry.mdp)
+      const stale = entry.updated_at > 0 && entry.updated_at < Date.now() / 1000 - 90 * 86400
+      indicators[ref] = { level: weak ? 'weak' : 'strong', label: weak ? 'Faible' : 'Fort', score: weak ? 24 : 78, reused, stale }
+      alerts += Number(weak) + Number(reused) + Number(stale)
+      for (const [keep, e] of rows.slice(0, i)) {
+        if (domain(e) && domain(e) === domain(entry) && e.email.toLowerCase() === entry.email.toLowerCase()) {
+          pairs.push({ keep, drop: ref, domain: domain(e), password_differs: e.mdp !== entry.mdp, notes_differ: e.notes !== entry.notes, totp_differs: e.totp_secret !== entry.totp_secret })
+        }
+      }
+    })
+    return { indicators, pairs, alerts, score: alerts ? 65 : 100, label: alerts ? 'Moyen' : 'Très bon' }
+  }
+  return async (command, args = {}) => {
+    const entry = records.get(args.cible?.reference)
+    if (args.cible && !entry) throw new Error('Accès indisponible.')
+    const result = await invoke(command, args)
+    switch (command) {
+      case 'lock': pairing = ''; records.clear(); return result
+      case 'autofill_status':
+      case 'set_autofill_enabled':
+      case 'set_desktop_autofill_enabled':
+      case 'rotate_autofill_token': {
+        if (!result) return result
+        const { token, ...status } = result
+        pairing = token || ''
+        return { ...status, tokenPreview: pairing ? pairing.slice(0, 6) + '••••••••' + pairing.slice(-4) : '' }
+      }
+      case 'copier_code_liaison': return window.__TAURI__.clipboardManager.writeText(pairing)
+      case 'charger':
+      case 'restaurer_historique':
+      case 'restaurer_corbeille':
+      case 'supprimer_acces':
+      case 'fusionner_doublons':
+      case 'importer_selection': return project(result)
+      case 'charger_historique':
+      case 'charger_corbeille': return result.map(({ categorie, timestamp, entry }) => ({ categorie, timestamp, plateforme: entry.plateforme }))
+      case 'previsualiser_import': return result.map(({ categorie, plateforme, email, site }, index) => ({ categorie, plateforme, email, site, lot: 'demo', index }))
+      case 'analyser_coffre': return analysis()
+      case 'consulter_mot_de_passe': return entry.mdp
+      case 'consulter_cle_totp': return entry.totp_secret
+      case 'consulter_notes': return entry.notes
+      case 'copier_mot_de_passe': return window.__TAURI__.clipboardManager.writeText(entry.mdp)
+      case 'copier_texte': return window.__TAURI__.clipboardManager.writeText(args.texte)
+      case 'copier_totp': {
+        const { code, remaining } = await invoke('generer_totp', args)
+        await window.__TAURI__.clipboardManager.writeText(code)
+        return remaining
+      }
+      default: return result
+    }
+  }
+}

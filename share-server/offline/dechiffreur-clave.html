@@ -13,7 +13,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https: http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-3G59OinPejbnhU/ltF9+L6DYA6lQdc3BbuSvP4Au+Y4='; style-src 'sha256-WHMMNgpV4BrNPyIxgzc9Lyzli2yIfv5kojW50prdS7k='; connect-src https: http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
   <title>Déchiffreur Clave</title>
   <style>
     body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;background:#f6f7f6;color:#17211c}
@@ -23,6 +23,7 @@
     button{margin-top:12px;padding:10px 16px;border:0;border-radius:8px;background:#1f6f4a;color:#fff;font:inherit;cursor:pointer}
     dl{display:grid;gap:4px 0}dt{font-weight:600;margin-top:10px}dd{margin:0}
     code,pre{white-space:pre-wrap;word-break:break-all;background:#fff;border:1px solid #e1e6e3;border-radius:6px;padding:6px 8px;display:block}
+    p code{display:inline}
     .error{color:#a3271f}
     @media (prefers-color-scheme:dark){body{background:#111614;color:#e6ece8}input,code,pre{background:#1a211e;color:inherit;border-color:#2c3732}}
   </style>
@@ -30,7 +31,7 @@
 <body>
   <main>
     <h1>Déchiffreur Clave hors ligne</h1>
-    <p>Collez le lien complet reçu (avec la partie après le <code style="display:inline">#</code>). Le contenu chiffré est récupéré une seule fois puis détruit sur le serveur ; le déchiffrement a lieu dans cette page.</p>
+    <p>Collez le lien complet reçu (avec la partie après le <code>#</code>). Le contenu chiffré est récupéré une seule fois puis détruit sur le serveur ; le déchiffrement a lieu dans cette page.</p>
     <form id="form">
       <label for="link">Lien de partage</label>
       <input id="link" type="url" autocomplete="off" spellcheck="false" required>
@@ -58,18 +59,30 @@
       if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('Le lien doit être en HTTPS.')
       const match = url.pathname.match(/^(.*)\/s\/([A-Za-z0-9_-]{22})$/)
       const key = url.hash.slice(1)
-      if (!match || !key) throw new Error('Lien incomplet : identifiant ou clé absent.')
+      if (!match || !/^[A-Za-z0-9_-]{43}$/.test(key) || url.username || url.password) throw new Error('Lien incomplet : identifiant ou clé absent.')
       return { reveal: `${url.origin}${match[1]}/api/secrets/${match[2]}/reveal`, key }
     }
 
     async function decrypt(ciphertext, keyText) {
+      if (typeof keyText !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(keyText)) throw new Error('Clé invalide.')
+      if (typeof ciphertext !== 'string' || ciphertext.length > 48 * 1024 || !/^[A-Za-z0-9_-]+$/.test(ciphertext)) throw new Error('Contenu invalide.')
+      const data = base64UrlToBytes(ciphertext)
+      if (data.length < NONCE_LENGTH + 16) throw new Error('Contenu invalide.')
       const keyBytes = base64UrlToBytes(keyText)
       if (keyBytes.length !== KEY_LENGTH) throw new Error('Clé invalide.')
-      const data = base64UrlToBytes(ciphertext)
-      if (data.length <= NONCE_LENGTH) throw new Error('Contenu invalide.')
-      const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['decrypt'])
+      let key
+      try {
+        key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['decrypt'])
+      } finally {
+        keyBytes.fill(0)
+      }
       const plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(0, NONCE_LENGTH) }, key, data.slice(NONCE_LENGTH))
-      const payload = JSON.parse(new TextDecoder().decode(plaintext))
+      let payload
+      try {
+        payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext))
+      } finally {
+        new Uint8Array(plaintext).fill(0)
+      }
       if (payload?.v !== 1) throw new Error('Version non prise en charge.')
       return payload
     }
@@ -89,8 +102,19 @@
       }
     }
 
+    let currentRequest
+    window.addEventListener('pagehide', () => {
+      currentRequest?.abort()
+      document.getElementById('fields').replaceChildren()
+      document.getElementById('link').value = ''
+    })
+
     document.getElementById('form').addEventListener('submit', async (event) => {
       event.preventDefault()
+      currentRequest?.abort()
+      currentRequest = new AbortController()
+      const { signal } = currentRequest
+      document.getElementById('fields').replaceChildren()
       const status = document.getElementById('status')
       const input = document.getElementById('link')
       status.className = ''
@@ -98,12 +122,15 @@
       try {
         const { reveal, key } = parseLink(input.value)
         input.value = ''
-        const response = await fetch(reveal, { method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' })
+        const response = await fetch(reveal, { signal, method: 'POST', redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' })
         const body = await response.json().catch(() => ({}))
         if (!response.ok || typeof body.ciphertext !== 'string') throw new Error(body.error || 'Ce lien a déjà été consulté ou a expiré.')
-        render(await decrypt(body.ciphertext, key))
+        const payload = await decrypt(body.ciphertext, key)
+        if (signal.aborted) return
+        render(payload)
         status.textContent = 'Ce lien est désormais inutilisable.'
       } catch (error) {
+        if (signal.aborted) return
         status.className = 'error'
         status.textContent = error?.message || 'Échec du déchiffrement.'
       }

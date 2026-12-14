@@ -12,7 +12,12 @@ pub fn watch(
 ) {
 }
 
-pub fn fill(_target: &Target, _value: &str) -> Result<(), String> {
+pub fn fill(
+    _target: &Target,
+    _kind: super::FieldKind,
+    _value: &str,
+    _current: &dyn Fn() -> bool,
+) -> Result<(), String> {
     Err("Le remplissage des applications n’est pas disponible sur ce système.".to_string())
 }
 

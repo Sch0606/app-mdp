@@ -1,9 +1,9 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use aes_gcm::{
@@ -15,10 +15,14 @@ use pbkdf2::pbkdf2_hmac;
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use thiserror::Error;
+use zeroize::{Zeroize, Zeroizing};
 
-const AUTH_VERSION: u8 = 2;
-const BACKUP_VERSION: u8 = 2;
+type SecretKey = Zeroizing<[u8; 32]>;
+
+const AUTH_VERSION: u8 = 3;
+const BACKUP_VERSION: u8 = 3;
 const LEGACY_BACKUP_VERSION: u8 = 1;
 /// v4 : le document logique complet (entrées, catégories, favoris, dates,
 /// historique, corbeille) est chiffré en un seul bloc AES-256-GCM dont la
@@ -26,13 +30,11 @@ const LEGACY_BACKUP_VERSION: u8 = 1;
 const VAULT_VERSION: u8 = 4;
 const VAULT_FORMAT: &str = "clave-vault";
 const VAULT_CIPHER: &str = "AES-256-GCM";
-/// Recommandation OWASP pour PBKDF2-HMAC-SHA256. Les coffres créés avec un coût
-/// plus faible sont ré-enveloppés au prochain déverrouillage par mot de passe.
-/// Les tests utilisent le minimum accepté pour rester rapides.
-#[cfg(not(test))]
-const KDF_ITERATIONS: u32 = 600_000;
-#[cfg(test)]
-const KDF_ITERATIONS: u32 = 100_000;
+// Second profil de la RFC 9106. Le fichier ne choisit jamais la mémoire allouée.
+const KDF_NAME: &str = "Argon2id-v19-m65536-p4";
+const KDF_ITERATIONS: u32 = 3;
+const MAX_AUTH_BYTES: u64 = 16 * 1024;
+const MAX_VAULT_BYTES: u64 = 256 * 1024 * 1024;
 /// Bornes appliquées à tout paramètre KDF lu depuis un fichier, avant dérivation.
 const MIN_KDF_ITERATIONS: u32 = 100_000;
 const MAX_KDF_ITERATIONS: u32 = 5_000_000;
@@ -41,7 +43,7 @@ const MAX_SALT_BYTES: usize = 64;
 /// Taille maximale d’une sauvegarde ou d’un fichier d’import.
 pub const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 const AUTH_VERIFIER: &[u8] = b"clave-auth-v1";
-const KDF_NAME: &str = "PBKDF2-HMAC-SHA256";
+const LEGACY_KDF: &str = "PBKDF2-HMAC-SHA256";
 const RECOVERY_KEY_BYTES: usize = 20;
 const MAX_TAGS: usize = 12;
 const MAX_TAG_LENGTH: usize = 32;
@@ -49,8 +51,25 @@ pub const PURGE_AFTER_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 pub type CategoryMap = BTreeMap<String, Vec<PasswordEntry>>;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+impl PasswordEntry {
+    pub fn wipe(&mut self) {
+        self.mdp.zeroize();
+        self.notes.zeroize();
+        self.totp_secret.zeroize();
+    }
+}
+
+impl std::fmt::Debug for PasswordEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PasswordEntry { … }")
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PasswordEntry {
+    // Champ facultatif du document chiffré v4. Jamais repris d’un import.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lineage: String,
     pub plateforme: String,
     pub email: String,
     pub mdp: String,
@@ -100,6 +119,21 @@ struct VaultState {
     trash: Vec<TrashRecord>,
 }
 
+// Les collections transférées à un autre propriétaire sont extraites avec mem::take.
+impl Drop for VaultState {
+    fn drop(&mut self) {
+        for entry in self.categories.values_mut().flatten() {
+            entry.wipe();
+        }
+        for record in &mut self.history {
+            record.entry.wipe();
+        }
+        for record in &mut self.trash {
+            record.entry.wipe();
+        }
+    }
+}
+
 /// Coffre v4 sur disque : seul l’en-tête est lisible, et il est authentifié.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -116,14 +150,18 @@ pub struct AuthStatus {
     pub configured: bool,
     pub unlocked: bool,
     pub recovery_configured: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ouverture: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AuthFile {
     version: u8,
     kdf: String,
     iterations: u32,
     salt: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     verifier: String,
     wrapped_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +170,7 @@ struct AuthFile {
 
 /// Second emplacement de clé : la clé du coffre chiffrée par la clé de récupération.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct KeySlot {
     kdf: String,
     iterations: u32,
@@ -203,35 +242,39 @@ struct EncryptedTrashRecord {
 
 #[derive(Debug, Error)]
 pub enum StoreError {
-    #[error("Erreur fichier: {0}")]
+    #[error("Lecture ou écriture du fichier impossible.")]
     Io(#[from] std::io::Error),
-    #[error("Erreur JSON: {0}")]
+    #[error("Le contenu du fichier est invalide.")]
     Json(#[from] serde_json::Error),
     #[error("Erreur cryptographique.")]
     Crypto,
-    #[error("Cle de chiffrement invalide.")]
+    #[error("Clé de chiffrement invalide.")]
     InvalidKey,
-    #[error("Le coffre est verrouille.")]
+    #[error("Le coffre est verrouillé.")]
     Locked,
-    #[error("Mot de passe maitre deja configure.")]
+    #[error("Mot de passe maître déjà configuré.")]
     AuthAlreadyConfigured,
-    #[error("Mot de passe maitre non configure.")]
+    #[error("Mot de passe maître non configuré.")]
     AuthNotConfigured,
-    #[error("Mot de passe maitre incorrect.")]
+    #[error("Utilisez au moins 8 caractères pour le nouveau mot de passe.")]
+    WeakPassword,
+    #[error("Mot de passe incorrect ou fichier altéré.")]
     InvalidPassword,
-    #[error("Element introuvable.")]
+    #[error("Plusieurs anciens accès partagent le même historique. Restaurez les autres accès avant de supprimer celui-ci.")]
+    AmbiguousHistory,
+    #[error("Élément introuvable.")]
     NotFound,
-    #[error("Cle de recuperation incorrecte.")]
+    #[error("Clé de récupération incorrecte.")]
     InvalidRecoveryKey,
-    #[error("Aucune cle de recuperation n'est configuree pour ce coffre.")]
+    #[error("Aucune clé de récupération n’est configurée pour ce coffre.")]
     RecoveryNotConfigured,
-    #[error("Parametres de derivation de cle refuses.")]
+    #[error("Paramètres de dérivation de clé refusés.")]
     UnsupportedKdf,
     #[error("Format de fichier non pris en charge.")]
     UnsupportedFormat,
     #[error("Fichier trop volumineux.")]
     TooLarge,
-    #[error("Cet espace existe deja.")]
+    #[error("Cet espace existe déjà.")]
     AlreadyExists,
 }
 
@@ -265,11 +308,22 @@ fn same_entry_content(left: &PasswordEntry, right: &PasswordEntry) -> bool {
         && left.totp_secret == right.totp_secret
 }
 
+struct Opening {
+    ticket: String,
+    loaded: bool,
+}
+
 pub struct PasswordStore {
     data_file: PathBuf,
     key_file: PathBuf,
     auth_file: PathBuf,
-    vault_key: Option<[u8; 32]>,
+    vault_key: Option<SecretKey>,
+    lock_epoch: u64,
+    idle_deadline: Option<Instant>,
+    opening: Option<Opening>,
+    autofill_session: String,
+    pub(crate) view_key: SecretKey,
+    pub(crate) import_batch: Option<crate::vault_view::Batch>,
 }
 
 impl PasswordStore {
@@ -279,13 +333,42 @@ impl PasswordStore {
             key_file,
             auth_file,
             vault_key: None,
+            lock_epoch: 0,
+            idle_deadline: None,
+            opening: None,
+            autofill_session: Self::new_lineage(),
+            view_key: Self::generate_key(),
+            import_batch: None,
         }
+    }
+
+    fn pending_auth(&self) -> PathBuf {
+        self.auth_file.with_extension("pending")
+    }
+
+    /// Une interruption entre les deux écritures ne doit ni simuler un coffre
+    /// vide ni empêcher de reprendre la configuration sur les données initiales.
+    fn auth_path(&self) -> Result<Option<PathBuf>, StoreError> {
+        if self.auth_file.try_exists()? {
+            return Ok(Some(self.auth_file.clone()));
+        }
+        let pending = self.pending_auth();
+        if !pending.try_exists()? || !self.data_file.try_exists()? {
+            return Ok(None);
+        }
+        let raw = Zeroizing::new(read_bounded(&self.data_file, MAX_VAULT_BYTES)?);
+        // Le format seul sélectionne l’enveloppe. Seul open_verified pourra la
+        // publier après authentification du coffre par la clé correspondante.
+        Ok(serde_json::from_str::<SealedVault>(&raw)
+            .is_ok()
+            .then_some(pending))
     }
 
     pub fn auth_status(&self) -> AuthStatus {
         AuthStatus {
-            configured: self.auth_file.exists(),
-            unlocked: self.vault_key.is_some(),
+            ouverture: None,
+            configured: !matches!(self.auth_path(), Ok(None)),
+            unlocked: self.require_unlocked().is_ok(),
             recovery_configured: self
                 .read_auth_file()
                 .map(|auth| auth.recovery.is_some())
@@ -293,25 +376,44 @@ impl PasswordStore {
         }
     }
 
+    fn validate_new_password(password: &str) -> Result<(), StoreError> {
+        if password.trim().chars().count() < 8 {
+            return Err(StoreError::WeakPassword);
+        }
+        Ok(())
+    }
+
     /// Crée le coffre et renvoie la clé de récupération à imprimer.
     pub fn setup_master_password(&mut self, password: String) -> Result<String, StoreError> {
-        if self.auth_file.exists() {
+        let password = Zeroizing::new(password);
+        if self.auth_path()?.is_some() {
             return Err(StoreError::AuthAlreadyConfigured);
         }
-
-        if password.trim().len() < 8 {
-            return Err(StoreError::InvalidPassword);
-        }
-
-        let vault_key = self.load_legacy_key()?.unwrap_or_else(Self::generate_key);
+        Self::validate_new_password(&password)?;
+        let key = self.load_legacy_key()?.unwrap_or_else(Self::generate_key);
         let recovery_key = Self::generate_recovery_key();
-        let recovery =
-            Self::build_key_slot(&Self::normalize_recovery_key(&recovery_key), &vault_key)?;
-        let auth = Self::build_auth_file(&password, &vault_key, Some(recovery))?;
-        self.write_auth_file(&auth)?;
-        self.set_vault_key(vault_key);
+        let recovery = Self::build_key_slot(&Self::normalize_recovery_key(&recovery_key), &key)?;
+        let auth = Self::build_auth_file(&password, &key, Some(recovery))?;
+        // Valider l’existant avant toute écriture. L’enveloppe doit être durable
+        // avant de remplacer un éventuel fichier en clair par le coffre scellé.
+        self.vault_key = Some(key);
+        self.idle_deadline = Some(Instant::now() + Duration::from_secs(300));
+        let result = (|| {
+            let (state, needs_sealing) = self.read_state(true)?;
+            if !needs_sealing {
+                return self.write_auth_file(&auth);
+            }
+            let pending = self.pending_auth();
+            Self::write_auth_at(&pending, &auth)?;
+            self.save_state(&state)?;
+            fs::rename(pending, &self.auth_file)?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.lock();
+            return Err(error);
+        }
         self.erase_legacy_key_copy();
-
         Ok(recovery_key)
     }
 
@@ -324,7 +426,7 @@ impl PasswordStore {
         let recovery_key = Self::generate_recovery_key();
         auth.recovery = Some(Self::build_key_slot(
             &Self::normalize_recovery_key(&recovery_key),
-            &vault_key,
+            vault_key,
         )?);
         auth.version = AUTH_VERSION;
         self.write_auth_file(&auth)?;
@@ -338,58 +440,81 @@ impl PasswordStore {
         recovery_key: String,
         new_password: String,
     ) -> Result<(), StoreError> {
-        if !self.auth_file.exists() {
-            return Err(StoreError::AuthNotConfigured);
-        }
-        if new_password.trim().len() < 8 {
-            return Err(StoreError::InvalidPassword);
-        }
-
+        let recovery_key = Zeroizing::new(recovery_key);
+        let new_password = Zeroizing::new(new_password);
+        Self::validate_new_password(&new_password)?;
         let auth = self.read_auth_file()?;
         let slot = auth.recovery.ok_or(StoreError::RecoveryNotConfigured)?;
         let normalized = Self::normalize_recovery_key(&recovery_key);
-        if normalized.is_empty() {
+        if normalized.len() != 32 {
             return Err(StoreError::InvalidRecoveryKey);
         }
-        let salt = Self::checked_kdf(&slot.kdf, slot.iterations, &slot.salt)?;
-        let kek = Self::derive_key_from_parts(&normalized, &salt, slot.iterations);
-        let unwrapped = Self::decrypt_payload(&kek, &slot.wrapped_key)
+        let legacy = slot.kdf == LEGACY_KDF;
+        let kek = Self::derive_key(&normalized, legacy, &slot.kdf, slot.iterations, &slot.salt)?;
+        let key = Self::unwrap_key(&kek, &slot.wrapped_key, legacy, "recovery", &slot.salt)
             .map_err(|_| StoreError::InvalidRecoveryKey)?;
-        let vault_key: [u8; 32] = unwrapped.try_into().map_err(|_| StoreError::InvalidKey)?;
-
-        let rebuilt = Self::build_auth_file(&new_password, &vault_key, Some(slot))?;
-        self.write_auth_file(&rebuilt)?;
-        self.set_vault_key(vault_key);
-        self.erase_legacy_key_copy();
-        Ok(())
+        let recovery = if legacy {
+            Self::build_key_slot(&normalized, &key)?
+        } else {
+            slot
+        };
+        let rebuilt = Self::build_auth_file(&new_password, &key, Some(recovery))?;
+        self.open_verified(key, auth.version < AUTH_VERSION, Some(&rebuilt))
     }
 
     pub fn unlock(&mut self, password: String) -> Result<(), StoreError> {
-        if !self.auth_file.exists() {
-            return Err(StoreError::AuthNotConfigured);
-        }
-
+        let password = Zeroizing::new(password);
         let auth = self.read_auth_file()?;
-        let kek = Self::derive_key(&password, &auth)?;
-        let verifier =
-            Self::decrypt_payload(&kek, &auth.verifier).map_err(|_| StoreError::InvalidPassword)?;
-
-        if verifier != AUTH_VERIFIER {
-            return Err(StoreError::InvalidPassword);
-        }
-
-        let unwrapped = Self::decrypt_payload(&kek, &auth.wrapped_key)
-            .map_err(|_| StoreError::InvalidPassword)?;
-        let vault_key: [u8; 32] = unwrapped.try_into().map_err(|_| StoreError::InvalidKey)?;
-
-        if auth.iterations < KDF_ITERATIONS {
-            // Renforcement transparent ; un échec d’écriture n’empêche pas l’ouverture.
-            if let Ok(rebuilt) = Self::build_auth_file(&password, &vault_key, auth.recovery) {
-                let _ = self.write_auth_file(&rebuilt);
+        let legacy = auth.version < AUTH_VERSION;
+        let kek = Self::derive_key(&password, legacy, &auth.kdf, auth.iterations, &auth.salt)?;
+        if legacy {
+            let verifier = Self::decrypt_payload(&kek, &auth.verifier)
+                .map_err(|_| StoreError::InvalidPassword)?;
+            if verifier != AUTH_VERIFIER {
+                return Err(StoreError::InvalidPassword);
             }
         }
+        let key = Self::unwrap_key(&kek, &auth.wrapped_key, legacy, "master", &auth.salt)
+            .map_err(|_| StoreError::InvalidPassword)?;
+        let upgraded = if legacy {
+            Some(Self::build_auth_file(&password, &key, auth.recovery)?)
+        } else {
+            None
+        };
+        self.open_verified(key, legacy, upgraded.as_ref())
+    }
 
-        self.set_vault_key(vault_key);
+    /// Une enveloppe valide ne suffit pas : la clé doit ouvrir le coffre associé.
+    /// En cas d’échec, aucune nouvelle session ni nouvelle enveloppe n’est publiée.
+    fn open_verified(
+        &mut self,
+        key: SecretKey,
+        legacy: bool,
+        replacement: Option<&AuthFile>,
+    ) -> Result<(), StoreError> {
+        let previous = self.vault_key.replace(key);
+        let old_deadline = self.idle_deadline;
+        if previous.is_none() || self.idle_expired() {
+            self.idle_deadline = Some(Instant::now() + Duration::from_secs(300));
+        }
+        let result = (|| {
+            let (state, needs_sealing) = self.read_state(legacy)?;
+            if needs_sealing {
+                self.save_state(&state)?;
+            }
+            if !self.auth_file.try_exists()? {
+                fs::rename(self.pending_auth(), &self.auth_file)?;
+            }
+            if let Some(auth) = replacement {
+                self.write_auth_file(auth)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.vault_key = previous;
+            self.idle_deadline = old_deadline;
+            return Err(error);
+        }
         self.erase_legacy_key_copy();
         Ok(())
     }
@@ -403,42 +528,14 @@ impl PasswordStore {
     /// Déverrouille avec une clé issue du trousseau biométrique. La clé est validée
     /// en ouvrant le coffre avant d’être retenue.
     pub fn unlock_with_vault_key(&mut self, encoded: &str) -> Result<(), StoreError> {
-        if !self.auth_file.exists() {
-            return Err(StoreError::AuthNotConfigured);
-        }
-        let bytes = STANDARD
-            .decode(encoded.trim())
-            .map_err(|_| StoreError::InvalidKey)?;
-        let key: [u8; 32] = bytes.try_into().map_err(|_| StoreError::InvalidKey)?;
-        let previous = self.vault_key.replace(key);
-        if let Err(error) = self.load_state() {
-            Self::wipe(&mut self.vault_key);
-            self.vault_key = previous;
-            return Err(match error {
+        self.read_auth_file()?;
+        let key = Self::decode_key(encoded)?;
+        // La biométrie ne doit jamais initialiser un coffre avec une clé non vérifiée.
+        self.open_verified(key, false, None)
+            .map_err(|error| match error {
                 StoreError::Crypto => StoreError::InvalidKey,
                 other => other,
-            });
-        }
-        self.erase_legacy_key_copy();
-        Ok(())
-    }
-
-    fn set_vault_key(&mut self, key: [u8; 32]) {
-        Self::wipe(&mut self.vault_key);
-        self.vault_key = Some(key);
-    }
-
-    /// Efface la clé en mémoire avec des écritures volatiles, que le compilateur
-    /// ne peut pas supprimer.
-    fn wipe(key: &mut Option<[u8; 32]>) {
-        if let Some(bytes) = key.as_mut() {
-            for byte in bytes.iter_mut() {
-                // SAFETY: `byte` est une référence valide et alignée.
-                unsafe { std::ptr::write_volatile(byte, 0) };
-            }
-            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
-        }
-        *key = None;
+            })
     }
 
     pub fn change_master_password(
@@ -446,37 +543,143 @@ impl PasswordStore {
         current_password: String,
         new_password: String,
     ) -> Result<(), StoreError> {
-        if new_password.trim().len() < 8 {
-            return Err(StoreError::InvalidPassword);
-        }
-
+        let new_password = Zeroizing::new(new_password);
+        Self::validate_new_password(&new_password)?;
         self.unlock(current_password)?;
         let vault_key = self.require_key()?;
         let recovery = self.read_auth_file()?.recovery;
-        let auth = Self::build_auth_file(&new_password, &vault_key, recovery)?;
+        let auth = Self::build_auth_file(&new_password, vault_key, recovery)?;
         self.write_auth_file(&auth)?;
         Ok(())
     }
 
-    pub fn lock(&mut self) {
-        Self::wipe(&mut self.vault_key);
+    /// Seule l’activité de la fenêtre principale prolonge le délai.
+    /// Les lectures du coffre par le remplissage ne le prolongent jamais.
+    pub fn record_activity(&mut self, delay_ms: u64) -> Result<(), StoreError> {
+        self.require_unlocked()?;
+        self.idle_deadline = match delay_ms {
+            0 => None,
+            60_000 | 300_000 | 600_000 | 1_800_000 => {
+                Some(Instant::now() + Duration::from_millis(delay_ms))
+            }
+            _ => Some(Instant::now() + Duration::from_secs(300)),
+        };
+        Ok(())
+    }
+
+    fn idle_expired(&self) -> bool {
+        self.idle_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    pub fn lock_if_idle(&mut self) -> bool {
+        if self.import_batch.as_ref().is_some_and(|b| b.expires <= Instant::now()) {
+            self.import_batch = None;
+        }
+        if !self.idle_expired() {
+            return false;
+        }
+        self.lock();
+        true
+    }
+
+    pub fn autofill_session(&self) -> Option<&str> {
+        self.require_key().ok().map(|_| self.autofill_session.as_str())
+    }
+
+    pub fn revoke_autofill(&mut self) {
+        self.autofill_session = Self::new_lineage();
+    }
+
+    pub fn has_session_key(&self) -> bool {
+        self.vault_key.is_some()
+    }
+
+    pub fn lock_epoch(&self) -> u64 {
+        self.lock_epoch
+    }
+
+    // L’authentification seule ne donne aucun droit au remplissage ou aux autres IPC.
+    pub fn prepare_open(&mut self) -> AuthStatus {
+        let ticket = STANDARD.encode(*Self::generate_key());
+        self.opening = Some(Opening { ticket: ticket.clone(), loaded: false });
+        self.idle_deadline = Some(Instant::now() + Duration::from_secs(30));
+        AuthStatus { ouverture: Some(ticket), ..self.auth_status() }
+    }
+
+    pub fn finish_open(&mut self, ticket: Option<String>) -> Result<CategoryMap, StoreError> {
+        if self.opening.as_ref().is_some_and(|o| o.loaded)
+            || self.opening.as_ref().map(|o| &o.ticket) != ticket.as_ref() {
+            return Err(StoreError::Locked);
+        }
+        let opening = self.opening.take();
+        let data = self.load().and_then(|data| {
+            self.require_unlocked()?;
+            Ok(data)
+        });
+        match data {
+            Ok(data) => {
+                // La WebView doit confirmer la réception avant toute autre lecture.
+                self.opening = opening.map(|mut o| {
+                    o.loaded = true;
+                    o
+                });
+                Ok(data)
+            }
+            Err(error) => {
+                self.lock();
+                Err(error)
+            }
+        }
+    }
+
+    pub fn confirm_open(&mut self, ticket: &str) -> Result<(), StoreError> {
+        if !self.opening.as_ref().is_some_and(|o| o.loaded && o.ticket == ticket) {
+            return Err(StoreError::Locked);
+        }
+        if self.idle_expired() {
+            self.lock();
+            return Err(StoreError::Locked);
+        }
+        self.opening = None;
+        self.idle_deadline = Some(Instant::now() + Duration::from_secs(300));
+        Ok(())
+    }
+
+    pub fn lock(&mut self) -> bool {
+        self.opening = None;
+        self.import_batch = None;
+        self.view_key = Self::generate_key();
+        self.revoke_autofill();
+        self.lock_epoch = self.lock_epoch.wrapping_add(1);
+        self.idle_deadline = None;
+        self.vault_key.take().is_some()
     }
 
     pub fn load(&self) -> Result<CategoryMap, StoreError> {
-        Ok(self.load_state()?.categories)
+        let mut state = self.load_state()?;
+        Ok(std::mem::take(&mut state.categories))
     }
 
     fn load_state(&self) -> Result<VaultState, StoreError> {
-        if self.auth_file.exists() {
-            self.require_key()?;
+        self.read_state(false).map(|(state, _)| state)
+    }
+
+    /// Le booléen indique si les données doivent être scellées. La migration
+    /// de l’enveloppe seule laisse un coffre v4 intact, octet pour octet.
+    fn read_state(&self, allow_legacy: bool) -> Result<(VaultState, bool), StoreError> {
+        self.require_key()?;
+        if allow_legacy && !self.data_file.try_exists()? {
+            // Les anciens coffres n’écrivaient aucune donnée avant le premier ajout.
+            return Ok((VaultState::default(), true));
         }
-
-        let raw = self.read_raw()?;
-
-        if raw.trim().is_empty() {
-            return Ok(VaultState::default());
+        let raw = Zeroizing::new(read_bounded(&self.data_file, MAX_VAULT_BYTES)?);
+        if !allow_legacy {
+            let sealed: SealedVault = serde_json::from_str(&raw)?;
+            let mut state = self.open_sealed_vault(&sealed)?;
+            Self::normalize_state(&mut state);
+            return Ok((state, false));
         }
-
         let value: serde_json::Value = serde_json::from_str(&raw)?;
         let encrypted = value
             .get("encrypted")
@@ -490,7 +693,7 @@ impl PasswordStore {
             let sealed: SealedVault = serde_json::from_value(value)?;
             let mut state = self.open_sealed_vault(&sealed)?;
             Self::normalize_state(&mut state);
-            return Ok(state);
+            return Ok((state, false));
         }
         if encrypted && version > u64::from(VAULT_VERSION) {
             return Err(StoreError::UnsupportedFormat);
@@ -530,24 +733,30 @@ impl PasswordStore {
                 trash,
             };
             Self::normalize_state(&mut state);
-            self.save_state(&state)?;
-            return Ok(state);
+            return Ok((state, true));
         }
 
         let plaintext: CategoryMap = serde_json::from_str(&raw)?;
         let state = VaultState {
             categories: plaintext,
-            ..Default::default()
+            history: vec![],
+            trash: vec![],
         };
-        self.save_state(&state)?;
-        Ok(state)
+        Ok((state, true))
     }
 
+    #[cfg(test)]
     pub fn save(&self, categories: &CategoryMap) -> Result<(), StoreError> {
         // Une lecture en échec ne doit jamais remplacer historique et corbeille par du vide.
         let mut state = self.load_state()?;
         state.categories = categories.clone();
         self.save_state(&state)
+    }
+
+    fn new_lineage() -> String {
+        let mut bytes = [0; 16];
+        OsRng.fill_bytes(&mut bytes);
+        STANDARD.encode(bytes)
     }
 
     fn normalize_state(state: &mut VaultState) {
@@ -562,6 +771,44 @@ impl PasswordStore {
                 }
             }
         }
+        // Migration paresseuse des accès encore attachés. Aucun changement de
+        // l’enveloppe ni écriture à la simple ouverture d’un ancien coffre.
+        for entry in state.categories.values_mut().flatten() {
+            if entry.lineage.is_empty() {
+                entry.lineage = Self::new_lineage();
+            }
+        }
+        for record in &mut state.history {
+            if record.entry.lineage.is_empty() && record.action != "suppression" {
+                if let Some(entry) = state.categories.get(&record.categorie)
+                    .and_then(|entries| entries.get(record.entry_index))
+                    .filter(|entry| entry.created_at == record.entry.created_at || record.entry.created_at == 0)
+                {
+                    record.entry.lineage.clone_from(&entry.lineage);
+                }
+            }
+        }
+        // Relier aussi la corbeille historique avant une restauration suivie
+        // d’une nouvelle suppression. Les groupes ambigus restent sans identifiant.
+        let mut groups = std::collections::HashMap::new();
+        for (index, item) in state.trash.iter().enumerate() {
+            if item.entry.lineage.is_empty() {
+                groups.entry((item.categorie.clone(), item.entry.created_at))
+                    .and_modify(|position| *position = None).or_insert(Some(index));
+            }
+        }
+        for index in groups.values().flatten() {
+            state.trash[*index].entry.lineage = Self::new_lineage();
+        }
+        if !groups.is_empty() {
+            for record in &mut state.history {
+                if record.entry.lineage.is_empty() {
+                    if let Some(Some(index)) = groups.get(&(record.categorie.clone(), record.entry.created_at)) {
+                        record.entry.lineage.clone_from(&state.trash[*index].entry.lineage);
+                    }
+                }
+            }
+        }
         state
             .trash
             .retain(|item| now.saturating_sub(item.timestamp) < PURGE_AFTER_SECONDS);
@@ -572,26 +819,30 @@ impl PasswordStore {
     }
 
     fn open_sealed_vault(&self, sealed: &SealedVault) -> Result<VaultState, StoreError> {
-        if sealed.format != VAULT_FORMAT || sealed.cipher != VAULT_CIPHER || !sealed.encrypted {
+        if sealed.version != VAULT_VERSION
+            || sealed.format != VAULT_FORMAT
+            || sealed.cipher != VAULT_CIPHER
+            || !sealed.encrypted
+        {
             return Err(StoreError::UnsupportedFormat);
         }
-        let plaintext = Self::decrypt_payload_with_aad(
-            &self.require_key()?,
+        let plaintext = Zeroizing::new(Self::decrypt_payload_with_aad(
+            self.require_key()?,
             &sealed.payload,
             &Self::vault_associated_data(),
-        )?;
+        )?);
         Ok(serde_json::from_slice(&plaintext)?)
     }
 
     fn save_state(&self, state: &VaultState) -> Result<(), StoreError> {
-        let plaintext = serde_json::to_vec(state)?;
+        let plaintext = Zeroizing::new(serde_json::to_vec(state)?);
         let sealed = SealedVault {
             version: VAULT_VERSION,
             encrypted: true,
             format: VAULT_FORMAT.to_string(),
             cipher: VAULT_CIPHER.to_string(),
             payload: Self::encrypt_payload_with_aad(
-                &self.require_key()?,
+                self.require_key()?,
                 &plaintext,
                 &Self::vault_associated_data(),
             )?,
@@ -606,6 +857,7 @@ impl PasswordStore {
     ) -> Result<(), StoreError> {
         let mut state = self.load_state()?;
         let now = Self::now();
+        entry.lineage = Self::new_lineage();
         entry.tags = normalize_tags(&entry.tags);
         if entry.created_at == 0 {
             entry.created_at = now;
@@ -632,6 +884,7 @@ impl PasswordStore {
         let mut state = self.load_state()?;
         let now = Self::now();
         for (categorie, mut entry) in items {
+            entry.lineage = Self::new_lineage();
             entry.tags = normalize_tags(&entry.tags);
             if entry.created_at == 0 {
                 entry.created_at = now;
@@ -663,8 +916,9 @@ impl PasswordStore {
             .get_mut(&categorie)
             .ok_or(StoreError::NotFound)?;
         let current = entries.get_mut(index).ok_or(StoreError::NotFound)?;
-        let previous = current.clone();
+        let previous = std::mem::take(current);
         entry.tags = normalize_tags(&entry.tags);
+        entry.lineage.clone_from(&previous.lineage);
         entry.created_at = previous.created_at;
         entry.updated_at = Self::now();
         entry.last_accessed = previous.last_accessed;
@@ -772,10 +1026,10 @@ impl PasswordStore {
     }
 
     pub fn history(&self) -> Result<Vec<ActivityRecord>, StoreError> {
-        Ok(self.load_state()?.history)
+        Ok(std::mem::take(&mut self.load_state()?.history))
     }
     pub fn trash(&self) -> Result<Vec<TrashRecord>, StoreError> {
-        Ok(self.load_state()?.trash)
+        Ok(std::mem::take(&mut self.load_state()?.trash))
     }
     pub fn restore_trash(&self, index: usize) -> Result<CategoryMap, StoreError> {
         let mut state = self.load_state()?;
@@ -800,12 +1054,36 @@ impl PasswordStore {
             entry_index,
         });
         self.save_state(&state)?;
-        Ok(state.categories)
+        Ok(std::mem::take(&mut state.categories))
+    }
+
+    fn purge_versions(state: &mut VaultState, removed: &[TrashRecord]) -> Result<(), StoreError> {
+        // Avant les identifiants, deux entrées pouvaient être créées à la même
+        // seconde. En cas d’ambiguïté, ne valider aucune suppression partielle.
+        let legacy: std::collections::HashSet<_> = removed.iter()
+            .filter(|item| item.entry.lineage.is_empty())
+            .map(|r| (r.categorie.as_str(), r.entry.created_at)).collect();
+        if state.trash.iter().any(|other| other.entry.lineage.is_empty()
+            && legacy.contains(&(other.categorie.as_str(), other.entry.created_at))) {
+            return Err(StoreError::AmbiguousHistory);
+        }
+        let ids: std::collections::HashSet<_> = removed.iter()
+            .map(|r| r.entry.lineage.as_str()).filter(|id| !id.is_empty()).collect();
+        state.history.retain(|record| {
+            if !record.entry.lineage.is_empty() {
+                return !ids.contains(record.entry.lineage.as_str());
+            }
+            // Anciennes copies détachées sans identifiant. Ne jamais utiliser
+            // le seul index, qui peut désormais désigner un autre compte.
+            !legacy.contains(&(record.categorie.as_str(), record.entry.created_at))
+        });
+        Ok(())
     }
 
     pub fn empty_trash(&self) -> Result<(), StoreError> {
         let mut state = self.load_state()?;
-        state.trash.clear();
+        let removed = std::mem::take(&mut state.trash);
+        Self::purge_versions(&mut state, &removed)?;
         self.save_state(&state)
     }
 
@@ -814,7 +1092,8 @@ impl PasswordStore {
         if index >= state.trash.len() {
             return Err(StoreError::NotFound);
         }
-        state.trash.remove(index);
+        let removed = state.trash.remove(index);
+        Self::purge_versions(&mut state, &[removed])?;
         self.save_state(&state)
     }
 
@@ -835,7 +1114,7 @@ impl PasswordStore {
         let in_place = (!deleted).then_some(item.entry_index).filter(|&index| {
             entries
                 .get(index)
-                .is_some_and(|current| current.created_at == item.entry.created_at)
+                .is_some_and(|current| !item.entry.lineage.is_empty() && current.lineage == item.entry.lineage)
         });
         let entry_index = match in_place {
             Some(index) => {
@@ -848,6 +1127,12 @@ impl PasswordStore {
                         .iter()
                         .any(|current| same_entry_content(current, &item.entry));
                 if !already_back {
+                    // Une copie restaurée à côté de l’original a son propre historique.
+                    if entries.iter().any(|e| e.lineage == restored.lineage)
+                        || (!deleted && state.trash.iter().any(|t| t.entry.lineage == restored.lineage))
+                    {
+                        restored.lineage = Self::new_lineage();
+                    }
                     entries.push(restored.clone());
                 }
                 if deleted {
@@ -860,7 +1145,7 @@ impl PasswordStore {
                 }
                 if already_back {
                     self.save_state(&state)?;
-                    return Ok(state.categories);
+                    return Ok(std::mem::take(&mut state.categories));
                 }
                 state.categories[&item.categorie].len() - 1
             }
@@ -873,7 +1158,7 @@ impl PasswordStore {
             entry_index,
         });
         self.save_state(&state)?;
-        Ok(state.categories)
+        Ok(std::mem::take(&mut state.categories))
     }
 
     pub fn set_favorite(
@@ -891,7 +1176,7 @@ impl PasswordStore {
         entry.favorite = favorite;
         entry.updated_at = Self::now();
         self.save_state(&state)?;
-        Ok(state.categories)
+        Ok(std::mem::take(&mut state.categories))
     }
 
     pub fn mark_accessed(&self, categorie: String, index: usize) -> Result<(), StoreError> {
@@ -906,9 +1191,9 @@ impl PasswordStore {
     }
 
     pub fn add_category(&self, categorie: String) -> Result<(), StoreError> {
-        let mut categories = self.load()?;
-        categories.entry(categorie).or_default();
-        self.save(&categories)
+        let mut state = self.load_state()?;
+        state.categories.entry(categorie).or_default();
+        self.save_state(&state)
     }
 
     pub fn rename_category(&self, old_name: String, new_name: String) -> Result<(), StoreError> {
@@ -985,15 +1270,14 @@ impl PasswordStore {
     }
 
     pub fn export_backup(&self, password: String) -> Result<String, StoreError> {
-        if password.trim().len() < 8 {
-            return Err(StoreError::InvalidPassword);
-        }
-
-        let categories = self.load()?;
+        let password = Zeroizing::new(password);
+        Self::validate_new_password(&password)?;
+        let categories = crate::vault_view::Scoped(self.load()?);
         let mut salt = [0u8; 16];
         OsRng.fill_bytes(&mut salt);
-        let key = Self::derive_key_from_parts(&password, &salt, KDF_ITERATIONS);
-        let payload = serde_json::to_vec(&categories)?;
+        let key = Self::argon_key(&password, &salt)?;
+        let payload = Zeroizing::new(serde_json::to_vec(&categories.0)?);
+        drop(categories);
         let salt = STANDARD.encode(salt);
         let aad = Self::backup_associated_data(BACKUP_VERSION, KDF_NAME, KDF_ITERATIONS, &salt);
 
@@ -1005,7 +1289,11 @@ impl PasswordStore {
             salt,
         };
 
-        serde_json::to_string_pretty(&backup).map_err(StoreError::from)
+        let json = serde_json::to_string_pretty(&backup)?;
+        if json.len() > MAX_IMPORT_BYTES {
+            return Err(StoreError::TooLarge);
+        }
+        Ok(json)
     }
 
     pub fn import_backup(
@@ -1013,17 +1301,24 @@ impl PasswordStore {
         password: String,
         backup_json: String,
     ) -> Result<CategoryMap, StoreError> {
+        let password = Zeroizing::new(password);
+        self.require_key()?;
         if backup_json.len() > MAX_IMPORT_BYTES {
             return Err(StoreError::TooLarge);
         }
         // Tous les paramètres sont validés avant la moindre dérivation coûteuse.
         let backup: BackupFile =
             serde_json::from_str(&backup_json).map_err(|_| StoreError::UnsupportedFormat)?;
-        if backup.version != BACKUP_VERSION && backup.version != LEGACY_BACKUP_VERSION {
+        if !(LEGACY_BACKUP_VERSION..=BACKUP_VERSION).contains(&backup.version) {
             return Err(StoreError::UnsupportedFormat);
         }
-        let salt = Self::checked_kdf(&backup.kdf, backup.iterations, &backup.salt)?;
-        let key = Self::derive_key_from_parts(&password, &salt, backup.iterations);
+        let key = Self::derive_key(
+            &password,
+            backup.version < BACKUP_VERSION,
+            &backup.kdf,
+            backup.iterations,
+            &backup.salt,
+        )?;
         let decrypted = if backup.version == LEGACY_BACKUP_VERSION {
             Self::decrypt_payload(&key, &backup.payload)
         } else {
@@ -1036,6 +1331,7 @@ impl PasswordStore {
             Self::decrypt_payload_with_aad(&key, &backup.payload, &aad)
         }
         .map_err(|_| StoreError::InvalidPassword)?;
+        let decrypted = Zeroizing::new(decrypted);
         let categories: CategoryMap = serde_json::from_slice(&decrypted)?;
 
         // Fusion, jamais remplacement : les accès déjà présents sont conservés
@@ -1051,6 +1347,7 @@ impl PasswordStore {
                 {
                     continue;
                 }
+                entry.lineage = Self::new_lineage();
                 entry.tags = normalize_tags(&entry.tags);
                 if entry.created_at == 0 {
                     entry.created_at = now;
@@ -1070,24 +1367,63 @@ impl PasswordStore {
             }
         }
         self.save_state(&state)?;
-        Ok(state.categories)
+        Ok(std::mem::take(&mut state.categories))
     }
 
-    /// Valide nom du KDF, nombre d’itérations et sel, puis renvoie le sel décodé.
-    fn checked_kdf(kdf: &str, iterations: u32, salt: &str) -> Result<Vec<u8>, StoreError> {
-        if kdf != KDF_NAME || !(MIN_KDF_ITERATIONS..=MAX_KDF_ITERATIONS).contains(&iterations) {
-            return Err(StoreError::UnsupportedKdf);
-        }
-        if salt.len() > MAX_SALT_BYTES * 2 {
+    fn derive_key(
+        password: &str,
+        legacy: bool,
+        kdf: &str,
+        iterations: u32,
+        encoded_salt: &str,
+    ) -> Result<SecretKey, StoreError> {
+        if encoded_salt.len() > MAX_SALT_BYTES * 2 {
             return Err(StoreError::UnsupportedKdf);
         }
         let salt = STANDARD
-            .decode(salt.trim())
+            .decode(encoded_salt.trim())
             .map_err(|_| StoreError::UnsupportedKdf)?;
-        if !(MIN_SALT_BYTES..=MAX_SALT_BYTES).contains(&salt.len()) {
+        if !legacy {
+            if kdf != KDF_NAME
+                || iterations != KDF_ITERATIONS
+                || salt.len() != MIN_SALT_BYTES
+                || STANDARD.encode(&salt) != encoded_salt
+            {
+                return Err(StoreError::UnsupportedKdf);
+            }
+            return Self::argon_key(password, &salt);
+        }
+        if kdf != LEGACY_KDF
+            || !(MIN_KDF_ITERATIONS..=MAX_KDF_ITERATIONS).contains(&iterations)
+            || !(MIN_SALT_BYTES..=MAX_SALT_BYTES).contains(&salt.len())
+        {
             return Err(StoreError::UnsupportedKdf);
         }
-        Ok(salt)
+        let mut key = SecretKey::default();
+        pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, iterations, &mut *key);
+        Ok(key)
+    }
+
+    fn argon_key(secret: &str, salt: &[u8]) -> Result<SecretKey, StoreError> {
+        use argon2::{Algorithm, Argon2, Block, Params, Version};
+        let params = Params::new(65_536, KDF_ITERATIONS, 4, Some(32))
+            .map_err(|_| StoreError::UnsupportedKdf)?;
+        let mut key = SecretKey::default();
+        // L’allocation interne d’Argon2 n’efface pas les blocs à la libération.
+        let mut blocks = Zeroizing::new(Vec::new());
+        blocks
+            .try_reserve_exact(params.block_count())
+            .map_err(|_| StoreError::Crypto)?;
+        blocks.resize(params.block_count(), Block::default());
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into_with_memory(
+                secret.as_bytes(),
+                salt,
+                &mut *key,
+                blocks.as_mut_slice(),
+            )
+            .map_err(|_| StoreError::Crypto)?;
+        Ok(key)
     }
 
     pub fn generate_password() -> String {
@@ -1098,34 +1434,24 @@ impl PasswordStore {
             .collect()
     }
 
-    fn read_raw(&self) -> Result<String, StoreError> {
-        if !self.data_file.exists() {
-            return Ok(String::new());
-        }
-
-        Ok(fs::read_to_string(&self.data_file)?)
-    }
-
     fn write_json<T: Serialize>(&self, value: &T) -> Result<(), StoreError> {
-        if let Some(parent) = self.data_file.parent() {
-            fs::create_dir_all(parent)?;
+        let bytes = serde_json::to_vec_pretty(value)?;
+        if bytes.len() as u64 > MAX_VAULT_BYTES {
+            return Err(StoreError::TooLarge);
         }
-
-        Self::write_atomically(
-            &self.data_file,
-            serde_json::to_string_pretty(value)?.as_bytes(),
-        )
+        Self::write_atomically(&self.data_file, &bytes)
     }
 
     fn write_auth_file(&self, auth: &AuthFile) -> Result<(), StoreError> {
-        if let Some(parent) = self.auth_file.parent() {
-            fs::create_dir_all(parent)?;
-        }
+        Self::write_auth_at(&self.auth_file, auth)
+    }
 
-        Self::write_atomically(
-            &self.auth_file,
-            serde_json::to_string_pretty(auth)?.as_bytes(),
-        )
+    fn write_auth_at(path: &Path, auth: &AuthFile) -> Result<(), StoreError> {
+        let bytes = serde_json::to_vec_pretty(auth)?;
+        if bytes.len() as u64 > MAX_AUTH_BYTES {
+            return Err(StoreError::TooLarge);
+        }
+        Self::write_atomically(path, &bytes)
     }
 
     fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
@@ -1133,8 +1459,18 @@ impl PasswordStore {
     }
 
     fn read_auth_file(&self) -> Result<AuthFile, StoreError> {
-        let raw = fs::read_to_string(&self.auth_file)?;
-        Ok(serde_json::from_str(&raw)?)
+        let path = self.auth_path()?.ok_or(StoreError::AuthNotConfigured)?;
+        let raw = read_bounded(&path, MAX_AUTH_BYTES)?;
+        let auth: AuthFile =
+            serde_json::from_str(&raw).map_err(|_| StoreError::UnsupportedFormat)?;
+        if !(1..=AUTH_VERSION).contains(&auth.version)
+            || (path != self.auth_file && auth.version != AUTH_VERSION)
+            || (auth.version == AUTH_VERSION && (!auth.verifier.is_empty() || auth.kdf != KDF_NAME))
+            || (auth.version < AUTH_VERSION && auth.kdf != LEGACY_KDF)
+        {
+            return Err(StoreError::UnsupportedFormat);
+        }
+        Ok(auth)
     }
 
     fn build_auth_file(
@@ -1144,15 +1480,19 @@ impl PasswordStore {
     ) -> Result<AuthFile, StoreError> {
         let mut salt = [0u8; 16];
         OsRng.fill_bytes(&mut salt);
-        let kek = Self::derive_key_from_parts(password, &salt, KDF_ITERATIONS);
-
+        let kek = Self::argon_key(password, &salt)?;
+        let salt = STANDARD.encode(salt);
         Ok(AuthFile {
             version: AUTH_VERSION,
             kdf: KDF_NAME.to_string(),
             iterations: KDF_ITERATIONS,
-            salt: STANDARD.encode(salt),
-            verifier: Self::encrypt_payload(&kek, AUTH_VERIFIER)?,
-            wrapped_key: Self::encrypt_payload(&kek, vault_key)?,
+            verifier: String::new(),
+            wrapped_key: Self::encrypt_payload_with_aad(
+                &kek,
+                vault_key,
+                &Self::slot_aad("master", &salt),
+            )?,
+            salt,
             recovery,
         })
     }
@@ -1160,40 +1500,73 @@ impl PasswordStore {
     fn build_key_slot(secret: &str, vault_key: &[u8; 32]) -> Result<KeySlot, StoreError> {
         let mut salt = [0u8; 16];
         OsRng.fill_bytes(&mut salt);
-        let kek = Self::derive_key_from_parts(secret, &salt, KDF_ITERATIONS);
+        let kek = Self::argon_key(secret, &salt)?;
+        let salt = STANDARD.encode(salt);
         Ok(KeySlot {
             kdf: KDF_NAME.to_string(),
             iterations: KDF_ITERATIONS,
-            salt: STANDARD.encode(salt),
-            wrapped_key: Self::encrypt_payload(&kek, vault_key)?,
+            wrapped_key: Self::encrypt_payload_with_aad(
+                &kek,
+                vault_key,
+                &Self::slot_aad("recovery", &salt),
+            )?,
+            salt,
         })
+    }
+
+    fn slot_aad(role: &str, salt: &str) -> Vec<u8> {
+        format!("clave-auth|v{AUTH_VERSION}|{role}|{KDF_NAME}|{KDF_ITERATIONS}|{salt}").into_bytes()
+    }
+
+    fn unwrap_key(
+        kek: &[u8; 32],
+        wrapped: &str,
+        legacy: bool,
+        role: &str,
+        salt: &str,
+    ) -> Result<SecretKey, StoreError> {
+        let aad = if legacy {
+            Vec::new()
+        } else {
+            Self::slot_aad(role, salt)
+        };
+        let raw = Zeroizing::new(Self::decrypt_payload_with_aad(kek, wrapped, &aad)?);
+        Ok(Zeroizing::new(
+            raw.as_slice()
+                .try_into()
+                .map_err(|_| StoreError::InvalidKey)?,
+        ))
     }
 
     /// 160 bits aléatoires en Base32, groupés par 4 : `ABCD-EFGH-…` (8 groupes).
     fn generate_recovery_key() -> String {
-        let mut bytes = [0u8; RECOVERY_KEY_BYTES];
-        OsRng.fill_bytes(&mut bytes);
-        data_encoding::BASE32_NOPAD
-            .encode(&bytes)
-            .as_bytes()
-            .chunks(4)
-            .map(|chunk| String::from_utf8_lossy(chunk).into_owned())
-            .collect::<Vec<_>>()
-            .join("-")
+        let mut bytes = Zeroizing::new([0u8; RECOVERY_KEY_BYTES]);
+        OsRng.fill_bytes(&mut *bytes);
+        let encoded = Zeroizing::new(data_encoding::BASE32_NOPAD.encode(&*bytes));
+        let mut grouped = String::with_capacity(39);
+        for (index, c) in encoded.chars().enumerate() {
+            if index != 0 && index % 4 == 0 {
+                grouped.push('-');
+            }
+            grouped.push(c);
+        }
+        grouped
     }
 
     /// Tolère tirets, espaces, minuscules et confusions 0/O, 1/I, 8/B à la saisie.
-    fn normalize_recovery_key(value: &str) -> String {
-        value
-            .chars()
-            .filter(|character| character.is_ascii_alphanumeric())
-            .map(|character| match character.to_ascii_uppercase() {
-                '0' => 'O',
-                '1' => 'I',
-                '8' => 'B',
-                other => other,
-            })
-            .collect()
+    fn normalize_recovery_key(value: &str) -> Zeroizing<String> {
+        Zeroizing::new(
+            value
+                .chars()
+                .filter(|character| character.is_ascii_alphanumeric())
+                .map(|character| match character.to_ascii_uppercase() {
+                    '0' => 'O',
+                    '1' => 'I',
+                    '8' => 'B',
+                    other => other,
+                })
+                .collect(),
+        )
     }
 
     fn decrypt_categories(
@@ -1216,6 +1589,7 @@ impl PasswordStore {
 
     fn decrypt_entry(&self, entry: EncryptedEntry) -> Result<PasswordEntry, StoreError> {
         Ok(PasswordEntry {
+            lineage: String::new(),
             plateforme: entry.plateforme,
             email: entry.email,
             mdp: self.decrypt_text(&entry.mdp)?,
@@ -1247,25 +1621,24 @@ impl PasswordStore {
     }
 
     fn decrypt_text(&self, value: &str) -> Result<String, StoreError> {
-        let decrypted = Self::decrypt_payload(&self.require_key()?, value)?;
+        let decrypted = Self::decrypt_payload(self.require_key()?, value)?;
         String::from_utf8(decrypted).map_err(|_| StoreError::Crypto)
     }
 
-    fn require_key(&self) -> Result<[u8; 32], StoreError> {
-        self.vault_key.ok_or(StoreError::Locked)
+    pub fn require_unlocked(&self) -> Result<(), StoreError> {
+        self.require_key().map(|_| ())
     }
 
-    fn encrypt_payload(key: &[u8; 32], value: &[u8]) -> Result<String, StoreError> {
-        let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| StoreError::InvalidKey)?;
-        let mut nonce_bytes = [0u8; 12];
-        OsRng.fill_bytes(&mut nonce_bytes);
-        let encrypted = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), value)
-            .map_err(|_| StoreError::Crypto)?;
+    fn require_key(&self) -> Result<&[u8; 32], StoreError> {
+        if self.opening.is_some() || self.idle_expired() {
+            return Err(StoreError::Locked);
+        }
+        self.vault_key.as_deref().ok_or(StoreError::Locked)
+    }
 
-        let mut payload = nonce_bytes.to_vec();
-        payload.extend(encrypted);
-        Ok(STANDARD.encode(payload))
+    #[cfg(test)]
+    fn encrypt_payload(key: &[u8; 32], value: &[u8]) -> Result<String, StoreError> {
+        Self::encrypt_payload_with_aad(key, value, &[])
     }
 
     fn encrypt_payload_with_aad(
@@ -1290,7 +1663,7 @@ impl PasswordStore {
         aad: &[u8],
     ) -> Result<Vec<u8>, StoreError> {
         let payload = STANDARD.decode(value).map_err(|_| StoreError::Crypto)?;
-        if payload.len() < 13 {
+        if payload.len() < 12 + 16 {
             return Err(StoreError::Crypto);
         }
         let (nonce_bytes, encrypted) = payload.split_at(12);
@@ -1307,49 +1680,34 @@ impl PasswordStore {
     }
 
     fn decrypt_payload(key: &[u8; 32], value: &str) -> Result<Vec<u8>, StoreError> {
-        let payload = STANDARD.decode(value).map_err(|_| StoreError::Crypto)?;
-        if payload.len() < 13 {
-            return Err(StoreError::Crypto);
-        }
-
-        let (nonce_bytes, encrypted) = payload.split_at(12);
-        let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| StoreError::InvalidKey)?;
-        cipher
-            .decrypt(Nonce::from_slice(nonce_bytes), encrypted)
-            .map_err(|_| StoreError::Crypto)
+        Self::decrypt_payload_with_aad(key, value, &[])
     }
 
-    fn derive_key(password: &str, auth: &AuthFile) -> Result<[u8; 32], StoreError> {
-        let salt = Self::checked_kdf(&auth.kdf, auth.iterations, &auth.salt)?;
-        Ok(Self::derive_key_from_parts(
-            password,
-            &salt,
-            auth.iterations,
+    fn generate_key() -> SecretKey {
+        let mut key = SecretKey::default();
+        OsRng.fill_bytes(&mut *key);
+        key
+    }
+
+    fn decode_key(encoded: &str) -> Result<SecretKey, StoreError> {
+        let raw = Zeroizing::new(
+            STANDARD
+                .decode(encoded.trim())
+                .map_err(|_| StoreError::InvalidKey)?,
+        );
+        Ok(Zeroizing::new(
+            raw.as_slice()
+                .try_into()
+                .map_err(|_| StoreError::InvalidKey)?,
         ))
     }
 
-    fn derive_key_from_parts(password: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
-        let mut key = [0u8; 32];
-        pbkdf2_hmac::<Sha256>(password.as_bytes(), salt, iterations, &mut key);
-        key
-    }
-
-    fn generate_key() -> [u8; 32] {
-        let mut key = [0u8; 32];
-        OsRng.fill_bytes(&mut key);
-        key
-    }
-
-    fn load_legacy_key(&self) -> Result<Option<[u8; 32]>, StoreError> {
-        if !self.key_file.exists() {
+    fn load_legacy_key(&self) -> Result<Option<SecretKey>, StoreError> {
+        if !self.key_file.try_exists()? {
             return Ok(None);
         }
-
-        let raw = fs::read_to_string(&self.key_file)?;
-        let bytes = STANDARD
-            .decode(raw.trim())
-            .map_err(|_| StoreError::InvalidKey)?;
-        Ok(Some(bytes.try_into().map_err(|_| StoreError::InvalidKey)?))
+        let raw = Zeroizing::new(read_bounded(&self.key_file, 1024)?);
+        Self::decode_key(&raw).map(Some)
     }
 
     /// Les versions sans mot de passe maître gardaient la clé du coffre en clair
@@ -1360,19 +1718,10 @@ impl PasswordStore {
         let Some(vault_key) = self.vault_key.as_ref() else {
             return;
         };
-        let mut legacy = match self.load_legacy_key() {
-            Ok(Some(key)) => Some(key),
-            _ => return,
+        let Ok(Some(legacy)) = self.load_legacy_key() else {
+            return;
         };
-        let same = legacy.as_ref().is_some_and(|key| {
-            // Comparaison sans arrêt anticipé.
-            key.iter()
-                .zip(vault_key)
-                .fold(0u8, |difference, (left, right)| difference | (left ^ right))
-                == 0
-        });
-        Self::wipe(&mut legacy);
-        if same {
+        if bool::from(legacy.ct_eq(&**vault_key)) {
             if let Err(error) = erase_file(&self.key_file) {
                 eprintln!("Ancienne clé du coffre impossible à supprimer : {error}");
             }
@@ -1380,50 +1729,44 @@ impl PasswordStore {
     }
 }
 
-/// Écrase le contenu d’un fichier avant de le supprimer.
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<String, StoreError> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return Err(StoreError::TooLarge);
+    }
+    let mut raw = String::new();
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_string(&mut raw)?;
+    if raw.len() as u64 > limit {
+        return Err(StoreError::TooLarge);
+    }
+    Ok(raw)
+}
+
 fn erase_file(path: &Path) -> std::io::Result<()> {
-    let length = fs::metadata(path)?.len() as usize;
     let mut file = fs::OpenOptions::new().write(true).open(path)?;
-    file.write_all(&vec![0u8; length])?;
+    let length = file.metadata()?.len().min(1024);
+    file.write_all(&[0u8; 1024][..length as usize])?;
     file.sync_all()?;
     drop(file);
     fs::remove_file(path)
 }
 
-impl Drop for PasswordStore {
-    fn drop(&mut self) {
-        Self::wipe(&mut self.vault_key);
-    }
-}
-
-/// Écrit dans un fichier temporaire synchronisé sur disque puis le renomme : une
-/// coupure pendant l’écriture ne laisse jamais un fichier tronqué. Sous Unix, le
-/// fichier n’est lisible que par son propriétaire.
+/// Création exclusive dans le même dossier, mode 0600 sous Unix, puis remplacement atomique.
 pub fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    #[cfg(unix)]
+    if let Ok(directory) = fs::File::open(parent) {
+        // Après le renommage, ne pas annoncer un échec qui déclencherait un retour arrière.
+        let _ = directory.sync_all();
     }
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
+    Ok(())
 }
 
 /// Étiquettes en minuscules, sans `#`, sans doublon, en nombre et longueur bornés.
@@ -1533,8 +1876,8 @@ mod tests {
     #[test]
     fn legacy_v3_vault_is_migrated_to_the_sealed_format() {
         let dir = tempfile::tempdir().unwrap();
-        let store = unlocked_store(dir.path());
-        let key = store.require_key().unwrap();
+        let key = PasswordStore::generate_key();
+        fs::write(dir.path().join("secret.key"), STANDARD.encode(&*key)).unwrap();
         let legacy = serde_json::json!({
             "version": 3,
             "encrypted": true,
@@ -1545,6 +1888,7 @@ mod tests {
             }]}
         });
         fs::write(dir.path().join("passwords.json"), legacy.to_string()).unwrap();
+        let store = unlocked_store(dir.path());
         let categories = store.load().unwrap();
         assert_eq!(categories["Perso"][0].mdp, "ancien");
         let raw = fs::read_to_string(dir.path().join("passwords.json")).unwrap();
@@ -1603,6 +1947,105 @@ mod tests {
     }
 
     #[test]
+    fn opening_is_private_single_use_and_cancellable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = unlocked_store(dir.path());
+        let ticket = store.prepare_open().ouverture;
+        assert!(store.load().is_err());
+        assert!(!store.auth_status().unlocked);
+        assert!(store.finish_open(None).is_err());
+        assert!(store.confirm_open(ticket.as_deref().unwrap()).is_err());
+        assert!(store.finish_open(ticket.clone()).is_ok());
+        assert!(store.autofill_session().is_none());
+        assert!(store.load().is_err());
+        assert!(store.finish_open(ticket.clone()).is_err());
+        let ticket = ticket.unwrap();
+        assert!(store.confirm_open("autre").is_err());
+        store.confirm_open(&ticket).unwrap();
+        assert!(store.confirm_open(&ticket).is_err());
+        assert!(store.load().is_ok());
+        let delayed = store.prepare_open().ouverture;
+        store.finish_open(delayed.clone()).unwrap();
+        store.idle_deadline = Some(Instant::now());
+        assert!(store.confirm_open(&delayed.unwrap()).is_err());
+        assert!(!store.has_session_key());
+        store.unlock("mot-de-passe-solide".into()).unwrap();
+        let ticket = store.prepare_open().ouverture;
+        store.lock();
+        assert!(store.finish_open(ticket).is_err());
+        assert!(store.unlock("incorrect".into()).is_err());
+        assert!(!store.auth_status().unlocked);
+        store.unlock("mot-de-passe-solide".into()).unwrap();
+        let ticket = store.prepare_open().ouverture;
+        fs::write(&store.data_file, b"{}").unwrap();
+        assert!(store.finish_open(ticket).is_err());
+        assert!(store.vault_key.is_none());
+    }
+
+    #[test]
+    fn interrupted_setup_resumes_only_after_authentication_of_sealed_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        let sealed = fs::read(&store.data_file).unwrap();
+        fs::rename(&store.auth_file, store.pending_auth()).unwrap();
+        let mut restarted = store_in(dir.path());
+        fs::remove_file(&store.data_file).unwrap();
+        assert!(!restarted.auth_status().configured);
+        fs::write(&store.data_file, "{}").unwrap();
+        assert!(!restarted.auth_status().configured);
+        fs::write(&store.data_file, &sealed).unwrap();
+        assert!(restarted.auth_status().configured);
+        assert!(restarted.unlock("erreur".into()).is_err());
+        assert!(!store.auth_file.exists());
+        restarted.unlock("mot-de-passe-solide".into()).unwrap();
+        assert!(store.auth_file.exists());
+        assert!(!store.pending_auth().exists());
+        assert_eq!(fs::read(&store.data_file).unwrap(), sealed);
+    }
+
+    #[test]
+    fn corrupted_ciphertext_blocks_selection_and_relocks_on_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = unlocked_store(dir.path());
+        store.add_password("Test".into(), PasswordEntry {
+            plateforme: "Portail".into(), mdp: "secret-synthétique".into(), ..Default::default()
+        }).unwrap();
+        let data = crate::vault_view::Scoped(store.load().unwrap());
+        let target = crate::vault_view::Target {
+            categorie: "Test".into(), index: 0,
+            reference: crate::vault_view::reference(&store.view_key[..], "Test", 0, &data["Test"][0]),
+        };
+        store.idle_deadline = Some(Instant::now());
+        assert!(crate::vault_view::selected(&store, &target, |_| Ok(())).is_err());
+        store.lock_if_idle();
+        store.unlock("mot-de-passe-solide".into()).unwrap();
+        let mut sealed: SealedVault = serde_json::from_slice(&fs::read(&store.data_file).unwrap()).unwrap();
+        let replacement = if sealed.payload.starts_with('A') { "B" } else { "A" };
+        sealed.payload.replace_range(..1, replacement);
+        let broken = serde_json::to_vec(&sealed).unwrap();
+        fs::write(&store.data_file, &broken).unwrap();
+        assert!(store.finish_open(None).is_err());
+        assert!(!store.has_session_key());
+        assert_eq!(fs::read(&store.data_file).unwrap(), broken);
+    }
+
+    #[test]
+    fn expired_sessions_cannot_read_or_extend_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = unlocked_store(dir.path());
+        store.record_activity(0).unwrap();
+        assert_eq!(store.idle_deadline, None);
+        store.record_activity(u64::MAX).unwrap();
+        assert!(store.idle_deadline.is_some());
+        store.idle_deadline = Some(Instant::now());
+        assert!(matches!(store.load(), Err(StoreError::Locked)));
+        assert!(store.record_activity(0).is_err());
+        assert!(store.lock_if_idle());
+        assert!(store.vault_key.is_none());
+        assert!(!store.lock_if_idle());
+    }
+
+    #[test]
     fn save_refuses_to_overwrite_an_unreadable_vault() {
         let dir = tempfile::tempdir().unwrap();
         let store = unlocked_store(dir.path());
@@ -1647,11 +2090,18 @@ mod tests {
         write_private_file(&path, b"{}").unwrap();
         write_private_file(&path, b"{\"a\":1}").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "{\"a\":1}");
-        assert!(!dir.path().join("sous-dossier").join("reglage.json.tmp").exists());
+        assert!(!dir
+            .path()
+            .join("sous-dossier")
+            .join("reglage.json.tmp")
+            .exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
     }
 
@@ -1690,7 +2140,7 @@ mod tests {
         let mut store = store_in(dir.path());
 
         store
-            .setup_master_password("ancien-secret".to_string())
+            .setup_master_password("ancien-secret-long".to_string())
             .unwrap();
         store
             .add_password(
@@ -1705,15 +2155,25 @@ mod tests {
             .unwrap();
 
         assert!(store
-            .change_master_password("mauvais-secret".to_string(), "nouveau-secret".to_string())
+            .change_master_password(
+                "mauvais-secret".to_string(),
+                "nouveau-secret-long".to_string()
+            )
             .is_err());
         store
-            .change_master_password("ancien-secret".to_string(), "nouveau-secret".to_string())
+            .change_master_password(
+                "ancien-secret-long".to_string(),
+                "nouveau-secret-long".to_string(),
+            )
             .unwrap();
 
         let mut locked_store = store_in(dir.path());
-        assert!(locked_store.unlock("ancien-secret".to_string()).is_err());
-        locked_store.unlock("nouveau-secret".to_string()).unwrap();
+        assert!(locked_store
+            .unlock("ancien-secret-long".to_string())
+            .is_err());
+        locked_store
+            .unlock("nouveau-secret-long".to_string())
+            .unwrap();
         assert_eq!(locked_store.load().unwrap()["Perso"][0].mdp, "secret-123");
     }
 
@@ -1753,7 +2213,7 @@ mod tests {
     /// (version antérieure, suppression échouée) : effacée à l’ouverture.
     fn vault_with_leftover_key(path: &Path) -> (PathBuf, [u8; 32]) {
         let key_file = path.join("secret.key");
-        let key = PasswordStore::generate_key();
+        let key = *PasswordStore::generate_key();
         fs::write(&key_file, STANDARD.encode(key)).unwrap();
         store_in(path)
             .setup_master_password("mot-de-passe-solide".to_string())
@@ -1962,6 +2422,63 @@ mod tests {
     }
 
     #[test]
+    fn permanent_deletion_removes_versions_but_preserves_neighbours_and_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_passwords(vec![("C".into(), named("A")), ("C".into(), named("B"))]).unwrap();
+        let backup = store.export_backup("test sauvegarde".into()).unwrap();
+        store.update_password("C".into(), 0, named("A2")).unwrap();
+        store.delete_password("C".into(), 0).unwrap();
+        store.delete_trash(0).unwrap();
+        assert_eq!(store.history().unwrap().len(), 1);
+        assert!(store.restore_history(1).is_err());
+        assert!(store.restore_trash(0).is_err());
+        assert_eq!(names(&store, "C"), vec!["B"]);
+        store.delete_category("C".into()).unwrap();
+        store.empty_trash().unwrap();
+        assert!(store.history().unwrap().is_empty());
+        assert!(store.restore_history(0).is_err());
+        assert!(store.restore_trash(0).is_err());
+        store.import_backup("test sauvegarde".into(), backup).unwrap();
+        assert_eq!(names(&store, "C"), vec!["A", "B"]);
+    }
+
+    #[test]
+    fn legacy_trash_without_lineage_cannot_be_restored_after_purge() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_password("C".into(), named("A")).unwrap();
+        store.update_password("C".into(), 0, named("A2")).unwrap();
+        store.delete_password("C".into(), 0).unwrap();
+        let mut old = store.load_state().unwrap();
+        for r in &mut old.history { r.entry.lineage.clear(); }
+        old.trash[0].entry.lineage.clear();
+        store.save_state(&old).unwrap();
+        store.restore_trash(0).unwrap();
+        store.add_category("Autre".into()).unwrap();
+        store.delete_password("C".into(), 0).unwrap();
+        store.delete_trash(0).unwrap();
+        assert!(store.history().unwrap().is_empty());
+    }
+
+    #[test]
+    fn ambiguous_legacy_purge_is_transactional() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_passwords(vec![("C".into(), named("A")), ("C".into(), named("B"))]).unwrap();
+        store.delete_category("C".into()).unwrap();
+        let mut old = store.load_state().unwrap();
+        for r in &mut old.history { r.entry.lineage.clear(); }
+        for r in &mut old.trash { r.entry.lineage.clear(); }
+        store.save_state(&old).unwrap();
+        assert!(matches!(store.delete_trash(0), Err(StoreError::AmbiguousHistory)));
+        assert_eq!(store.trash().unwrap().len(), 2);
+        assert_eq!(store.history().unwrap().len(), 4);
+        store.empty_trash().unwrap();
+        assert!(store.history().unwrap().is_empty());
+    }
+
+    #[test]
     fn history_favorites_and_trash_lifecycle_are_persisted() {
         let dir = tempfile::tempdir().unwrap();
         let store = unlocked_store(dir.path());
@@ -2044,22 +2561,190 @@ mod tests {
 
         let mut locked = store_in(dir.path());
         assert!(matches!(
-            locked.recover_with_key("AAAA-BBBB".into(), "nouveau-secret".into()),
+            locked.recover_with_key("AAAA-BBBB".into(), "nouveau-secret-long".into()),
             Err(StoreError::InvalidRecoveryKey)
         ));
         let typed = recovery_key.to_lowercase().replace('-', " ");
         locked
-            .recover_with_key(typed, "nouveau-secret".into())
+            .recover_with_key(typed, "nouveau-secret-long".into())
             .unwrap();
         assert_eq!(locked.load().unwrap()["Perso"][0].mdp, "secret-bancaire");
 
         let mut reopened = store_in(dir.path());
         assert!(reopened.unlock("mot-de-passe-oublie".into()).is_err());
-        reopened.unlock("nouveau-secret".into()).unwrap();
+        reopened.unlock("nouveau-secret-long".into()).unwrap();
         reopened.lock();
         reopened
             .recover_with_key(recovery_key, "troisieme-secret".into())
             .unwrap();
+    }
+
+    fn install_legacy_auth(store: &PasswordStore, password: &str, recovery: Option<KeySlot>) {
+        let salt = STANDARD.encode([1; 16]);
+        let key = PasswordStore::derive_key(password, true, LEGACY_KDF, MIN_KDF_ITERATIONS, &salt)
+            .unwrap();
+        store
+            .write_auth_file(&AuthFile {
+                version: if recovery.is_some() { 2 } else { 1 },
+                kdf: LEGACY_KDF.into(),
+                iterations: MIN_KDF_ITERATIONS,
+                salt,
+                verifier: PasswordStore::encrypt_payload(&key, AUTH_VERIFIER).unwrap(),
+                wrapped_key: PasswordStore::encrypt_payload(&key, store.require_key().unwrap())
+                    .unwrap(),
+                recovery,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn argon2id_matches_independent_reference() {
+        // Vecteur obtenu avec node:crypto, Argon2id v19, 65536 Kio, t=3, p=4.
+        let key = PasswordStore::argon_key("clave reference vector", &[7; 16]).unwrap();
+        assert_eq!(
+            STANDARD.encode(&*key),
+            "U3BWaymYNCDycc6Wn+pV1z72yAP47Q8mjtr1Z0Zu+mA="
+        );
+    }
+
+    #[test]
+    fn migrates_pbkdf2_and_preserves_old_recovery_and_biometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = unlocked_store(dir.path());
+        store
+            .add_password("Test".into(), named("Original"))
+            .unwrap();
+        let biometric = store.vault_key_for_biometry().unwrap();
+        let salt = STANDARD.encode([2; 16]);
+        let code = "A".repeat(32);
+        let key =
+            PasswordStore::derive_key(&code, true, LEGACY_KDF, MIN_KDF_ITERATIONS, &salt).unwrap();
+        let slot = KeySlot {
+            kdf: LEGACY_KDF.into(),
+            iterations: MIN_KDF_ITERATIONS,
+            salt,
+            wrapped_key: PasswordStore::encrypt_payload(&key, store.require_key().unwrap())
+                .unwrap(),
+        };
+        let original = fs::read(&store.data_file).unwrap();
+        install_legacy_auth(&store, "ancien12", Some(slot));
+        store.lock();
+        assert!(store.unlock("incorrect".into()).is_err());
+        assert_eq!(store.read_auth_file().unwrap().version, 2);
+        store.unlock("ancien12".into()).unwrap();
+        assert_eq!(store.read_auth_file().unwrap().kdf, KDF_NAME);
+        assert_eq!(fs::read(&store.data_file).unwrap(), original);
+        store.lock();
+        store.unlock_with_vault_key(&biometric).unwrap();
+        store.lock();
+        store
+            .recover_with_key(code, "nouveau mot de passe".into())
+            .unwrap();
+        assert_eq!(
+            store.read_auth_file().unwrap().recovery.unwrap().kdf,
+            KDF_NAME
+        );
+        assert_eq!(store.load().unwrap()["Test"][0].plateforme, "Original");
+        store.lock();
+        store.unlock("nouveau mot de passe".into()).unwrap();
+    }
+
+    #[test]
+    fn v3_rejects_missing_truncated_and_downgraded_vaults_without_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = unlocked_store(dir.path());
+        let saved = fs::read(&store.auth_file).unwrap();
+        let key = store.vault_key_for_biometry().unwrap();
+        store.lock();
+        fs::remove_file(&store.data_file).unwrap();
+        assert!(store.unlock_with_vault_key(&key).is_err());
+        for malformed in [
+            "",
+            "{}",
+            r#"{"version":3,"encrypted":true,"categories":{}}"#,
+        ] {
+            fs::write(&store.data_file, malformed).unwrap();
+            assert!(store.unlock_with_vault_key(&key).is_err());
+            assert!(store.unlock("mot-de-passe-solide".into()).is_err());
+            assert!(!store.auth_status().unlocked);
+            assert_eq!(fs::read_to_string(&store.data_file).unwrap(), malformed);
+            assert_eq!(fs::read(&store.auth_file).unwrap(), saved);
+        }
+    }
+
+    #[test]
+    fn mixed_vault_and_recovery_files_cannot_reset_the_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_in(dir.path());
+        let code = store
+            .setup_master_password("mot-de-passe-solide".into())
+            .unwrap();
+        let saved = fs::read(&store.auth_file).unwrap();
+        let other_dir = tempfile::tempdir().unwrap();
+        let other = unlocked_store(other_dir.path());
+        fs::copy(&other.data_file, &store.data_file).unwrap();
+        store.lock();
+        assert!(store
+            .recover_with_key(code, "nouveau mot de passe".into())
+            .is_err());
+        assert!(!store.auth_status().unlocked);
+        assert_eq!(fs::read(&store.auth_file).unwrap(), saved);
+    }
+
+    #[test]
+    fn kdf_parameters_and_key_roles_are_bound() {
+        let key = [3u8; 32];
+        let salt = STANDARD.encode([1; 16]);
+        let aad = PasswordStore::slot_aad("master", &salt);
+        let wrapped = PasswordStore::encrypt_payload_with_aad(&key, &[2; 32], &aad).unwrap();
+        assert!(PasswordStore::unwrap_key(&key, &wrapped, false, "recovery", &salt).is_err());
+        assert!(PasswordStore::unwrap_key(&key, &wrapped, false, "master", "other").is_err());
+        for (kdf, cost) in [(KDF_NAME, u32::MAX), (LEGACY_KDF, 600_000), (KDF_NAME, 1)] {
+            assert!(matches!(
+                PasswordStore::derive_key("x", false, kdf, cost, &salt),
+                Err(StoreError::UnsupportedKdf)
+            ));
+        }
+        assert!(PasswordStore::validate_new_password("ééééééé").is_err());
+        assert!(PasswordStore::validate_new_password(" 1234567 ").is_err());
+        assert!(PasswordStore::validate_new_password("éééééééé").is_ok());
+    }
+
+    #[test]
+    fn legacy_backups_remain_readable_with_short_passwords() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        let salt = STANDARD.encode([3; 16]);
+        let key =
+            PasswordStore::derive_key("ancien12", true, LEGACY_KDF, MIN_KDF_ITERATIONS, &salt)
+                .unwrap();
+        for version in [1, 2] {
+            let aad = if version == 1 {
+                vec![]
+            } else {
+                PasswordStore::backup_associated_data(
+                    version,
+                    LEGACY_KDF,
+                    MIN_KDF_ITERATIONS,
+                    &salt,
+                )
+            };
+            let json = serde_json::to_string(&BackupFile {
+                version,
+                kdf: LEGACY_KDF.into(),
+                iterations: MIN_KDF_ITERATIONS,
+                salt: salt.clone(),
+                payload: PasswordStore::encrypt_payload_with_aad(
+                    &key,
+                    br#"{"Test":[{"plateforme":"Exemple","email":"","mdp":"abc"}]}"#,
+                    &aad,
+                )
+                .unwrap(),
+            })
+            .unwrap();
+            let entries = store.import_backup("ancien12".into(), json).unwrap();
+            assert_eq!(entries["Test"][0].mdp, "abc");
+        }
     }
 
     #[test]
@@ -2069,16 +2754,12 @@ mod tests {
         store
             .setup_master_password("mot-de-passe-solide".to_string())
             .unwrap();
-        // Simule un coffre v1 : pas d'emplacement de récupération.
-        let mut auth = store.read_auth_file().unwrap();
-        auth.version = 1;
-        auth.recovery = None;
-        store.write_auth_file(&auth).unwrap();
+        install_legacy_auth(&store, "mot-de-passe-solide", None);
         assert!(!store.auth_status().recovery_configured);
 
         let mut locked = store_in(dir.path());
         assert!(matches!(
-            locked.recover_with_key("AAAA".into(), "nouveau-secret".into()),
+            locked.recover_with_key("AAAA".into(), "nouveau-secret-long".into()),
             Err(StoreError::RecoveryNotConfigured)
         ));
         assert!(locked.create_recovery_key("mauvais-secret".into()).is_err());
@@ -2089,10 +2770,12 @@ mod tests {
         assert_eq!(locked.read_auth_file().unwrap().version, AUTH_VERSION);
 
         locked
-            .change_master_password("mot-de-passe-solide".into(), "autre-secret".into())
+            .change_master_password("mot-de-passe-solide".into(), "autre-secret-long".into())
             .unwrap();
         let mut again = store_in(dir.path());
-        again.recover_with_key(key, "final-secret".into()).unwrap();
+        again
+            .recover_with_key(key, "final-secret-long".into())
+            .unwrap();
     }
 
     #[test]

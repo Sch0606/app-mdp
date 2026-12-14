@@ -1,10 +1,13 @@
+import { demoVault } from '../../src/dev/demoVault.js'
 import { test, expect } from '@playwright/test'
 
 async function installTauri(page, { biometricFailure = false, rawCancelFailure = false, biometryType = 'WindowsHello', holdBiometric = false } = {}) {
+  await page.addInitScript({ content: `window.demoVault = ${demoVault.toString()}` })
   await page.addInitScript(({ biometricFailure, rawCancelFailure, biometryType, holdBiometric }) => {
     // Ces scénarios décrivent le thème clair ; le thème sombre est le défaut de l’app.
     if (localStorage.getItem('clave-dark-mode') === null) localStorage.setItem('clave-dark-mode', 'false')
     const invoke = async (command) => {
+      if (command === 'signaler_activite') return undefined
       if (command === 'auth_status') return { configured: true, unlocked: false }
       if (command === 'biometrie_status') {
         return { isAvailable: true, isEnabled: true, biometryType, error: null }
@@ -20,13 +23,17 @@ async function installTauri(page, { biometricFailure = false, rawCancelFailure =
         if (biometricFailure) throw new Error('Authentification annulée.')
         return { configured: true, unlocked: true }
       }
-      if (command === 'unlock') return { configured: true, unlocked: true }
+      if (command === 'unlock') return { configured: true, unlocked: false, ouverture: 'test' }
       if (command === 'charger') return { Perso: [] }
       return undefined
     }
 
     window.__TAURI__ = {
-      core: { invoke },
+      core: { invoke: window.demoVault(invoke) },
+      event: { listen: async (name, callback) => {
+        if (name === 'system-locked') window.triggerLock = callback
+        return () => {}
+      } },
       clipboardManager: { writeText: async () => {}, readText: async () => '', clear: async () => {} },
       updater: { check: async () => null },
       process: { relaunch: async () => {} },
@@ -103,4 +110,70 @@ test('propose le mot de passe du Mac sur un Mac sans Touch ID', async ({ page })
 
   await expect(page.getByRole('button', { name: 'Déverrouiller avec le mot de passe du Mac' })).toBeVisible()
   await expect(page.getByLabel('Mot de passe maître')).toBeVisible()
+})
+
+for (const dark of [true, false]) {
+  test(`la création exige 8 caractères en thème ${dark ? 'sombre' : 'clair'}`, async ({ page }) => {
+    await page.addInitScript((dark) => {
+      localStorage.setItem('clave-dark-mode', String(dark))
+      window.__TAURI__ = { core: { invoke: async (name) =>
+        name === 'auth_status' ? { configured: false, unlocked: false } : null } }
+    }, dark)
+    await page.goto('/')
+    const password = page.locator('#master-password')
+    const submit = page.getByRole('button', { name: 'Créer le coffre' })
+    await expect(password).toHaveAttribute('minlength', '8')
+    await password.fill('🔒'.repeat(7))
+    await expect(submit).toBeDisabled()
+    await password.fill('abcdefgh')
+    await expect(submit).toBeEnabled()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', dark ? 'dark' : 'light')
+  })
+}
+
+test('une ouverture interrompue exige la confirmation du verrouillage natif', async ({ page }) => {
+  await installTauri(page)
+  await page.goto('/')
+  await page.getByLabel('Mot de passe maître').fill('Secret-123!')
+  await page.evaluate(() => {
+    const original = window.__TAURI__.core.invoke
+    window.locks = 0
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === 'unlock') return { ouverture: 'test' }
+      if (command === 'charger') {
+        window.ticket = args.ouverture
+        throw new Error('Lecture interrompue')
+      }
+      if (command === 'lock' && ++window.locks === 1) throw new Error('IPC coupé')
+      return original(command, args)
+    }
+  })
+  await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => [window.ticket, window.locks])).toEqual(['test', 2])
+  await expect(page.getByTestId('vault-workspace')).toHaveCount(0)
+})
+
+test('un verrouillage système pendant le chargement invalide la réponse tardive', async ({ page }) => {
+  await installTauri(page)
+  await page.goto('/')
+  await page.getByLabel('Mot de passe maître').fill('Secret-123!')
+  await page.evaluate(() => {
+    const original = window.__TAURI__.core.invoke
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === 'charger') return new Promise(resolve => {
+        window.completeLoad = () => resolve({ Perso: [] })
+      })
+      return original(command, args)
+    }
+  })
+  await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()
+  await page.waitForFunction(() => Boolean(window.completeLoad))
+  await page.evaluate(() => {
+    window.triggerLock()
+    window.completeLoad()
+  })
+  await expect(page.getByLabel('Mot de passe maître')).toHaveValue('')
+  await page.getByLabel('Mot de passe maître').fill('Secret-123!')
+  await expect(page.getByRole('button', { name: 'Déverrouiller', exact: true })).toBeEnabled()
+  await expect(page.getByTestId('vault-workspace')).toHaveCount(0)
 })

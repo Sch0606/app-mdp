@@ -1,0 +1,81 @@
+{
+  "permission": [
+    {
+      "identifier": "coffre-principal",
+      "description": "Commandes du coffre réservées à la fenêtre principale.",
+      "commands": {
+        "allow": [
+          "auth_status",
+          "biometrie_status",
+          "activer_biometrie",
+          "desactiver_biometrie",
+          "deverrouiller_biometrie",
+          "setup_master_password",
+          "creer_cle_recuperation",
+          "recuperer_coffre",
+          "unlock",
+          "changer_mot_de_passe_maitre",
+          "lock",
+          "signaler_activite",
+          "charger",
+          "consulter_mot_de_passe",
+          "consulter_notes",
+          "consulter_cle_totp",
+          "copier_mot_de_passe",
+          "copier_totp",
+          "copier_texte",
+          "analyser_coffre",
+          "annuler_import",
+          "ajouter",
+          "modifier",
+          "supprimer_acces",
+          "fusionner_doublons",
+          "ajouter_categorie",
+          "renommer_categorie",
+          "supprimer_categorie",
+          "generer",
+          "charger_historique",
+          "charger_corbeille",
+          "restaurer_corbeille",
+          "vider_corbeille",
+          "supprimer_corbeille",
+          "restaurer_historique",
+          "definir_favori",
+          "marquer_consulte",
+          "resoudre_icone_site",
+          "previsualiser_import",
+          "importer_selection",
+          "importer_navigateur",
+          "generer_totp",
+          "exporter",
+          "importer",
+          "autofill_status",
+          "set_autofill_enabled",
+          "copier_code_liaison",
+          "rotate_autofill_token",
+          "set_desktop_autofill_enabled",
+          "verifier_fuites",
+          "domaines_2fa",
+          "partager_acces",
+          "verrouillage_systeme_status",
+          "definir_verrouillage_systeme",
+          "protection_ecran_status",
+          "definir_protection_ecran",
+          "url_changement_mot_de_passe"
+        ]
+      }
+    },
+    {
+      "identifier": "suggestions-bureau",
+      "description": "Actions de la fenêtre de suggestions uniquement.",
+      "commands": {
+        "allow": [
+          "suggestion_application",
+          "remplir_application",
+          "ignorer_application",
+          "ouvrir_clave_depuis_application"
+        ]
+      }
+    }
+  ]
+}

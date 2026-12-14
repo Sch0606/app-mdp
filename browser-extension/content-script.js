@@ -12,8 +12,13 @@
   let saveShadow = null
   let requestId = 0
   let stopLoginWatcher = () => {}
-  let lastStagedCandidate = { signature: '', createdAt: 0, promise: null }
+  let captureGeneration = 0
   let pendingCandidateCheck = null
+  let previewGeneration = 0
+  let permission = null
+  let checkingPermission = null
+
+  if (!frameAllowed()) return
 
   function visible(input) {
     if (input.disabled || input.readOnly || input.type === 'hidden') return false
@@ -150,29 +155,46 @@
     })
   }
 
-  async function stageCandidate({ username, password, previousPassword = '' }, { offerSave = false } = {}) {
-    if (location.protocol !== 'https:' || !password) return
-    const signature = `${location.origin}
-${username}
-${password}
-${previousPassword}`
-    const now = Date.now()
-    if (lastStagedCandidate.signature !== signature || now - lastStagedCandidate.createdAt > 1_000) {
-      lastStagedCandidate = {
-        signature,
-        createdAt: now,
-        promise: chrome.runtime.sendMessage({
-          type: 'stage-candidate',
-          payload: { origin: location.origin, username, password, previousPassword, createdAt: now },
-        }).catch(() => null),
-      }
-    }
-    const response = await lastStagedCandidate.promise
-    if (offerSave && response?.ok) await checkPendingCandidate({ allowWhileLogin: true })
+  async function stageCandidate({ username, password, previousPassword = '' }, { offerSave, session }) {
+    if (!password) return
+    const response = await chrome.runtime.sendMessage({
+      type: 'stage-candidate', session,
+      payload: { username, password, previousPassword, createdAt: Date.now() },
+    }).catch(() => null)
+    if (!response?.data?.staged) return
+    previewGeneration += 1
+    pendingCandidateCheck = null
+    removeSavePrompt()
+    if (offerSave) await checkPendingCandidate({ allowWhileLogin: true })
     watchForLoginCompletion()
   }
 
+  // Anticiper la vérification pendant la saisie, sans lire les valeurs.
+  // Une navigation immédiate peut interrompre le script lors du submit.
+  // Le worker revérifie la même session avant toute mise en attente.
+  function requestPermission() {
+    if (!checkingPermission) {
+      checkingPermission = chrome.runtime.sendMessage({ type: 'status' }).then(reply => {
+        permission = reply?.ok && reply.data?.enabled && reply.data.unlocked && reply.data.session
+          ? { session: reply.data.session, until: performance.now() + 1000 } : null
+        if (reply?.ok && reply.data?.enabled && reply.data.unlocked === false) return { locked: true }
+        return permission
+      }).catch(() => null).finally(() => { checkingPermission = null })
+    }
+    return checkingPermission
+  }
+
   async function stageLoginStep(scope, options = {}) {
+    const generation = ++captureGeneration
+    const grant = permission?.until > performance.now() ? permission : await requestPermission()
+    if (generation !== captureGeneration || !frameAllowed() || !grant) return
+    if (grant.locked) {
+      if (scope.querySelector('input[type="password"]')) {
+        showSavePrompt({ origin: location.origin, locked: true }, null, new WeakRef(scope))
+      }
+      return
+    }
+    options.session = grant.session
     const change = passwordChangeIn(scope)
     if (change) {
       await stageCandidate({
@@ -182,6 +204,7 @@ ${previousPassword}`
       }, options)
       return
     }
+    if (options.changeOnly) return
     const fields = loginFieldsIn(scope)
     const username = fields?.username?.value?.trim() || ''
     const password = fields?.password?.value || ''
@@ -282,22 +305,31 @@ ${previousPassword}`
     saveShadow = null
   }
 
-  function armUnlockButton(button, message) {
+  function armUnlockButton(button, message, source) {
     button.textContent = 'Ouvrir Clave'
     button.disabled = false
     const onClick = trusted(() => {
       button.removeEventListener('click', onClick)
       chrome.runtime.sendMessage({ type: 'focus' }).catch(() => {})
+      if (!source) {
+        removeSavePrompt()
+        return
+      }
       const retry = button.cloneNode(true)
       retry.textContent = 'Réessayer'
-      retry.addEventListener('click', trusted(savePendingCandidate))
+      retry.addEventListener('click', trusted(() => {
+        removeSavePrompt()
+        // Le verrouillage a révoqué la proposition. Refaire une prévisualisation.
+        const scope = source.deref()
+        if (scope?.isConnected) stageLoginStep(scope, { offerSave: true })
+      }))
       button.replaceWith(retry)
       message.textContent = 'Une fois le coffre déverrouillé, cliquez sur Réessayer.'
     })
     button.addEventListener('click', onClick)
   }
 
-  function showSavePrompt(candidate) {
+  function showSavePrompt(candidate, id, source) {
     removeSavePrompt()
     saveOverlay = document.createElement('div')
     saveOverlay.dataset.claveSave = 'true'
@@ -341,31 +373,32 @@ ${previousPassword}`
       .filter((value, index, values) => values.indexOf(value) === index)
       .join(' · ')
     shadow.querySelector('.later').addEventListener('click', trusted(() => {
-      chrome.runtime.sendMessage({ type: 'dismiss-pending-candidate' }).catch(() => {})
+      if (id) chrome.runtime.sendMessage({ type: 'dismiss-pending-candidate', id }).catch(() => {})
       removeSavePrompt()
     }))
     const primary = shadow.querySelector('.primary')
     if (candidate.locked) {
-      armUnlockButton(primary, shadow.querySelector('.message'))
+      armUnlockButton(primary, shadow.querySelector('.message'), source)
     } else {
-      primary.addEventListener('click', trusted(savePendingCandidate))
+      primary.addEventListener('click', trusted(() => savePendingCandidate(id)))
     }
     document.documentElement.appendChild(saveOverlay)
     requestAnimationFrame(() => shadow.querySelector('.notice')?.classList.remove('entering'))
   }
 
-  async function savePendingCandidate() {
+  async function savePendingCandidate(id) {
     if (!saveOverlay || !saveShadow) return
     const shadow = saveShadow
     const primary = shadow.querySelector('.primary')
     const message = shadow.querySelector('.message')
     primary.disabled = true
-    const response = await chrome.runtime.sendMessage({ type: 'save-pending-candidate' })
+    const response = await chrome.runtime.sendMessage({ type: 'save-pending-candidate', id })
+    if (shadow !== saveShadow) return
     if (response?.ok) {
       shadow.querySelector('.actions').remove()
       message.className = 'message status'
       message.textContent = response.data?.action === 'update' ? 'Mot de passe mis à jour dans Clave.' : 'Enregistré dans Clave.'
-      setTimeout(removeSavePrompt, 1_200)
+      setTimeout(() => { if (saveShadow === shadow) removeSavePrompt() }, 1_200)
       return
     }
     primary.disabled = false
@@ -382,12 +415,13 @@ ${previousPassword}`
   async function checkPendingCandidate({ allowWhileLogin = false } = {}) {
     if ((!allowWhileLogin && pageHasVisibleLogin()) || saveOverlay) return
     if (pendingCandidateCheck) return pendingCandidateCheck
+    const generation = previewGeneration
     pendingCandidateCheck = chrome.runtime.sendMessage({ type: 'pending-candidate' })
       .then((response) => {
-        if (response?.ok && response.data?.pending && !saveOverlay) showSavePrompt(response.data.candidate)
+        if (generation === previewGeneration && response?.ok && response.data?.pending && !saveOverlay) showSavePrompt(response.data.candidate, response.data.id)
       })
       .catch(() => {})
-      .finally(() => { pendingCandidateCheck = null })
+      .finally(() => { if (generation === previewGeneration) pendingCandidateCheck = null })
     return pendingCandidateCheck
   }
 
@@ -482,6 +516,11 @@ ${previousPassword}`
       if (response?.error?.code === 'locked') showSheet(lockedSheet(response.error.message || 'Déverrouillez Clave pour continuer.'))
       return
     }
+    if (fields !== current || !frameAllowed() || !fields.anchor?.isConnected) return
+    if (fields.password && (!fields.password.isConnected || fields.password.type !== 'password' || !visible(fields.password))) {
+      closeSheet()
+      return
+    }
     fillCredential(fields.username, fields.password, response.data)
     closeSheet()
     ;(fields.password || fields.username)?.focus()
@@ -498,7 +537,10 @@ ${previousPassword}`
 
   document.addEventListener('input', (event) => {
     const input = eventInput(event)
-    if (input && fieldsAround(input)) closeSheet()
+    if (input && fieldsAround(input)) {
+      closeSheet()
+      if (event.isTrusted && !(permission?.until > performance.now())) requestPermission()
+    }
   })
 
   // Une proposition d’enregistrement ne naît que d’une action réelle : un script
@@ -521,10 +563,11 @@ ${previousPassword}`
       ariaLabel: action.getAttribute('aria-label'),
       id: action.id,
       name: action.getAttribute('name'),
-      value: action.value,
+      value: action.type === 'password' ? '' : action.value,
     }
-    if (!isLoginAction(control) && !(isPasswordChangeAction(control) && passwordChangeIn(scope))) return
-    stageLoginStep(scope, { offerSave: true })
+    const changeOnly = !isLoginAction(control)
+    if (changeOnly && !isPasswordChangeAction(control)) return
+    stageLoginStep(scope, { offerSave: true, changeOnly })
   }), true)
 
   document.addEventListener('keydown', trusted((event) => {
@@ -532,7 +575,7 @@ ${previousPassword}`
     if (!input) return
     const scope = input.closest('form') || input.getRootNode()
     const fields = loginFieldsIn(scope)
-    if (input === fields?.username || input === fields?.password || (input.type === 'password' && passwordChangeIn(scope))) {
+    if (input === fields?.username || input === fields?.password || input.type === 'password') {
       stageLoginStep(scope, { offerSave: true })
     }
   }), true)

@@ -1,3 +1,17 @@
+export const MIN_NEW_PASSWORD_LENGTH = 8
+export const MAX_IMPORT_BYTES = 32 * 1024 * 1024
+
+// Même comptage en points de code Unicode que dans le coffre Rust.
+export function validNewPassword(value) {
+  return Array.from(value.trim()).length >= MIN_NEW_PASSWORD_LENGTH
+}
+
+// Seules les images intégrées au coffre peuvent devenir la source d’une image.
+export function embeddedIcon(value) {
+  return typeof value === 'string' && /^data:image\/(?:png|x-icon|vnd\.microsoft\.icon|gif|webp|avif|jpeg|svg\+xml)[;,]/i.test(value)
+    ? value : ''
+}
+
 const RECENT_WINDOW_SECONDS = 7 * 24 * 60 * 60
 const PASSWORD_GROUPS = {
   lower: 'abcdefghijkmnopqrstuvwxyz',
@@ -63,7 +77,7 @@ export function normalizeSiteUrl(value = '') {
 
   try {
     const url = new URL(candidate)
-    if (!/^https?:$/i.test(url.protocol)) return ''
+    if (!/^https?:$/i.test(url.protocol) || url.username || url.password) return ''
     return url.href.replace(/\/$/, '')
   } catch (_) {
     return ''

@@ -1,6 +1,8 @@
+import { demoVault } from '../../src/dev/demoVault.js'
 import { test, expect } from '@playwright/test'
 
 async function installTauri(page, options = {}) {
+  await page.addInitScript({ content: `window.demoVault = ${demoVault.toString()}` })
   await page.addInitScript((options) => {
     // Ces scénarios décrivent le thème clair ; le thème sombre est le défaut de l’app.
     if (localStorage.getItem('clave-dark-mode') === null) localStorage.setItem('clave-dark-mode', 'false')
@@ -22,6 +24,7 @@ async function installTauri(page, options = {}) {
     const invoke = async (command, args = {}) => {
       window.__calls.push({ command, args })
       switch (command) {
+        case 'signaler_activite': return undefined
         case 'auth_status': return structuredClone(auth)
         case 'biometrie_status': return { isAvailable: false, isEnabled: false, biometryType: 'None', error: null }
         case 'charger': return structuredClone(vault)
@@ -62,7 +65,7 @@ async function installTauri(page, options = {}) {
     }
 
     window.__TAURI__ = {
-      core: { invoke },
+      core: { invoke: window.demoVault(invoke) },
       clipboardManager: { writeText: async (value) => { window.__copied = value }, readText: async () => window.__copied || '', clear: async () => { window.__copied = '' } },
       updater: { check: async () => null },
       process: { relaunch: async () => {} },
@@ -81,7 +84,7 @@ async function installTauri(page, options = {}) {
 
 test('ajoute des étiquettes, les affiche et filtre par étiquette', async ({ page }) => {
   await installTauri(page)
-  await page.getByRole('button', { name: 'Nouvel accès' }).click()
+  await page.locator('#new-access').click()
   await page.locator('#plateforme').fill('Impôts')
   await page.locator('#mdp').fill('Secret-123!')
   await page.locator('#entry-tags').fill('#Finances, Admin')
@@ -168,7 +171,11 @@ test('récupère le coffre avec la clé de récupération', async ({ page }) => 
   await page.getByRole('button', { name: 'Récupérer le coffre' }).click()
   await expect(page.getByRole('alert')).toContainText('incorrecte')
 
+  await expect(page.locator('#recovery-key')).toHaveValue('')
+  await expect(page.locator('#recovery-new-password')).toHaveValue('')
   await page.locator('#recovery-key').fill('abcd-efgh-ijkl-mnop-qrst-uvwx-yz23-4567')
+  await page.locator('#recovery-new-password').fill('Exemple8')
+  await page.locator('#recovery-confirm-password').fill('Exemple8')
   await page.getByRole('button', { name: 'Récupérer le coffre' }).click()
   await expect(page.getByTestId('vault-workspace')).toBeVisible()
 })
@@ -182,6 +189,7 @@ test('masque le lien de récupération sans kit de secours', async ({ page }) =>
 test('verrouille l’interface sur un événement système', async ({ page }) => {
   await installTauri(page)
   await expect(page.getByTestId('vault-workspace')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.__calls.find(({ command }) => command === 'signaler_activite')?.args.delaiMs)).toBe(300_000)
   await page.evaluate(() => window.__emit('system-locked', 'session-lock'))
   await expect(page.getByRole('heading', { name: 'Déverrouiller Clave' })).toBeVisible()
 })

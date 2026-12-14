@@ -1,0 +1,183 @@
+//! Exécuter chaque essai dans son propre processus de test Windows, sans lancer Clave.
+use super::*;
+use tauri_plugin_clipboard_manager::ClipboardExt;
+
+fn context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    let config = context.config_mut();
+    config.app.windows.clear();
+    config.identifier = "test.clave.validation".into();
+    context
+}
+
+fn fixture(dir: &std::path::Path) -> AppState {
+    let mut store = PasswordStore::new(dir.join("data"), dir.join("key"), dir.join("auth"));
+    store
+        .setup_master_password("test natif synthétique 42!".into())
+        .unwrap();
+    store
+        .add_password(
+            "Test".into(),
+            PasswordEntry {
+                plateforme: "Portail".into(),
+                mdp: "valeur-fictive".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    AppState {
+        store: Arc::new(Mutex::new(store)),
+        unlock_guard: Default::default(),
+        gate: Default::default(),
+    }
+}
+
+#[test]
+#[ignore = "Exécuter séparément sur Windows avec WebView2"]
+fn windows_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut ctx = context();
+    ctx.config_mut().build.dev_url =
+        Some(format!("http://{}/", server.server_addr()).parse().unwrap());
+    std::thread::spawn(move || {
+        while let Ok(request) = server.recv() {
+            let _ = request.respond(
+                tiny_http::Response::from_string("<!doctype html><title>Test</title>").with_header(
+                    "Content-Type: text/html"
+                        .parse::<tiny_http::Header>()
+                        .unwrap(),
+                ),
+            );
+        }
+    });
+    let profile = dir.path().join("webview");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut session = fixture(dir.path());
+    // Seule la décision est déterministe dans ce test des routes WebView2.
+    // Les dialogues système font l’objet d’un essai séparé.
+    Arc::get_mut(&mut session.gate).unwrap().test_confirm =
+        Some(|action| Ok(*action == Action::Password));
+    let app = tauri::Builder::default().any_thread()
+        .manage(session)
+        .manage(desktop_autofill::DesktopAutofill::default())
+        .invoke_handler(tauri::generate_handler![auth_status,charger,consulter_mot_de_passe,exporter,lock,suggestion_application])
+        .setup(move |app| {
+            for (label, checks) in [
+                ("desktop-autofill", r#"
+                  await invoke('suggestion_application')
+                  await denied('auth_status')
+                  await denied('charger')
+                "#),
+                ("main", r#"
+                  if (!(await invoke('auth_status')).unlocked) throw Error()
+                  const view = await invoke('charger')
+                  if (JSON.stringify(view).includes('valeur-fictive')) throw Error()
+                  const cible = {categorie:'Test', index:0, reference:view.Test[0].reference}
+                  if (await invoke('consulter_mot_de_passe',{cible}) !== 'valeur-fictive') throw Error()
+                  await denied('exporter',{password:'synthétique exemple 42!',approved:true})
+                  await invoke('lock')
+                  await denied('consulter_mot_de_passe',{cible})
+                  if ((await invoke('auth_status')).unlocked) throw Error()
+                "#),
+            ] {
+                let output = tx.clone();
+                let script = r#"
+                  window.addEventListener('DOMContentLoaded',async () => {
+                    try {
+                      const invoke = window.__TAURI__.core.invoke
+                      const denied = async (...args) => {
+                        try { await invoke(...args) } catch { return }
+                        throw Error()
+                      }
+                      CHECKS
+                      document.title = 'validation-ok'
+                    } catch { document.title = 'validation-error' }
+                  },{once:true})
+                "#.replace("CHECKS", checks);
+                tauri::WebviewWindowBuilder::new(app,label,tauri::WebviewUrl::App("index.html".into()))
+                    .visible(false).data_directory(profile.clone()).initialization_script(script)
+                    .on_document_title_changed(move |_,title| {
+                        if title.starts_with("validation-") { let _ = output.send((label,title)); }
+                    }).build()?;
+            }
+            Ok(())
+        }).build(ctx).unwrap();
+    let handle = app.handle().clone();
+    let result = std::thread::spawn(move || {
+        let mut passed = std::collections::HashSet::new();
+        for _ in 0..2 {
+            match rx.recv_timeout(Duration::from_secs(30)) {
+                Ok((label, title)) if title == "validation-ok" => {
+                    passed.insert(label);
+                }
+                _ => break,
+            }
+        }
+        handle.exit(0);
+        passed
+    });
+    app.run_return(|_, _| {});
+    assert_eq!(result.join().unwrap().len(), 2);
+}
+
+#[test]
+#[ignore = "Exécuter séparément sur Windows, station de test privée"]
+fn windows_clipboard() {
+    use std::ptr::null;
+    use windows_sys::Win32::{
+        System::{DataExchange::CountClipboardFormats, StationsAndDesktops::*},
+        UI::WindowsAndMessaging::CWF_CREATE_ONLY,
+    };
+    // Le changement de station est global au processus. Seul un fils dédié
+    // exécute ce bloc et Windows libère les handles à la fin de ce processus.
+    const CHILD: &str = "CLAVE_PRIVATE_CLIPBOARD_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "native_validation::windows_clipboard",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let name: Vec<u16> = format!("ClaveTest-{}\0", std::process::id())
+        .encode_utf16()
+        .collect();
+    // SAFETY : noms UTF-16 terminés, aucune station existante ouverte,
+    // échec bloquant avant le moindre appel au presse-papiers.
+    unsafe {
+        let station = CreateWindowStationW(name.as_ptr(), CWF_CREATE_ONLY, 0x10000000, null());
+        assert!(!station.is_null(), "{}", std::io::Error::last_os_error());
+        assert_ne!(SetProcessWindowStation(station), 0);
+        let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x10000000, null());
+        assert!(!desktop.is_null());
+        assert_ne!(SetThreadDesktop(desktop), 0);
+        assert_eq!(GetProcessWindowStation(), station);
+        assert_eq!(CountClipboardFormats(), 0);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .manage(secure_clipboard::ClipboardState::default())
+        .manage(desktop_autofill::DesktopAutofill::default())
+        .manage(fixture(dir.path()))
+        .build(context())
+        .unwrap();
+    let h = app.handle();
+    secure_clipboard::write(h, "première", 30000).unwrap();
+    secure_clipboard::write(h, "seconde", 0).unwrap();
+    assert_eq!(h.clipboard().read_text().unwrap(), "seconde");
+    h.clipboard().write_text("autre application").unwrap();
+    secure_clipboard::clear(h, true);
+    assert_eq!(h.clipboard().read_text().unwrap(), "autre application");
+    secure_clipboard::write(h, "à effacer", 0).unwrap();
+    lock(h.clone(), h.state()).unwrap();
+    assert_eq!(unsafe { CountClipboardFormats() }, 0);
+}

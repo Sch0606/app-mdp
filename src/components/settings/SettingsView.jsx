@@ -1,8 +1,10 @@
+import { MIN_NEW_PASSWORD_LENGTH, validNewPassword } from '../../lib/security.js'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { ArrowLeft, BookOpen, CloudDownload, Copy, Download, Fingerprint, FileText, Globe2, Info, Keyboard, LifeBuoy, Link2, LockKeyhole, MonitorCog, RefreshCw, Shield, Sparkles, Upload } from '../ui/icons.js'
 import { useState } from 'react'
 import { motionProps, spring } from '../../motion/presets.js'
 import { DelaySelector } from './DelaySelector.jsx'
+import { DesktopAutofillSettings } from './DesktopAutofillSettings.jsx'
 import { Switch } from '../ui/index.js'
 import { displayHotkey, isMac } from '../../lib/hotkeys.js'
 import { biometryMethodTitle } from '../../lib/biometry.js'
@@ -65,18 +67,7 @@ const managerFormats = [
   ['LastPass', 'Options avancées › Exporter › fichier CSV'],
 ]
 
-// Précision propre au système pour le remplissage des applications de bureau.
-function desktopAutofillNote({ desktopPlatform, desktopEnabled, desktopNeedsPermission }) {
-  if (desktopPlatform === 'macos') {
-    return desktopEnabled && desktopNeedsPermission
-      ? 'Autorisation requise : Réglages Système › Confidentialité et sécurité › Accessibilité, puis cochez Clave.'
-      : 'macOS demande d’autoriser Clave dans Réglages Système › Accessibilité.'
-  }
-  if (desktopPlatform === 'linux') return 'Les applications doivent prendre en charge l’accessibilité (GTK, Qt, Electron). Sous Wayland, les suggestions s’affichent au centre de l’écran.'
-  return ''
-}
-
-export function SettingsView({ initialSection = 'security', preferences, biometry, autofill, systemLock, screenProtection, recoveryConfigured, version, updateStatus, updateAvailable, onClose, onPreference, onAction }) {
+export function SettingsView({ initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, recoveryConfigured, version, updateStatus, updateAvailable, onClose, onPreference, onAction }) {
   const reduced = useReducedMotion()
   const [section, setSection] = useState(initialSection)
   const [biometricPassword, setBiometricPassword] = useState('')
@@ -88,6 +79,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
 
   async function submitPassword(event) {
     event.preventDefault()
+    if (!validNewPassword(passwords.next)) return
     if (passwords.next !== passwords.confirm) {
       onAction('feedback', 'Les deux nouveaux mots de passe ne correspondent pas.')
       return
@@ -98,9 +90,9 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
 
   async function submitRecoveryKit(event) {
     event.preventDefault()
-    if (recoveryPassword.length < 8) return
-    const created = await onAction('create-recovery-kit', recoveryPassword)
-    if (created) setRecoveryPassword('')
+    if (!recoveryPassword) return
+    setRecoveryPassword('')
+    await onAction('create-recovery-kit', recoveryPassword)
   }
 
   function submitShareServer(event) {
@@ -168,7 +160,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                       </span>
                     </div>
                     <label className="settings-field"><span>Mot de passe maître</span><input id="recovery-kit-password" type="password" value={recoveryPassword} onChange={(event) => setRecoveryPassword(event.target.value)} autoComplete="current-password" /></label>
-                    <button className={recoveryConfigured ? 'secondary-button' : 'primary-button'} id="create-recovery-kit" type="submit" disabled={recoveryPassword.length < 8}>
+                    <button className={recoveryConfigured ? 'secondary-button' : 'primary-button'} id="create-recovery-kit" type="submit" disabled={!recoveryPassword}>
                       {recoveryConfigured ? 'Créer un nouveau kit' : 'Créer le kit de secours'}
                     </button>
                   </form>
@@ -183,7 +175,7 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                       <label className="settings-field"><span>Mot de passe maître</span><input type="password" value={biometricPassword} onChange={(event) => setBiometricPassword(event.target.value)} autoComplete="current-password" /></label>
                     )}
                     <div className="settings-actions">
-                      {!biometry.isEnabled && biometry.isAvailable && <button className="primary-button" id="enable-biometry" type="button" disabled={biometricPassword.length < 8} onClick={() => onAction('enable-biometry', biometricPassword)}>Activer</button>}
+                      {!biometry.isEnabled && biometry.isAvailable && <button className="primary-button" id="enable-biometry" type="button" disabled={!biometricPassword} onClick={() => { setBiometricPassword(''); onAction('enable-biometry', biometricPassword) }}>Activer</button>}
                       {biometry.isEnabled && <button className="secondary-button" id="disable-biometry" type="button" onClick={() => onAction('disable-biometry')}>Désactiver</button>}
                     </div>
                   </article>
@@ -191,9 +183,9 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
                   <form className="settings-card change-password-card" id="change-master-form" onSubmit={submitPassword}>
                     <div><p className="section-label">Mot de passe maître</p><h2>Changer le mot de passe</h2></div>
                     <label className="settings-field"><span>Mot de passe actuel</span><input type="password" value={passwords.old} onChange={(event) => setPasswords((current) => ({ ...current, old: event.target.value }))} autoComplete="current-password" /></label>
-                    <label className="settings-field"><span>Nouveau mot de passe</span><input type="password" value={passwords.next} onChange={(event) => setPasswords((current) => ({ ...current, next: event.target.value }))} minLength={8} autoComplete="new-password" /></label>
-                    <label className="settings-field"><span>Confirmer</span><input type="password" value={passwords.confirm} onChange={(event) => setPasswords((current) => ({ ...current, confirm: event.target.value }))} minLength={8} autoComplete="new-password" /></label>
-                    <button className="secondary-button" type="submit" disabled={passwords.next.length < 8}>Enregistrer le mot de passe</button>
+                    <label className="settings-field"><span>Nouveau mot de passe</span><input type="password" placeholder={`${MIN_NEW_PASSWORD_LENGTH} caractères minimum`} value={passwords.next} onChange={(event) => setPasswords((current) => ({ ...current, next: event.target.value }))} minLength={MIN_NEW_PASSWORD_LENGTH} autoComplete="new-password" /></label>
+                    <label className="settings-field"><span>Confirmer</span><input type="password" value={passwords.confirm} onChange={(event) => setPasswords((current) => ({ ...current, confirm: event.target.value }))} minLength={MIN_NEW_PASSWORD_LENGTH} autoComplete="new-password" /></label>
+                    <button className="secondary-button" type="submit" disabled={!passwords.old || !validNewPassword(passwords.next)}>Enregistrer le mot de passe</button>
                   </form>
                 </>
               )}
@@ -201,48 +193,42 @@ export function SettingsView({ initialSection = 'security', preferences, biometr
               {section === 'interface' && (
                 <article className="settings-card settings-card-wide">
                   <div><p className="section-label">Interface</p><h2>Affichage</h2></div>
-                  <div className="settings-switch"><label htmlFor="toggle-toolbar-lock"><strong>Bouton cadenas</strong><small>Afficher un bouton pour verrouiller à côté de « Nouvel accès »</small></label><Switch id="toggle-toolbar-lock" checked={preferences.showToolbarLock} onChange={(checked) => onPreference('showToolbarLock', checked)} /></div>
-                  <div className="settings-switch"><label htmlFor="toggle-dark-mode"><strong>Mode sombre</strong><small>Fond sombre, plus reposant pour les yeux le soir</small></label><Switch id="toggle-dark-mode" checked={preferences.darkMode} onChange={(checked) => onPreference('darkMode', checked)} /></div>
+                  <div className="settings-switch"><label htmlFor="toggle-toolbar-lock"><strong>Bouton cadenas</strong><small>Afficher un bouton pour verrouiller à côté de « Ajouter un identifiant »</small></label><Switch id="toggle-toolbar-lock" checked={preferences.showToolbarLock} onChange={(checked) => onPreference('showToolbarLock', checked)} /></div>
+                  <div className="settings-switch"><label htmlFor="toggle-auto-theme"><strong>Mode automatique</strong><small>Thème clair le jour, sombre la nuit (de 19 h à 7 h)</small></label><Switch id="toggle-auto-theme" checked={preferences.autoTheme} onChange={(checked) => onPreference('autoTheme', checked)} /></div>
+                  <div className="settings-switch"><label htmlFor="toggle-dark-mode"><strong>Mode sombre</strong><small>{preferences.autoTheme ? 'Réglé par le mode automatique' : 'Fond sombre, plus reposant pour les yeux le soir'}</small></label><Switch id="toggle-dark-mode" checked={darkMode} disabled={preferences.autoTheme} onChange={(checked) => onPreference('darkMode', checked)} /></div>
                 </article>
               )}
 
               {section === 'autofill' && (
-                <article className="settings-card settings-card-wide autofill-settings">
-                  <div className="autofill-heading">
-                    <div><p className="section-label">Navigateurs et applications</p><h2>Remplissage automatique</h2></div>
-                    <span className={`service-status ${autofill.running ? 'ready' : 'offline'}`}>
-                      {autofill.running ? 'Prêt' : 'Indisponible pour le moment'}
-                    </span>
-                  </div>
-                  <p className="settings-copy">Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent tout seuls sur les pages de connexion.</p>
-                  <div className="settings-switch"><label htmlFor="toggle-autofill"><strong>Autoriser l’extension Clave</strong><small>Le navigateur peut demander vos identifiants à Clave sur cet ordinateur</small></label><Switch id="toggle-autofill" checked={autofill.enabled} disabled={!autofill.running} onChange={(checked) => onAction('set-autofill-enabled', checked)} /></div>
-                  <div className="pairing-panel">
-                    <div>
-                      <span>Code de liaison</span>
-                      <code>{autofill.token ? `${autofill.token.slice(0, 6)}••••••••${autofill.token.slice(-4)}` : 'Indisponible'}</code>
-                      <small>Ce code relie l’extension à Clave. Ne le donnez à personne.</small>
+                <>
+                  <DesktopAutofillSettings autofill={autofill} onAction={onAction} />
+                  <article className="settings-card settings-card-wide autofill-settings">
+                    <div className="autofill-heading">
+                      <div><p className="section-label">Dans le navigateur</p><h2>Extension Clave</h2></div>
+                      <span className={`service-status ${autofill.running ? 'ready' : 'offline'}`}>
+                        {autofill.running ? 'Prêt' : 'Indisponible pour le moment'}
+                      </span>
                     </div>
-                    <div className="settings-actions">
-                      <button className="secondary-button" id="copy-autofill-token" type="button" disabled={!autofill.token} onClick={() => onAction('copy-autofill-token')}><Copy size={15} /> Copier</button>
-                      <button className="text-button" id="rotate-autofill-token" type="button" disabled={!autofill.token} onClick={() => onAction('rotate-autofill-token')}><RefreshCw size={15} /> Renouveler</button>
+                    <p className="settings-copy">Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent tout seuls sur les pages de connexion.</p>
+                    <div className="settings-switch"><label htmlFor="toggle-autofill"><strong>Autoriser l’extension Clave</strong><small>Le navigateur peut demander vos identifiants à Clave sur cet ordinateur</small></label><Switch id="toggle-autofill" checked={autofill.enabled} disabled={!autofill.running} onChange={(checked) => onAction('set-autofill-enabled', checked)} /></div>
+                    <div className="pairing-panel">
+                      <div>
+                        <span>Code de liaison</span>
+                        <code>{autofill.tokenPreview || 'Indisponible'}</code>
+                        <small>Ce code relie l’extension à Clave. Ne le donnez à personne.</small>
+                      </div>
+                      <div className="settings-actions">
+                        <button className="secondary-button" id="copy-autofill-token" type="button" disabled={!autofill.tokenPreview} onClick={() => onAction('copy-autofill-token')}><Copy size={15} /> Copier</button>
+                        <button className="text-button" id="rotate-autofill-token" type="button" disabled={!autofill.tokenPreview} onClick={() => onAction('rotate-autofill-token')}><RefreshCw size={15} /> Renouveler</button>
+                      </div>
                     </div>
-                  </div>
-                  <ol className="autofill-steps">
-                    <li>Ouvrez <strong>chrome://extensions</strong> ou <strong>edge://extensions</strong>.</li>
-                    <li>Activez le <strong>Mode développeur</strong>, cliquez sur <strong>Charger l’extension non empaquetée</strong> et choisissez le dossier <strong>browser-extension</strong>.</li>
-                    <li>Ouvrez les options de l’extension et collez-y le code de liaison.</li>
-                  </ol>
-                  <div className="settings-switch desktop-autofill-setting">
-                    <label htmlFor="toggle-desktop-autofill">
-                      <strong>Remplissage des applications de bureau <span className="beta-badge">BETA</span></strong>
-                      <small>{autofill.desktopSupported
-                        ? 'Quand vous cliquez dans un champ e-mail ou mot de passe d’une application, Clave propose les identifiants enregistrés pour elle.'
-                        : 'Non disponible sur ce système.'}</small>
-                      {autofill.desktopSupported && desktopAutofillNote(autofill) && <small className="desktop-autofill-note">{desktopAutofillNote(autofill)}</small>}
-                    </label>
-                    <Switch id="toggle-desktop-autofill" checked={autofill.desktopEnabled} disabled={!autofill.desktopSupported} onChange={(checked) => onAction('set-desktop-autofill-enabled', checked)} />
-                  </div>
-                </article>
+                    <ol className="autofill-steps">
+                      <li>Ouvrez <strong>chrome://extensions</strong> ou <strong>edge://extensions</strong>.</li>
+                      <li>Activez le <strong>Mode développeur</strong>, cliquez sur <strong>Charger l’extension non empaquetée</strong> et choisissez le dossier <strong>browser-extension</strong>.</li>
+                      <li>Ouvrez les options de l’extension et collez-y le code de liaison.</li>
+                    </ol>
+                  </article>
+                </>
               )}
 
               {section === 'backup' && (

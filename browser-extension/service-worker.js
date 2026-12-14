@@ -1,10 +1,24 @@
 import { buildCredentialCandidate, buildPendingCandidateModel, isCandidateFresh } from './autofill-core.js'
 
-const API_BASE = 'http://127.0.0.1:32191/v1'
+import { openResponse, sealRequest } from './channel.js'
+
+const API_BASE = 'http://127.0.0.1:32191/v2'
 const PENDING_PREFIX = 'clavePending:'
 const USERNAME_PREFIX = 'claveUsername:'
 
-chrome.storage.session.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })
+// Les scripts de contenu n’ont jamais besoin de lire le jeton ou les mots de passe en attente.
+const storageReady = Promise.all([
+  chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
+  chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
+  // Nettoyer les clés résiduelles sans lire les anciennes valeurs.
+  chrome.storage.session.getKeys?.().then(keys =>
+    chrome.storage.session.remove(keys.filter(key => key.startsWith(PENDING_PREFIX)))),
+]).then(() => true, () => false)
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  clearPending(PENDING_PREFIX + tabId)
+  chrome.storage.session.remove([`${PENDING_PREFIX}${tabId}`, `${USERNAME_PREFIX}${tabId}`]).catch(() => {})
+})
 
 const encoder = new TextEncoder()
 
@@ -32,6 +46,10 @@ async function post(route, body, headers = {}) {
       headers: { 'Content-Type': 'application/json', ...headers },
       body,
       cache: 'no-store',
+      redirect: 'error',
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(8_000),
     })
   } catch (_) {
     throw { code: 'offline', message: 'Lancez l’application Clave pour continuer.' }
@@ -52,14 +70,16 @@ async function callApi(route, payload = {}) {
   const clientNonce = toHex(crypto.getRandomValues(new Uint8Array(24)))
   const hello = await post('hello', JSON.stringify({ clientNonce }))
   const serverNonce = typeof hello.serverNonce === 'string' ? hello.serverNonce : ''
-  const expected = await hmacHex(pairingToken, `clave-server-v1|${clientNonce}|${serverNonce}`)
-  if (!serverNonce || !constantTimeEqual(expected, hello.proof)) {
+  const expected = await hmacHex(pairingToken, `clave-server-v2|${clientNonce}|${serverNonce}`)
+  if (!/^[a-zA-Z0-9]{48}$/.test(serverNonce) || !constantTimeEqual(expected, hello.proof)) {
     throw { code: 'untrusted_server', message: 'Le service local ne prouve pas être Clave. Vérifiez l’appairage.' }
   }
 
-  const body = JSON.stringify(payload)
-  const signature = await hmacHex(pairingToken, `clave-client-v1|${serverNonce}|/v1/${route}|${body}`)
-  return post(route, body, { 'X-Clave-Nonce': serverNonce, 'X-Clave-Auth': signature })
+  const path = `/v2/${route}`
+  const body = await sealRequest(pairingToken, serverNonce, path, payload)
+  const signature = await hmacHex(pairingToken, `clave-client-v2|${serverNonce}|${path}|${body}`)
+  const envelope = await post(route, body, { 'X-Clave-Nonce': serverNonce, 'X-Clave-Auth': signature })
+  return openResponse(pairingToken, serverNonce, path, envelope)
 }
 
 function pendingKey(sender) {
@@ -98,101 +118,164 @@ function fillingOrigin(sender) {
   return origin
 }
 
-function withSenderOrigin(payload, sender) {
-  return { ...(payload || {}), origin: fillingOrigin(sender) }
-}
+// Aucune persistance du secret, même dans chrome.storage.session.
+// La suspension du worker détruit les propositions encore en mémoire.
+const proposals = new Map()
+const stages = new Map()
+let monitor
+let checking = false
 
-async function clearPending(key) {
-  await chrome.storage.session.remove(key)
-}
-
-async function readPending(key) {
-  const stored = await chrome.storage.session.get(key)
-  const candidate = stored[key]
-  if (!isCandidateFresh(candidate)) {
-    if (candidate) await clearPending(key)
-    return null
+function clearPending(key, expected) {
+  const item = proposals.get(key)
+  if (expected && item !== expected) return
+  if (!expected) stages.delete(key)
+  if (item) clearTimeout(item.timer)
+  proposals.delete(key)
+  if (!proposals.size) {
+    clearInterval(monitor)
+    monitor = undefined
   }
-  return candidate
+}
+
+function revokeAll() {
+  stages.clear()
+  for (const key of proposals.keys()) clearPending(key)
+}
+
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes.pairingToken) revokeAll()
+})
+
+async function verifiedSession() {
+  try {
+    const status = await callApi('status')
+    if (status.enabled === true && status.unlocked === true && typeof status.session === 'string' && status.session) {
+      return status.session
+    }
+    throw { code: 'locked', message: 'Déverrouillez Clave pour continuer.' }
+  } catch (error) {
+    revokeAll()
+    throw error
+  }
+}
+
+export async function checkProposals() {
+  if (checking || !proposals.size) return
+  checking = true
+  const snapshot = [...proposals]
+  try {
+    const session = await verifiedSession()
+    for (const [key, item] of snapshot) {
+      if (item.session !== session || !isCandidateFresh(item.candidate)) clearPending(key, item)
+    }
+  } catch {
+    // verifiedSession révoque toutes les propositions en cas d’échec.
+  } finally {
+    checking = false
+  }
+}
+
+function current(key, item) {
+  if (!item || proposals.get(key) !== item) return false
+  if (isCandidateFresh(item.candidate)) return true
+  clearPending(key, item)
+  return false
 }
 
 async function handleMessage(message, sender) {
+  if (!await storageReady) throw { code: 'storage', message: 'Stockage sécurisé indisponible.' }
+  if (message.type === 'status' && sender.url === chrome.runtime.getURL('options.html')) return callApi('status')
+  const origin = fillingOrigin(sender)
   if (message.type === 'stage-username') {
-    const origin = senderOrigin(sender)
+    const session = await verifiedSession()
     const username = String(message.payload?.username || '').trim()
     const createdAt = Number(message.payload?.createdAt)
     if (!origin || !username || !isCandidateFresh({ createdAt }, Date.now(), 300_000)) {
       throw { code: 'invalid_username', message: 'Identifiant temporaire invalide.' }
     }
-    await chrome.storage.session.set({ [usernameKey(sender)]: { origin, username, createdAt } })
+    await chrome.storage.session.set({ [usernameKey(sender)]: { origin, username, createdAt, session } })
     return { staged: true }
   }
 
   if (message.type === 'stage-candidate') {
+    const slot = pendingKey(sender)
+    clearPending(slot)
+    const id = crypto.randomUUID()
+    stages.set(slot, id)
+    const session = await verifiedSession()
+    if (message.session !== session) throw { code: 'expired', message: 'Session expirée.' }
     const key = usernameKey(sender)
     const stored = await chrome.storage.session.get(key)
     const remembered = stored[key]
-    const origin = senderOrigin(sender)
     const rememberedUsername = remembered
       && isCandidateFresh(remembered, Date.now(), 300_000)
-      && remembered.origin === origin
+      && remembered.origin === origin && remembered.session === session
       ? remembered.username
       : ''
+    if (stages.get(slot) !== id) return { staged: false }
     const candidate = buildCredentialCandidate(
       origin,
       message.payload?.username || rememberedUsername,
       message.payload?.password,
-      message.payload?.createdAt,
+      Number(message.payload?.createdAt),
       message.payload?.previousPassword,
     )
     if (!candidate || !isCandidateFresh(candidate)) {
       throw { code: 'invalid_candidate', message: 'Identifiants temporaires invalides.' }
     }
-    await chrome.storage.session.set({ [pendingKey(sender)]: candidate })
     await chrome.storage.session.remove(key)
-    return { staged: true }
+    if (stages.get(slot) !== id) return { staged: false }
+    stages.delete(slot)
+    const item = { id, session, candidate: Object.freeze(candidate), displayed: false }
+    item.timer = setTimeout(() => clearPending(slot, item), Math.max(0, candidate.createdAt + 120_000 - Date.now()))
+    item.timer.unref?.()
+    proposals.set(slot, item)
+    if (!monitor) {
+      monitor = setInterval(checkProposals, 2_000)
+      monitor.unref?.()
+    }
+    return { staged: true, id }
   }
 
-  if (message.type === 'pending-candidate') {
+  if (['pending-candidate', 'save-pending-candidate', 'dismiss-pending-candidate'].includes(message.type)) {
     const key = pendingKey(sender)
-    const candidate = await readPending(key)
-    if (!candidate) return { pending: false }
-    let action
-    let label
+    const item = proposals.get(key)
+    const preview = message.type === 'pending-candidate'
+    const expired = { code: 'expired', message: 'Cette proposition a expiré. Vérifiez le compte proposé.' }
+    if (!current(key, item) || item.candidate.origin !== origin) {
+      if (preview) return { pending: false }
+      throw expired
+    }
+    if (!preview && (!item.displayed || message.id !== item.id)) throw expired
+    if (message.type === 'dismiss-pending-candidate') {
+      clearPending(key, item)
+      return { dismissed: true }
+    }
+    if (await verifiedSession() !== item.session || !current(key, item)) {
+      clearPending(key, item)
+      if (preview) return { pending: false }
+      throw expired
+    }
+    const payload = { ...item.candidate, session: item.session }
+    if (!preview) {
+      // Consommation atomique avant tout nouvel await.
+      clearPending(key, item)
+      return callApi('save-candidate', payload)
+    }
     try {
-      ;({ action, label } = await callApi('candidate-status', candidate))
-    } catch (error) {
-      // Compte introuvable ou ambigu : rien n’est proposé, et surtout pas un doublon.
-      if (error?.code === 'invalid_candidate') {
-        await clearPending(key)
+      const { action, label } = await callApi('candidate-status', payload)
+      if (!current(key, item)) return { pending: false }
+      if (action === 'saved') {
+        clearPending(key, item)
         return { pending: false }
       }
-      if (error?.code !== 'locked') throw error
-      const lockedAction = candidate.previousPassword ? 'update' : 'save'
-      return {
-        pending: true,
-        candidate: { ...buildPendingCandidateModel({ ...candidate, action: lockedAction }), locked: true },
-      }
+      item.displayed = true
+      return { pending: true, id: item.id, candidate: buildPendingCandidateModel({ ...item.candidate, action, label }) }
+    } catch (error) {
+      clearPending(key, item)
+      if (error?.code === 'invalid_candidate') return { pending: false }
+      throw error
     }
-    if (action === 'saved') {
-      await clearPending(key)
-      return { pending: false }
-    }
-    return { pending: true, candidate: buildPendingCandidateModel({ ...candidate, action, label }) }
-  }
-
-  if (message.type === 'save-pending-candidate') {
-    const key = pendingKey(sender)
-    const candidate = await readPending(key)
-    if (!candidate) throw { code: 'expired', message: 'La proposition a expiré.' }
-    const result = await callApi('save-candidate', candidate)
-    await clearPending(key)
-    return result
-  }
-
-  if (message.type === 'dismiss-pending-candidate') {
-    await clearPending(pendingKey(sender))
-    return { dismissed: true }
   }
 
   if (['status', 'focus'].includes(message.type)) {
@@ -200,7 +283,7 @@ async function handleMessage(message, sender) {
   }
 
   if (['matches', 'credential'].includes(message.type)) {
-    return callApi(message.type, withSenderOrigin(message.payload, sender))
+    return callApi(message.type, { ...(message.payload || {}), origin })
   }
 
   throw { code: 'unknown_message', message: 'Action Clave inconnue.' }

@@ -1,3 +1,5 @@
+import { targetOf, invalidateSecrets } from './lib/vaultSecrets.js'
+import { useVaultHealth } from './hooks/useVaultHealth.js'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { LaunchScreen } from './components/auth/LaunchScreen.jsx'
@@ -8,7 +10,8 @@ import { refreshVaultFromExternalChange } from './lib/externalVaultSync.js'
 import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey } from './lib/hotkeys.js'
 import { motionProps } from './motion/presets.js'
 import { initialVaultState, vaultReducer } from './state/vaultReducer.js'
-import { allEntries, generateSecurePassword, normalizeSiteUrl, normalizeTags } from './lib/security.js'
+import { msUntilNextSwitch, resolveDarkMode } from './lib/theme.js'
+import { MAX_IMPORT_BYTES, allEntries, generateSecurePassword, normalizeSiteUrl, normalizeTags } from './lib/security.js'
 
 const BackupDialog = lazy(() => import('./components/overlays/BackupDialog.jsx').then((module) => ({ default: module.BackupDialog })))
 const CategoryContextMenu = lazy(() => import('./components/overlays/CategoryContextMenu.jsx').then((module) => ({ default: module.CategoryContextMenu })))
@@ -34,6 +37,11 @@ const SLEEP_GAP_THRESHOLD_MS = 5000
 // Serveur de partage officiel (cloudflare-worker/) : le partage marche sans configuration.
 const DEFAULT_SHARE_SERVER = 'https://clave-share.clave-share.workers.dev'
 
+function storedDelay(name, allowed, fallback) {
+  const value = localStorage.getItem(name)
+  return allowed.find((delay) => String(delay) === value) ?? fallback
+}
+
 function useEventCallback(callback) {
   const callbackRef = useRef(callback)
   callbackRef.current = callback
@@ -51,7 +59,6 @@ function updateErrorMessage(cause) {
 export function App() {
   const reduced = useReducedMotion()
   const toastTimer = useRef()
-  const clipboardTimer = useRef()
   const inactivityTimer = useRef()
   const biometricResetTimer = useRef()
   const sessionGeneration = useRef(0)
@@ -69,12 +76,14 @@ export function App() {
   const [biometry, setBiometry] = useState(emptyBiometry)
   const [biometricState, setBiometricState] = useState('idle')
   const [vault, dispatch] = useReducer(vaultReducer, initialVaultState)
+  const report = useVaultHealth(vault.categories, phase === 'unlocked')
   const [drawer, setDrawer] = useState(null)
   const [entryMenu, setEntryMenu] = useState(null)
   const [shareTarget, setShareTarget] = useState(null)
   const [settingsSection, setSettingsSection] = useState('security')
   const [categoryMenu, setCategoryMenu] = useState(null)
   const [categoryDialog, setCategoryDialog] = useState(null)
+  const [entryToDelete, setEntryToDelete] = useState(null)
   const [backupDialog, setBackupDialog] = useState(null)
   const [importPreview, setImportPreview] = useState([])
   const [commandOpen, setCommandOpen] = useState(false)
@@ -83,12 +92,13 @@ export function App() {
   const [version, setVersion] = useState('')
   const [updateStatus, setUpdateStatus] = useState('Version installée.')
   const [pendingUpdate, setPendingUpdate] = useState(null)
-  const [autofill, setAutofill] = useState({ enabled: false, running: false, port: 32191, token: '', desktopEnabled: false, desktopSupported: false, desktopNeedsPermission: false, desktopPlatform: '' })
+  const [autofill, setAutofill] = useState({ enabled: false, running: false, port: 32191, tokenPreview: '', desktopEnabled: false, desktopSupported: false, desktopNeedsPermission: false, desktopPlatform: '' })
   const [preferences, setPreferences] = useState(() => ({
-    autoLockDelay: Number(localStorage.getItem('clave-auto-lock-delay') || 300000),
-    clipboardDelay: Number(localStorage.getItem('clave-clipboard-clear-delay') || 30000),
+    autoLockDelay: storedDelay('clave-auto-lock-delay', [0, 60_000, 300_000, 600_000, 1_800_000], 300_000),
+    clipboardDelay: storedDelay('clave-clipboard-clear-delay', [0, 30_000, 60_000, 120_000], 30_000),
     showToolbarLock: localStorage.getItem('clave-show-toolbar-lock') !== 'false',
     darkMode: localStorage.getItem('clave-dark-mode') !== 'false',
+    autoTheme: localStorage.getItem('clave-auto-theme') === 'true',
     lockHotkey: localStorage.getItem('clave-lock-hotkey') || '',
     shareServer: localStorage.getItem('clave-share-server') || '',
     // Ceux qui avaient déjà saisi un serveur le gardent.
@@ -102,28 +112,41 @@ export function App() {
 
   // Le fond de la fenêtre suit le thème : pas de flash clair au lancement ni
   // derrière les modales.
+  // En mode automatique, le thème bascule à 7 h (clair) et à 19 h (sombre).
+  const [clock, setClock] = useState(() => Date.now())
   useEffect(() => {
-    const theme = preferences.darkMode ? 'dark' : 'light'
+    if (!preferences.autoTheme) return undefined
+    const timer = setTimeout(() => setClock(Date.now()), msUntilNextSwitch())
+    return () => clearTimeout(timer)
+  }, [preferences.autoTheme, clock])
+  const darkMode = resolveDarkMode(preferences)
+
+  useEffect(() => {
+    const theme = darkMode ? 'dark' : 'light'
     document.documentElement.dataset.theme = theme
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', preferences.darkMode ? '#0a0d0c' : '#f6f7f6')
-  }, [preferences.darkMode])
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', darkMode ? '#0a0d0c' : '#f6f7f6')
+  }, [darkMode])
 
   useEffect(() => {
     let active = true
 
     async function initialize() {
+      const session = sessionGeneration.current
       try {
         const [auth, biometricStatus] = await Promise.all([
           tauri.invoke('auth_status'),
           tauri.invoke('biometrie_status').catch((cause) => ({ ...emptyBiometry, error: errorMessage(cause, 'Statut biométrique illisible.') })),
         ])
-        if (!active) return
+        if (!active || !isCurrentSession(session)) return
         setConfigured(auth.configured)
         setRecoveryAvailable(Boolean(auth.recovery_configured))
         setBiometry(biometricStatus || emptyBiometry)
         if (auth.unlocked) {
-          const data = await tauri.invoke('charger')
-          if (active) {
+          const data = await tauri.invoke('charger').catch(async (cause) => {
+            if (active) await closeNativeSession(session)
+            throw cause
+          })
+          if (active && isCurrentSession(session)) {
             dispatch({ type: 'load', categories: data })
             setPhase('unlocked')
           }
@@ -158,11 +181,13 @@ export function App() {
     let active = true
     let stopListening = () => {}
 
+    const session = sessionGeneration.current
     tauri.listen('vault-changed', async () => {
       try {
         const refreshed = await refreshVaultFromExternalChange({
           phase,
           invoke: tauri.invoke,
+          isCurrent: () => active && isCurrentSession(session),
           dispatch,
         })
         if (active && refreshed) showToast('Accès enregistré depuis le navigateur.')
@@ -181,11 +206,10 @@ export function App() {
   }, [phase])
 
   useEffect(() => {
-    if (phase !== 'unlocked') return undefined
-
     let active = true
     let stopListening = () => {}
 
+    // Écouter aussi pendant l’authentification et le chargement du coffre.
     // Le coffre est déjà fermé côté Rust : on efface l'état de l'interface.
     tauri.listen('system-locked', () => {
       if (active) lockVault()
@@ -198,7 +222,7 @@ export function App() {
       active = false
       stopListening()
     }
-  }, [phase])
+  }, [])
 
   useEffect(() => {
     if (phase !== 'unlocked') return undefined
@@ -225,7 +249,6 @@ export function App() {
 
   useEffect(() => () => {
     clearTimeout(toastTimer.current)
-    clearTimeout(clipboardTimer.current)
     clearTimeout(biometricResetTimer.current)
   }, [])
 
@@ -255,9 +278,18 @@ export function App() {
   }, [phase])
 
   useEffect(() => {
-    if (phase !== 'unlocked' || preferences.autoLockDelay === 0) return undefined
-
+    if (phase !== 'unlocked') return undefined
+    const session = sessionGeneration.current
+    const delaiMs = preferences.autoLockDelay
     let lastActivityAt = Date.now()
+    let lastSignalAt = lastActivityAt
+    function signalActivity() {
+      tauri.invoke('signaler_activite', { delaiMs }).catch(() => {
+        if (isCurrentSession(session)) lockVault()
+      })
+    }
+    signalActivity()
+    if (delaiMs === 0) return undefined
     function verifyInactivity() {
       const remaining = preferences.autoLockDelay - (Date.now() - lastActivityAt)
       if (remaining <= 0) {
@@ -267,8 +299,13 @@ export function App() {
       inactivityTimer.current = setTimeout(verifyInactivity, remaining)
     }
 
-    function registerActivity() {
+    function registerActivity(event) {
+      if (!event.isTrusted) return
       lastActivityAt = Date.now()
+      if (lastActivityAt - lastSignalAt >= 500) {
+        lastSignalAt = lastActivityAt
+        signalActivity()
+      }
     }
 
     const events = ['pointerdown', 'keydown', 'wheel']
@@ -303,69 +340,105 @@ export function App() {
     return token === sessionGeneration.current
   }
 
-  async function openVault() {
-    const data = await tauri.invoke('charger')
+  async function closeNativeSession(session) {
+    // Réessayer tant que cette session attend la confirmation native.
+    while (isCurrentSession(session)) {
+      try {
+        const status = await tauri.invoke('lock')
+        if (status?.unlocked) throw new Error('Verrouillage non confirmé.')
+        return
+      } catch {
+        if (!isCurrentSession(session)) return
+        setError('Verrouillage en attente de confirmation. Nouvelle tentative…')
+        await new Promise((resolve) => setTimeout(resolve, 500))
+      }
+    }
+  }
+
+  async function openVault(session, status) {
+    if (!isCurrentSession(session)) return false
+    const data = await tauri.invoke('charger', { ouverture: status?.ouverture ?? null })
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Chargement du coffre impossible.')
+    if (!isCurrentSession(session)) return false
+    if (status?.ouverture) {
+      await tauri.invoke('signaler_activite', { ouverture: status.ouverture, delaiMs: 300_000 })
+      if (!isCurrentSession(session)) return false
+    }
     sessionGeneration.current += 1
     dispatch({ type: 'load', categories: data })
     setScreen('vault')
+    setBusy(false)
     setPhase('unlocked')
+    return true
   }
 
   async function authenticateWithPassword(password) {
+    const session = sessionGeneration.current
     setBusy(true)
     setError('')
     try {
       if (configured) {
-        await tauri.invoke('unlock', { password })
-        await openVault()
+        const result = await tauri.invoke('unlock', { password })
+        if (!await openVault(session, result)) return
         if (!recoveryAvailable) showToast('Créez votre kit de secours dans Paramètres › Sécurité.')
       } else {
         const result = await tauri.invoke('setup_master_password', { password })
-        await openVault()
+        if (!isCurrentSession(session)) return
+        setConfigured(true)
+        if (!await openVault(session, result)) return
         if (result?.recoveryKey) {
           setRecoveryAvailable(true)
           setRecoveryKit({ key: result.recoveryKey, mode: 'setup' })
         }
       }
     } catch (cause) {
+      await closeNativeSession(session)
+      if (!isCurrentSession(session)) return
       setError(errorMessage(cause, 'Mot de passe incorrect.'))
     } finally {
-      setBusy(false)
+      if (isCurrentSession(session)) setBusy(false)
     }
   }
 
   async function recoverWithKey(recoveryKey, newPassword) {
+    const session = sessionGeneration.current
     setBusy(true)
     setError('')
     try {
-      await tauri.invoke('recuperer_coffre', { cleRecuperation: recoveryKey, nouveauPassword: newPassword })
+      const result = await tauri.invoke('recuperer_coffre', { cleRecuperation: recoveryKey, nouveauPassword: newPassword })
       setBiometry(await tauri.invoke('biometrie_status').catch(() => emptyBiometry))
-      await openVault()
+      if (!await openVault(session, result)) return
       showToast('Coffre récupéré. Le nouveau mot de passe maître est actif.')
     } catch (cause) {
+      await closeNativeSession(session)
+      if (!isCurrentSession(session)) return
       setError(errorMessage(cause, 'Clé de récupération incorrecte.'))
     } finally {
-      setBusy(false)
+      if (isCurrentSession(session)) setBusy(false)
     }
   }
 
   async function authenticateWithBiometry() {
+    const session = sessionGeneration.current
     if (busy) return
     clearTimeout(biometricResetTimer.current)
     setBusy(true)
     setError('')
     setBiometricState('scanning')
     try {
-      await tauri.invoke('deverrouiller_biometrie')
+      const result = await tauri.invoke('deverrouiller_biometrie')
+      if (!isCurrentSession(session)) return
       setBiometricState('success')
       if (!reduced) await new Promise((resolve) => setTimeout(resolve, 350))
-      await openVault()
+      if (!await openVault(session, result)) return
     } catch (cause) {
+      await closeNativeSession(session)
+      if (!isCurrentSession(session)) return
       setError(errorMessage(cause, 'Authentification non confirmée.'))
       setBiometricState('failure')
       biometricResetTimer.current = setTimeout(() => setBiometricState('idle'), 900)
     } finally {
-      setBusy(false)
+      if (isCurrentSession(session)) setBusy(false)
     }
   }
 
@@ -380,43 +453,21 @@ export function App() {
       mdp: form.mdp,
       site: normalizeSiteUrl(form.site) || form.site.trim(),
       notes: form.notes,
-      totpSecret: form.totp_secret.trim(),
+      totpSecret: form.totp_secret?.trim() ?? null,
       iconUrl: form.icon_url || '',
       tags: normalizeTags(form.tags || []),
     }
 
     try {
-      if (index == null) {
-        await tauri.invoke('ajouter', payload)
-        if (!isCurrentSession(session)) return
-        const next = {
-          ...vault.categories,
-          [category]: [...vault.categories[category], {
-            plateforme: payload.plateforme,
-            email: payload.email,
-            mdp: payload.mdp,
-            site: payload.site,
-            notes: payload.notes,
-            totp_secret: payload.totpSecret,
-            icon_url: payload.iconUrl,
-            tags: payload.tags,
-            updated_at: Math.floor(Date.now() / 1000),
-          }],
-        }
-        dispatch({ type: 'load', categories: next })
-        dispatch({ type: 'select-entry', entry: { category, index: next[category].length - 1 } })
-        showToast('Accès ajouté.')
-      } else {
-        await tauri.invoke('modifier', { ...payload, index })
-        if (!isCurrentSession(session)) return
-        const entries = vault.categories[category].map((entry, currentIndex) => currentIndex === index
-          ? { ...entry, ...payload, categorie: undefined, totp_secret: payload.totpSecret, icon_url: payload.iconUrl, updated_at: Math.floor(Date.now() / 1000) }
-          : entry)
-        dispatch({ type: 'load', categories: { ...vault.categories, [category]: entries } })
-        dispatch({ type: 'select-entry', entry: { category, index } })
-        showToast('Accès modifié.')
-      }
+      await tauri.invoke(index == null ? 'ajouter' : 'modifier',
+        index == null ? payload : { ...payload, index, reference: drawer.entry.reference })
+      if (!isCurrentSession(session)) return
       setDrawer(null)
+      const next = await tauri.invoke('charger')
+      if (!isCurrentSession(session)) return
+      dispatch({ type: 'load', categories: next })
+      dispatch({ type: 'select-entry', entry: { category, index: index ?? next[category].length - 1 } })
+      showToast(index == null ? 'Accès ajouté.' : 'Accès modifié.')
     } catch (cause) {
       if (isCurrentSession(session)) showToast(errorMessage(cause))
     }
@@ -470,45 +521,50 @@ export function App() {
     }
   }
 
-  async function copySecure(value, message, { maxClearDelay } = {}) {
+  async function copySecure(value, message) {
     if (!value) return
     const session = sessionGeneration.current
     try {
-      await tauri.clipboard.writeText(value)
-      if (!isCurrentSession(session)) {
-        await tauri.clipboard.clear().catch(() => {})
-        return
-      }
+      await tauri.invoke('copier_texte', { texte: value, delaiMs: preferences.clipboardDelay })
+      if (!isCurrentSession(session)) return false
       showToast(message)
-      clearTimeout(clipboardTimer.current)
-      // `maxClearDelay` impose un effacement même si l’utilisateur l’a désactivé
-      // (secrets d’appairage qui ne doivent pas rester dans l’historique).
-      const clearDelay = maxClearDelay
-        ? Math.min(preferences.clipboardDelay || maxClearDelay, maxClearDelay)
-        : preferences.clipboardDelay
-      if (clearDelay === 0) return
-      clipboardTimer.current = setTimeout(async () => {
-        try {
-          if (await tauri.clipboard.readText() === value) await tauri.clipboard.clear()
-        } catch (_) {
-          // Clipboard cleanup is best effort.
-        }
-      }, clearDelay)
+      return true
     } catch (cause) {
-      showToast(errorMessage(cause, 'Le presse-papiers est indisponible.'))
+      if (isCurrentSession(session)) showToast(errorMessage(cause, 'Le presse-papiers est indisponible.'))
+      return false
     }
   }
 
-  async function addCategory() {
+  async function copyStored(entry, totp = false) {
     const session = sessionGeneration.current
-    let number = 1
-    while (Object.hasOwn(vault.categories, `Catégorie ${number}`)) number += 1
-    const category = `Catégorie ${number}`
+    try {
+      const remaining = await tauri.invoke(totp ? 'copier_totp' : 'copier_mot_de_passe', {
+        cible: targetOf(entry), delaiMs: preferences.clipboardDelay,
+      })
+      if (!isCurrentSession(session)) return false
+      showToast(totp ? `Code temporaire copié · ${remaining}s` : 'Mot de passe copié.')
+      return true
+    } catch (cause) {
+      if (isCurrentSession(session)) showToast(errorMessage(cause, 'Le presse-papiers est indisponible.'))
+      return false
+    }
+  }
+
+  async function createCategory() {
+    const session = sessionGeneration.current
+    const category = categoryDialog?.value?.trim()
+    if (!category) return
+    if (Object.hasOwn(vault.categories, category)) {
+      showToast('Cette catégorie existe déjà.')
+      return
+    }
     try {
       await tauri.invoke('ajouter_categorie', { categorie: category })
       if (!isCurrentSession(session)) return
       dispatch({ type: 'load', categories: { ...vault.categories, [category]: [] } })
       dispatch({ type: 'select-category', category })
+      setCategoryDialog(null)
+      showToast('Catégorie créée.')
     } catch (cause) {
       showToast(errorMessage(cause))
     }
@@ -527,8 +583,8 @@ export function App() {
       if (newName !== oldName) {
         await tauri.invoke('renommer_categorie', { ancienNom: oldName, nouveauNom: newName })
         if (!isCurrentSession(session)) return
-        const next = { ...vault.categories, [newName]: vault.categories[oldName] || [] }
-        delete next[oldName]
+        const next = await tauri.invoke('charger')
+        if (!isCurrentSession(session)) return
         dispatch({ type: 'load', categories: next })
         if (vault.activeCategory === oldName) queueMicrotask(() => dispatch({ type: 'select-category', category: newName }))
         showToast('Catégorie renommée.')
@@ -558,10 +614,10 @@ export function App() {
   }
 
   async function lockVault() {
+    invalidateSecrets()
     sessionGeneration.current += 1
     const lockSession = sessionGeneration.current
     clearTimeout(toastTimer.current)
-    clearTimeout(clipboardTimer.current)
     clearTimeout(inactivityTimer.current)
     clearTimeout(biometricResetTimer.current)
     setDrawer(null)
@@ -569,9 +625,11 @@ export function App() {
     setEntryMenu(null)
     setCategoryMenu(null)
     setCategoryDialog(null)
+    setEntryToDelete(null)
     setBackupDialog(null)
     setImportPreview([])
     setRecoveryKit(null)
+    setAutofill((current) => ({ ...current, tokenPreview: '' }))
     setCommandOpen(false)
     activityRequestGeneration.current.history += 1
     activityRequestGeneration.current.trash += 1
@@ -579,29 +637,32 @@ export function App() {
     setToast('')
     setError('')
     setPendingUpdate(null)
-    setBusy(false)
     setScreen('vault')
     dispatch({ type: 'reset' })
     setConfigured(true)
     setBiometricState('idle')
     setPhase('locked')
 
-    tauri.clipboard.clear().catch(() => {})
-    try {
-      await tauri.invoke('lock')
-    } catch (cause) {
-      if (isCurrentSession(lockSession)) setError(errorMessage(cause, 'Le verrouillage a échoué.'))
+    setBusy(true)
+    const closing = closeNativeSession(lockSession)
+    await closing
+    if (isCurrentSession(lockSession)) {
+      setBusy(false)
+      setError('')
     }
   }
 
   async function shareEntry(entry, options) {
+    const session = sessionGeneration.current
     try {
-      return await tauri.invoke('partager_acces', {
+      const result = await tauri.invoke('partager_acces', {
         categorie: entry.category,
         index: entry.index,
+        reference: entry.reference,
         serveur: effectiveShareServer,
         options,
       })
+      return isCurrentSession(session) ? result : null
     } catch (cause) {
       return { error: errorMessage(cause, 'Le lien de partage n’a pas pu être créé.') }
     }
@@ -614,6 +675,7 @@ export function App() {
       clipboardDelay: 'clave-clipboard-clear-delay',
       showToolbarLock: 'clave-show-toolbar-lock',
       darkMode: 'clave-dark-mode',
+      autoTheme: 'clave-auto-theme',
       lockHotkey: 'clave-lock-hotkey',
       shareServer: 'clave-share-server',
       shareCustomServer: 'clave-share-custom',
@@ -622,6 +684,7 @@ export function App() {
   }
 
   async function openSettings(section = 'security') {
+    const session = sessionGeneration.current
     setSettingsSection(section)
     setScreen('settings')
     try {
@@ -630,7 +693,9 @@ export function App() {
       setVersion('')
     }
     try {
-      setAutofill(await tauri.invoke('autofill_status'))
+      const status = await tauri.invoke('autofill_status')
+      if (!isCurrentSession(session)) return
+      setAutofill(status)
     } catch (_) {
       setAutofill((current) => ({ ...current, running: false }))
     }
@@ -653,6 +718,7 @@ export function App() {
   }
 
   async function handleSettingsAction(type, payload) {
+    const session = sessionGeneration.current
     try {
       switch (type) {
         case 'lock': await lockVault(); break
@@ -721,12 +787,21 @@ export function App() {
         case 'browser-import': browserImportInputRef.current?.click(); break
         case 'set-autofill-enabled': {
           const status = await tauri.invoke('set_autofill_enabled', { enabled: payload })
+          if (!isCurrentSession(session)) return
           setAutofill(status)
           showToast(payload ? 'Remplissage automatique activé.' : 'Remplissage automatique désactivé.')
           break
         }
+        case 'refresh-desktop-permission': {
+          const status = await tauri.invoke('autofill_status')
+          if (!isCurrentSession(session)) return
+          setAutofill(status)
+          showToast(status.desktopNeedsPermission ? 'Autorisation toujours requise.' : 'Autorisation accordée.')
+          break
+        }
         case 'set-desktop-autofill-enabled': {
           const status = await tauri.invoke('set_desktop_autofill_enabled', { enabled: payload })
+          if (!isCurrentSession(session)) return
           setAutofill(status)
           if (payload && status.desktopNeedsPermission) {
             showToast('Autorisez Clave dans Réglages Système › Confidentialité et sécurité › Accessibilité.')
@@ -749,19 +824,18 @@ export function App() {
         }
         case 'create-recovery-kit': {
           const key = await tauri.invoke('creer_cle_recuperation', { password: payload })
+          if (!isCurrentSession(session)) return
           setRecoveryKit({ key, mode: recoveryAvailable ? 'regenerated' : 'setup' })
           setRecoveryAvailable(true)
           return true
         }
         case 'copy-autofill-token':
-          await copySecure(
-            autofill.token,
-            'Code de liaison copié. Il sera effacé du presse-papiers dans 30 s.',
-            { maxClearDelay: 30_000 },
-          )
+          await tauri.invoke('copier_code_liaison')
+          if (isCurrentSession(session)) showToast('Code de liaison copié. Effacement demandé dans 30 s.')
           break
         case 'rotate-autofill-token': {
           const status = await tauri.invoke('rotate_autofill_token')
+          if (!isCurrentSession(session)) return
           setAutofill(status)
           showToast('Nouveau code créé. Collez-le à nouveau dans l’extension.')
           break
@@ -785,11 +859,14 @@ export function App() {
         if (!isCurrentSession(session)) return
         const blob = new Blob([content], { type: 'application/json' })
         const url = URL.createObjectURL(blob)
-        const link = document.createElement('a')
-        link.href = url
-        link.download = `clave-backup-${new Date().toISOString().slice(0, 10)}.json`
-        link.click()
-        URL.revokeObjectURL(url)
+        try {
+          const link = document.createElement('a')
+          link.href = url
+          link.download = `clave-backup-${new Date().toISOString().slice(0, 10)}.json`
+          link.click()
+        } finally {
+          URL.revokeObjectURL(url)
+        }
         showToast('Sauvegarde créée.')
       } else {
         const data = await tauri.invoke('importer', { password, backupJson: backupDialog.content })
@@ -809,6 +886,10 @@ export function App() {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    if (file.size > MAX_IMPORT_BYTES) {
+      showToast('Le fichier dépasse la limite de 32 Mio.')
+      return
+    }
     const content = await file.text()
     if (isCurrentSession(session)) setBackupDialog({ mode: 'import', content })
   }
@@ -818,8 +899,14 @@ export function App() {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    if (file.size > MAX_IMPORT_BYTES) {
+      showToast('Le fichier dépasse la limite de 32 Mio.')
+      return
+    }
     try {
-      const entries = await tauri.invoke('previsualiser_import', { csvText: await file.text() })
+      const csvText = await file.text()
+      if (!isCurrentSession(session)) return
+      const entries = await tauri.invoke('previsualiser_import', { csvText })
       if (!isCurrentSession(session)) return
       const detectedEntries = entries || []
       if (!detectedEntries.length) {
@@ -872,7 +959,9 @@ export function App() {
         break
       }
       case 'new-entry': {
+        const session = sessionGeneration.current
         const entry = payload?.generate ? { mdp: await generatePassword() } : null
+        if (!isCurrentSession(session)) break
         dispatch({ type: 'set-view', view: 'access' })
         dispatch({ type: 'select-entry', entry: null })
         setShareTarget(null)
@@ -893,7 +982,7 @@ export function App() {
         if (payload) tauri.invoke('marquer_consulte', { categorie: payload.category, index: payload.index }).catch(() => {})
         break
       case 'share-entry': setDrawer(null); setShareTarget(payload); break
-      case 'delete-entry': await deleteEntry(payload); break
+      case 'delete-entry': setEntryToDelete(payload); break
       case 'open-site': {
         // Uniquement une adresse http(s) normalisée, jamais la saisie brute.
         const site = normalizeSiteUrl(payload.site)
@@ -901,9 +990,12 @@ export function App() {
         break
       }
       case 'change-password-on-site': {
+        const session = sessionGeneration.current
         try {
           const url = await tauri.invoke('url_changement_mot_de_passe', { site: payload.site })
+          if (!isCurrentSession(session)) break
           await tauri.openUrl(url)
+          if (!isCurrentSession(session)) break
           await handleVaultAction('edit-entry', payload)
           showToast(url.includes('/.well-known/change-password')
             ? 'Le site est ouvert. Changez-y votre mot de passe, puis enregistrez le nouveau dans Clave.'
@@ -917,18 +1009,9 @@ export function App() {
       case 'category-menu': setCategoryMenu({ target: payload.category, returnFocus: payload.event.currentTarget.querySelector('button'), position: { x: payload.event.clientX, y: payload.event.clientY } }); break
       case 'rename-category': setCategoryDialog({ type: 'rename', category: payload.category, value: payload.category }); break
       case 'favorite': await toggleFavorite(payload); break
-      case 'totp': {
-        const session = sessionGeneration.current
-        try {
-          const result = await tauri.invoke('generer_totp', { secret: payload.totp_secret })
-          if (!isCurrentSession(session)) break
-          await copySecure(result.code, `Code temporaire copié · ${result.remaining}s`)
-        } catch (cause) {
-          showToast(errorMessage(cause, 'Le code temporaire ne peut pas être généré.'))
-        }
-        break
-      }
-      case 'copy': await copySecure(payload.value, payload.message); break
+      case 'totp': await copyStored(payload, true); break
+      case 'copy-password': return copyStored(payload)
+      case 'copy': return copySecure(payload.value, payload.message)
       case 'restore-history': {
         const session = sessionGeneration.current
         const result = await tauri.invoke('restaurer_historique', { index: payload })
@@ -972,9 +1055,11 @@ export function App() {
         const session = sessionGeneration.current
         await tauri.invoke('supprimer_corbeille', { index: payload })
         if (!isCurrentSession(session)) break
+        activityRequestGeneration.current.history += 1
+        setActivityItems({ history: [], trash: [] })
         const items = await tauri.invoke('charger_corbeille')
         if (!isCurrentSession(session)) break
-        setActivityItems((current) => ({ ...current, trash: items }))
+        setActivityItems({ history: [], trash: items })
         showToast('Accès supprimé définitivement.')
         break
       }
@@ -982,11 +1067,12 @@ export function App() {
         const session = sessionGeneration.current
         await tauri.invoke('vider_corbeille')
         if (!isCurrentSession(session)) break
-        setActivityItems((current) => ({ ...current, trash: [] }))
+        activityRequestGeneration.current.history += 1
+        setActivityItems({ history: [], trash: [] })
         showToast('Corbeille vidée.')
         break
       }
-      case 'add-category': await addCategory(); break
+      case 'add-category': setCategoryDialog({ type: 'create', value: '' }); break
       case 'open-settings': await openSettings(); break
       case 'lock': await lockVault(); break
       default: break
@@ -1005,7 +1091,7 @@ export function App() {
     }
     if (action === 'copy-password') {
       setCommandOpen(false)
-      await copySecure(entry.mdp, 'Mot de passe copié.')
+      await copyStored(entry)
       return
     }
     if (action === 'copy-email') {
@@ -1044,17 +1130,17 @@ export function App() {
   const knownTags = useMemo(() => [...new Set(Object.values(vault.categories).flat().flatMap((entry) => entry.tags || []))].sort(), [vault.categories])
   const selectedEntry = vault.selected ? vault.categories[vault.selected.category]?.[vault.selected.index] : null
   const detailPane = drawer
-    ? <EntryDrawer key={`edit-${drawer.category}-${drawer.index ?? 'new'}`} open entry={drawer.entry} knownTags={knownTags} onClose={() => setDrawer(null)} onSave={saveEntry} onGenerate={generatePassword} />
+    ? <EntryDrawer indicator={report?.indicators?.[drawer.entry?.reference]} key={`edit-${drawer.category}-${drawer.index ?? 'new'}`} open entry={drawer.entry} knownTags={knownTags} onClose={() => setDrawer(null)} onSave={saveEntry} onGenerate={generatePassword} />
     : selectedEntry
-      ? <EntryDetail key={`view-${vault.selected.category}-${vault.selected.index}`} entry={{ ...selectedEntry, category: vault.selected.category, index: vault.selected.index }} onAction={stableVaultAction} />
+      ? <EntryDetail strength={report?.indicators?.[selectedEntry.reference]} key={selectedEntry.reference} entry={{ ...selectedEntry, category: vault.selected.category, index: vault.selected.index }} onAction={stableVaultAction} />
       : null
   const menuTarget = entryMenu?.target
   const commandEntries = useMemo(() => allEntries(vault.categories), [vault.categories])
 
 
   return (
-    <div className="clave-app" data-testid="clave-app" data-theme={preferences.darkMode ? 'dark' : 'light'}>
-      <AnimatePresence mode="wait">
+    <div className="clave-app" data-testid="clave-app" data-theme={darkMode ? 'dark' : 'light'}>
+      <AnimatePresence key={phase === 'locked' ? 'locked' : 'active'} mode="wait">
         {phase === 'loading' && <LaunchScreen key="launch" />}
         {phase === 'locked' && (
           <LockScreen
@@ -1076,7 +1162,7 @@ export function App() {
               {screen === 'vault' ? (
                 <motion.div key="vault-screen" {...motionProps(reduced)}>
                   <Suspense fallback={null}>
-                    <VaultWorkspace state={vault} activityItems={activityItems[vault.view] || emptyActivityItems} showToolbarLock={preferences.showToolbarLock} detail={detailPane} onAction={stableVaultAction} />
+                    <VaultWorkspace report={report} state={vault} activityItems={activityItems[vault.view] || emptyActivityItems} showToolbarLock={preferences.showToolbarLock} detail={detailPane} onAction={stableVaultAction} />
                   </Suspense>
                 </motion.div>
               ) : (
@@ -1084,6 +1170,7 @@ export function App() {
                   <SettingsView
                     initialSection={settingsSection}
                     preferences={preferences}
+                    darkMode={darkMode}
                     biometry={biometry}
                     version={version}
                     updateStatus={updateStatus}
@@ -1110,10 +1197,10 @@ export function App() {
         returnFocus={entryMenu?.returnFocus}
         onClose={() => setEntryMenu(null)}
         onEdit={() => { handleVaultAction('edit-entry', menuTarget); setEntryMenu(null) }}
-        onCopyPassword={() => { copySecure(menuTarget.mdp, 'Mot de passe copié.'); setEntryMenu(null) }}
+        onCopyPassword={() => { copyStored(menuTarget); setEntryMenu(null) }}
         onCopyEmail={() => { copySecure(menuTarget.email, 'Identifiant copié.'); setEntryMenu(null) }}
         onShare={() => { handleVaultAction('select-entry', menuTarget); setShareTarget(menuTarget); setEntryMenu(null) }}
-        onDelete={() => deleteEntry(menuTarget)}
+        onDelete={() => { setEntryToDelete(menuTarget); setEntryMenu(null) }}
       />
       <CategoryContextMenu
         target={categoryMenu?.target}
@@ -1123,6 +1210,25 @@ export function App() {
         onRename={() => { setCategoryDialog({ type: 'rename', category: categoryMenu.target, value: categoryMenu.target }); setCategoryMenu(null) }}
         onDelete={() => { setCategoryDialog({ type: 'delete', category: categoryMenu.target }); setCategoryMenu(null) }}
       />
+      <Dialog
+        modal
+        open={Boolean(entryToDelete)}
+        title="Supprimer cet accès ?"
+        labelledBy="delete-entry-title"
+        description={`Êtes-vous sûr de vouloir supprimer « ${entryToDelete?.plateforme || 'cet accès'} » ? Il sera placé dans la corbeille.`}
+        onClose={() => setEntryToDelete(null)}
+        actions={<><button className="secondary-button" id="cancel-delete-entry" type="button" onClick={() => setEntryToDelete(null)}>Annuler</button><button className="danger-button" id="confirm-delete-entry" type="button" onClick={() => { const target = entryToDelete; setEntryToDelete(null); deleteEntry(target) }}>Supprimer</button></>}
+      />
+      <Dialog
+        modal
+        open={categoryDialog?.type === 'create'}
+        title="Nouvelle catégorie"
+        labelledBy="create-category-title"
+        onClose={() => setCategoryDialog(null)}
+        actions={<><button className="secondary-button" id="cancel-create-category" type="button" onClick={() => setCategoryDialog(null)}>Annuler</button><button className="primary-button" id="confirm-create-category" type="button" disabled={!categoryDialog?.value?.trim()} onClick={createCategory}>Créer</button></>}
+      >
+        <label className="dialog-field"><span>Nom de la catégorie</span><input id="create-category-input" placeholder="Ex. Travail" maxLength={60} value={categoryDialog?.value || ''} onChange={(event) => setCategoryDialog((current) => ({ ...current, value: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Enter') createCategory() }} autoFocus /></label>
+      </Dialog>
       <Dialog
         open={categoryDialog?.type === 'rename'}
         title="Renommer la catégorie"
@@ -1141,8 +1247,12 @@ export function App() {
         actions={<><button className="secondary-button" id="cancel-delete" type="button" onClick={() => setCategoryDialog(null)}>Annuler</button><button className="danger-button" id="confirm-delete" type="button" onClick={deleteCategory}>Supprimer</button></>}
       />
       <BackupDialog state={backupDialog} onClose={() => setBackupDialog(null)} onConfirm={confirmBackup} />
-      <ImportPreviewDialog entries={importPreview} onClose={() => setImportPreview([])} onConfirm={confirmBrowserImport} />
+      <ImportPreviewDialog entries={importPreview} onClose={() => {
+        if (importPreview[0]?.lot) tauri.invoke('annuler_import', { lot: importPreview[0].lot }).catch(() => {})
+        setImportPreview([])
+      }} onConfirm={confirmBrowserImport} />
       <ShareDialog
+        key={shareTarget?.reference}
         target={shareTarget}
         server={effectiveShareServer}
         official={!preferences.shareCustomServer}

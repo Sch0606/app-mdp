@@ -3,7 +3,7 @@
 //! fonctionne aussi sous Wayland. Sous Wayland, la position des champs n’est
 //! pas connue : la fenêtre de suggestions s’affiche alors au centre.
 
-use std::{collections::HashMap, sync::OnceLock, thread};
+use std::{collections::HashMap, thread, time::Duration};
 
 use zbus::{
     blocking::{connection::Builder, Connection, MessageIterator, Proxy},
@@ -26,6 +26,7 @@ const ROLE_TEXT: u32 = 61;
 const ROLE_ENTRY: u32 = 79;
 const STATE_DEFUNCT: u32 = 6;
 const STATE_EDITABLE: u32 = 7;
+const STATE_FOCUSED: u32 = 12;
 const STATE_SENSITIVE: u32 = 24;
 const STATE_READ_ONLY: u32 = 43;
 const COORD_TYPE_SCREEN: u32 = 0;
@@ -33,11 +34,10 @@ const COORD_TYPE_SCREEN: u32 = 0;
 /// Champ visé : nom de l’application sur le bus et chemin de l’objet.
 #[derive(Clone)]
 pub struct Target {
+    bus: Connection,
     bus_name: String,
     path: String,
 }
-
-static BUS: OnceLock<Connection> = OnceLock::new();
 
 pub fn needs_permission(_prompt: bool) -> bool {
     false
@@ -75,10 +75,6 @@ fn has_state(states: &[u32], state: u32) -> bool {
         .is_some_and(|word| word & (1 << (state % 32)) != 0)
 }
 
-fn states(bus: &Connection, target: &Target) -> zbus::Result<Vec<u32>> {
-    proxy(bus, target, ACCESSIBLE)?.call("GetState", &())
-}
-
 fn field_kind(bus: &Connection, target: &Target) -> Option<FieldKind> {
     let accessible = proxy(bus, target, ACCESSIBLE).ok()?;
     let role: u32 = accessible.call("GetRole", &()).ok()?;
@@ -86,7 +82,9 @@ fn field_kind(bus: &Connection, target: &Target) -> Option<FieldKind> {
         return None;
     }
     let states: Vec<u32> = accessible.call("GetState", &()).ok()?;
-    if !has_state(&states, STATE_EDITABLE)
+    if !has_state(&states, STATE_FOCUSED)
+        || has_state(&states, STATE_DEFUNCT)
+        || !has_state(&states, STATE_EDITABLE)
         || !has_state(&states, STATE_SENSITIVE)
         || has_state(&states, STATE_READ_ONLY)
     {
@@ -164,6 +162,7 @@ fn application_name(bus: &Connection, target: &Target) -> String {
         return String::new();
     };
     let root = Target {
+        bus: bus.clone(),
         bus_name,
         path: path.as_str().to_string(),
     };
@@ -193,7 +192,7 @@ fn register_focus_listener(bus: &Connection) {
 
 /// Première partie, commune à toutes les versions d’AT-SPI, d’un signal
 /// `StateChanged` : nature de l’état et nouvelle valeur.
-fn focus_gained(message: &zbus::Message) -> bool {
+fn focus_state(message: &zbus::Message) -> Option<bool> {
     let body = message.body();
     let parsed = body
         .deserialize::<(String, i32, i32, OwnedValue, HashMap<String, OwnedValue>)>()
@@ -202,84 +201,106 @@ fn focus_gained(message: &zbus::Message) -> bool {
             body.deserialize::<(String, i32, i32, OwnedValue, (String, OwnedObjectPath))>()
                 .map(|(kind, detail, ..)| (kind, detail))
         });
-    matches!(parsed, Ok((kind, 1)) if kind == "focused")
+    let (kind, detail) = parsed.ok()?;
+    (kind == "focused").then_some(detail == 1)
 }
 
 pub fn watch(
     is_enabled: Box<dyn Fn() -> bool + Send + Sync>,
     on_change: Box<dyn Fn(FocusChange) + Send + Sync>,
 ) {
-    thread::spawn(move || {
-        let bus = match accessibility_bus() {
-            Ok(bus) => BUS.get_or_init(|| bus),
-            Err(error) => {
-                eprintln!("Remplissage des applications indisponible : bus d’accessibilité introuvable ({error}).");
-                return;
-            }
-        };
-        register_focus_listener(bus);
-        let rule = MatchRule::builder()
-            .msg_type(MessageType::Signal)
-            .interface("org.a11y.atspi.Event.Object")
-            .and_then(|rule| rule.member("StateChanged"))
-            .map(|rule| rule.build());
-        let messages =
-            match rule.and_then(|rule| MessageIterator::for_match_rule(rule, bus, Some(64))) {
-                Ok(messages) => messages,
-                Err(error) => {
-                    eprintln!("Remplissage des applications indisponible : {error}.");
-                    return;
-                }
-            };
-        let own_pid = std::process::id();
-
-        for message in messages.flatten() {
-            if !is_enabled() || !focus_gained(&message) {
-                continue;
-            }
-            let header = message.header();
-            let (Some(sender), Some(path)) = (header.sender(), header.path()) else {
-                continue;
-            };
-            let target = Target {
-                bus_name: sender.to_string(),
-                path: path.to_string(),
-            };
-            let Some(pid) = pid_of(bus, &target.bus_name) else {
-                continue;
-            };
-            // Clave lui-même (clic dans la fenêtre de suggestions) : on garde
-            // la suggestion en cours.
-            if pid == own_pid {
-                continue;
-            }
-            let change = match field_kind(bus, &target) {
-                Some(kind) => FocusChange::Field(FocusedField {
-                    rect: field_rect(bus, &target),
-                    title: application_name(bus, &target),
-                    program: program_of(pid),
-                    root: pid as isize,
-                    target,
-                    kind,
-                }),
-                None => FocusChange::Elsewhere,
-            };
-            on_change(change);
+    thread::spawn(move || loop {
+        if !is_enabled() {
+            thread::sleep(Duration::from_secs(1));
+            continue;
         }
+        // Un redémarrage du bus ne doit pas obliger à relancer Clave.
+        let _ = listen(&is_enabled, &on_change);
+        on_change(FocusChange::Elsewhere);
+        thread::sleep(Duration::from_secs(2));
     });
 }
 
-/// Écrit la valeur dans le champ, s’il existe toujours et reste modifiable.
-pub fn fill(target: &Target, value: &str) -> Result<(), String> {
-    let bus = BUS
-        .get()
-        .ok_or_else(|| "Le bus d’accessibilité est indisponible.".to_string())?;
-    let states = states(bus, target).map_err(|_| "Le champ visé n’existe plus.".to_string())?;
-    if has_state(&states, STATE_DEFUNCT) || !has_state(&states, STATE_EDITABLE) {
-        return Err("Le champ visé n’est plus modifiable.".to_string());
+fn listen(is_enabled: &dyn Fn() -> bool, on_change: &dyn Fn(FocusChange)) -> zbus::Result<()> {
+    let bus = accessibility_bus()?;
+    let rule = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .interface("org.a11y.atspi.Event.Object")?
+        .member("StateChanged")?
+        .build();
+    let messages = MessageIterator::for_match_rule(rule, &bus, Some(64))?;
+    register_focus_listener(&bus);
+    let mut last: Option<Target> = None;
+    for message in messages {
+        let message = message?;
+        if !is_enabled() {
+            break;
+        }
+        let Some(gained) = focus_state(&message) else {
+            continue;
+        };
+        let header = message.header();
+        let (Some(sender), Some(path)) = (header.sender(), header.path()) else {
+            continue;
+        };
+        let target = Target {
+            bus: bus.clone(),
+            bus_name: sender.to_string(),
+            path: path.to_string(),
+        };
+        if !gained {
+            // Un signal de perte retardé ne ferme pas la suggestion suivante.
+            if last
+                .as_ref()
+                .is_some_and(|old| old.bus_name == target.bus_name && old.path == target.path)
+            {
+                last = None;
+                on_change(FocusChange::Elsewhere);
+            }
+            continue;
+        }
+        let Some(pid) = pid_of(&bus, &target.bus_name) else {
+            on_change(FocusChange::Elsewhere);
+            continue;
+        };
+        if pid == std::process::id() {
+            continue;
+        }
+        let program = program_of(pid);
+        let kind = if super::is_ignored_program(&program) {
+            None
+        } else {
+            field_kind(&bus, &target)
+        };
+        last = kind.map(|_| target.clone());
+        on_change(match kind {
+            Some(kind) => FocusChange::Field(FocusedField {
+                rect: field_rect(&bus, &target),
+                title: application_name(&bus, &target),
+                program,
+                root: pid as isize,
+                target,
+                kind,
+            }),
+            None => FocusChange::Elsewhere,
+        });
     }
-    let written: bool = proxy(bus, target, EDITABLE_TEXT)
-        .and_then(|editable| editable.call("SetTextContents", &(value,)))
+    Ok(())
+}
+
+pub fn fill(
+    target: &Target,
+    kind: FieldKind,
+    value: &str,
+    current: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let bus = &target.bus;
+    let editable = proxy(bus, target, EDITABLE_TEXT).map_err(|_| super::CHANGED.to_string())?;
+    if field_kind(bus, target) != Some(kind) || !current() {
+        return Err(super::CHANGED.to_string());
+    }
+    let written: bool = editable
+        .call("SetTextContents", &(value,))
         .map_err(|_| "Cette application n’accepte pas le remplissage automatique.".to_string())?;
     if written {
         Ok(())

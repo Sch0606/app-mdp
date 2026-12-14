@@ -1,17 +1,18 @@
 const tokenInput = document.querySelector('#token')
 const status = document.querySelector('#status')
 
-chrome.storage.local.get('pairingToken').then(({ pairingToken = '' }) => {
-  tokenInput.value = pairingToken
-})
+// Ne jamais réafficher le code déjà stocké.
+const secureStorage = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
+  .then(() => true, () => false)
 
 document.querySelector('#save').addEventListener('click', async () => {
   const pairingToken = tokenInput.value.trim()
-  if (!pairingToken) {
+  if (!await secureStorage || !/^[a-zA-Z0-9]{48}$/.test(pairingToken)) {
     status.className = 'error'
     status.textContent = 'Collez le code affiché dans Clave.'
     return
   }
+  tokenInput.value = ''
   await chrome.storage.local.set({ pairingToken })
   const response = await chrome.runtime.sendMessage({ type: 'status' })
   status.className = response?.ok ? 'success' : 'error'

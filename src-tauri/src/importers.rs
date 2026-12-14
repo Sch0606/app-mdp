@@ -184,7 +184,10 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
         let event = reader.read_event().map_err(|_| invalid())?;
         match event {
             Event::Start(start) => {
-                let name = String::from_utf8_lossy(start.name().as_ref()).into_owned();
+                if stack.len() >= 128 {
+                    return Err(invalid());
+                }
+                let name = start.name().as_ref().to_owned();
                 text_buffer.clear();
                 match name.as_str() {
                     "KeePassFile" => saw_root = true,
@@ -206,7 +209,7 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
             }
             Event::Empty(empty) => {
                 // `<Value/>` : champ présent mais vide.
-                if empty.name().as_ref() == b"Value" && history_depth == 0 {
+                if empty.name().as_ref() == "Value" && history_depth == 0 {
                     if let Some(entry) = current.as_mut() {
                         entry
                             .fields
@@ -215,23 +218,22 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
                 }
             }
             Event::Text(content) => {
-                text_buffer.push_str(&content.decode().map_err(|_| invalid())?);
+                text_buffer.push_str(content.as_ref());
             }
             Event::CData(content) => {
-                text_buffer.push_str(&String::from_utf8_lossy(content.as_ref()));
+                text_buffer.push_str(content.as_ref());
             }
             Event::GeneralRef(reference) => {
                 if let Some(character) = reference.resolve_char_ref().map_err(|_| invalid())? {
                     text_buffer.push(character);
                 } else {
-                    let name = reference.decode().map_err(|_| invalid())?;
-                    text_buffer.push_str(match name.as_ref() {
+                    text_buffer.push_str(match reference.as_ref() {
                         "amp" => "&",
                         "lt" => "<",
                         "gt" => ">",
                         "quot" => "\"",
                         "apos" => "'",
-                        _ => "",
+                        _ => return Err(invalid()),
                     });
                 }
             }
@@ -274,12 +276,13 @@ pub fn parse_keepass_xml(text: &str) -> Result<Vec<ImportCandidate>, String> {
                     _ => {}
                 }
             }
+            Event::DocType(_) => return Err(invalid()),
             Event::Eof => break,
             _ => {}
         }
     }
 
-    if !saw_root {
+    if !saw_root || !stack.is_empty() {
         return Err(invalid());
     }
 
@@ -347,7 +350,7 @@ pub fn parse_csv(csv_text: &str) -> Result<Vec<ImportCandidate>, String> {
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
-        .trim(csv::Trim::All)
+        .trim(csv::Trim::Headers)
         .from_reader(csv_text.as_bytes());
     let headers = reader.headers().map_err(|e| e.to_string())?.clone();
     let normalized_headers: Vec<String> = headers.iter().map(normalize_import_header).collect();
@@ -559,6 +562,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn csv_preserves_password_whitespace() {
+        let rows = parse_import_file("url,username,password\r\nhttps://a.fr, alice ,  a  \r\nhttps://b.fr,b,\"\t b, c \t\"\r\nhttps://c.fr,c,   ").unwrap();
+        assert_eq!(rows[0].entry.email, "alice");
+        assert_eq!(rows[0].entry.mdp, "  a  ");
+        assert_eq!(rows[1].entry.mdp, "\t b, c \t");
+        assert_eq!(rows[2].entry.mdp, "   ");
+    }
+
+    #[test]
     fn csv_accepts_french_chrome_headers_with_bom_and_semicolon() {
         let entries = parse_import_file(
             "\u{feff}nom;url;nom d'utilisateur;mot de passe\nGoogle;https://accounts.google.com;lea@example.fr;Secret-123!",
@@ -655,6 +667,18 @@ mod tests {
     fn bitwarden_encrypted_json_is_rejected() {
         let error = parse_import_file(r#"{ "encrypted": true, "items": [] }"#).unwrap_err();
         assert!(error.contains("chiffré"));
+    }
+
+    #[test]
+    fn rejects_incomplete_and_excessively_nested_xml() {
+        assert!(parse_keepass_xml("<KeePassFile><Group>").is_err());
+        assert!(parse_keepass_xml("<!DOCTYPE KeePassFile><KeePassFile></KeePassFile>").is_err());
+        let deep = format!(
+            "<KeePassFile>{}{}</KeePassFile>",
+            "<Group>".repeat(128),
+            "</Group>".repeat(128)
+        );
+        assert!(parse_keepass_xml(&deep).is_err());
     }
 
     #[test]

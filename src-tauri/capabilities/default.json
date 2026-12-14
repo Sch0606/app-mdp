@@ -4,14 +4,14 @@
   "description": "Permissions de la fenetre principale de Clave",
   "windows": ["main"],
   "permissions": [
-    "core:default",
-    "core:app:default",
+    "coffre-principal",
+    "core:app:allow-version",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:resources:allow-close",
     "updater:default",
     "process:allow-restart",
     "opener:allow-open-url",
-    "opener:allow-default-urls",
-    "clipboard-manager:allow-read-text",
-    "clipboard-manager:allow-write-text",
-    "clipboard-manager:allow-clear"
+    "opener:allow-default-urls"
   ]
 }

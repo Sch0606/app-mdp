@@ -65,10 +65,11 @@ export function createSecretStore({ now = Date.now } = {}) {
 }
 
 /** Limite simple par adresse IP sur une fenêtre glissante. */
-export function createRateLimiter({ limit, windowMs, now = Date.now }) {
+export function createRateLimiter({ limit, windowMs, now = Date.now, maxKeys = 10_000 }) {
   const hits = new Map()
   return {
     allow(key) {
+      if (!hits.has(key) && hits.size >= maxKeys) return false
       const current = now()
       const recent = (hits.get(key) || []).filter((time) => current - time < windowMs)
       if (recent.length >= limit) {
@@ -145,6 +146,7 @@ function clientAddress(request, trustProxy) {
 export function createShareServer({
   now = Date.now,
   trustProxy = false,
+  maxSecrets = 1024,
   createLimit = 30,
   revealLimit = 60,
   windowMs = 10 * 60 * 1000,
@@ -171,6 +173,8 @@ export function createShareServer({
         const body = await readJson(request)
         const problem = validateCreation(body)
         if (problem) return send(response, 400, { error: problem })
+        if (store.size >= maxSecrets) store.sweep()
+        if (store.size >= maxSecrets) return send(response, 503, { error: 'Le service de partage est saturé.' })
         const { id, expiresAt } = store.put(body.ciphertext, body.ttl)
         return send(response, 201, { id, expiresAt })
       }
@@ -204,6 +208,10 @@ export function createShareServer({
       if (!response.headersSent) send(response, error.status || 500, { error: error.status ? error.message : 'Erreur interne.' })
     }
   })
+
+  server.requestTimeout = 15_000
+  server.headersTimeout = 10_000
+  server.maxConnections = 512
 
   const sweeper = setInterval(() => {
     store.sweep()

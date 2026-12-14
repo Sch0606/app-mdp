@@ -5,7 +5,8 @@
 //! champ, avec les comptes enregistrés pour cette application. Le champ est
 //! repéré grâce à l’accessibilité du système :
 //!
-//! * Windows : MSAA (`windows.rs`), valeur tapée au clavier ;
+//! * Windows : UI Automation et MSAA (windows.rs), ou clic sur une zone
+//!   de saisie dessinée par l’application (windows_click.rs) ;
 //! * macOS : API d’accessibilité (`macos.rs`), avec la permission
 //!   « Accessibilité » de Réglages Système ;
 //! * Linux : AT-SPI sur D-Bus (`linux.rs`).
@@ -14,19 +15,26 @@
 //! Ce fichier rassemble la partie commune ; chaque module système se limite à
 //! observer le focus et à remplir le champ.
 //!
-//! La fenêtre de suggestions est préparée (cachée) dès que l’option est
-//! active, puis placée, affichée et masquée uniquement par les API de Tauri :
-//! piloter la fenêtre directement par le système désynchronisait son état et
-//! elle pouvait ne plus s’afficher ou ne plus se masquer.
+//! La vue des suggestions est préparée cachée dès l’activation. Tauri
+//! gère la fenêtre, sauf sur macOS où un NSPanel non activant accueille
+//! temporairement la vue pour préserver le focus de l’autre application.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
-use crate::autofill::{compact_name, normalized_host, site_key, AutofillAccount, AutofillRuntime};
+use crate::autofill::{AutofillAccount, AutofillRuntime};
 use crate::store::CategoryMap;
+
+#[cfg(any(test, target_os = "macos"))]
+mod macos_fields;
+#[cfg(target_os = "macos")]
+mod macos_panel;
+mod matching;
+use matching::{accounts_for_app, classify_field, display_name, is_ignored_program};
 
 #[cfg(target_os = "linux")]
 #[path = "linux.rs"]
@@ -54,15 +62,17 @@ const SUGGESTION_TTL: Duration = Duration::from_secs(120);
 
 /// Dimensions de la fenêtre de suggestions, en pixels logiques ; elles
 /// suivent la mise en page de `DesktopAutofillPopup.jsx`.
-const POPUP_WIDTH: f64 = 300.0;
-const POPUP_HEADER: f64 = 44.0;
-const POPUP_ROW: f64 = 48.0;
-const POPUP_PADDING: f64 = 10.0;
+const POPUP_WIDTH: f64 = 340.0;
+const POPUP_HEADER: f64 = 46.0;
+const POPUP_ROW: f64 = 56.0;
+const POPUP_MANUAL_ROW: f64 = 92.0;
+const POPUP_PADDING: f64 = 12.0;
 const POPUP_MAX_ROWS: usize = 4;
 const POPUP_GAP: f64 = 6.0;
 
-fn popup_height(rows: usize) -> f64 {
-    POPUP_HEADER + POPUP_ROW * rows.min(POPUP_MAX_ROWS) as f64 + POPUP_PADDING
+fn popup_height(rows: usize, manual: bool) -> f64 {
+    let row = if manual { POPUP_MANUAL_ROW } else { POPUP_ROW };
+    POPUP_HEADER + row * rows.clamp(1, POPUP_MAX_ROWS) as f64 + POPUP_PADDING
 }
 
 /// Rectangle à l’écran, dans l’unité du champ visé.
@@ -101,13 +111,36 @@ fn popup_origin(
 pub enum FieldKind {
     Username,
     Password,
+    /// Zone de texte sans type accessible. Le choix de la valeur est obligatoire.
+    Unverified,
+}
+
+/// La valeur choisie et la nature observée du champ restent distinctes.
+/// Un choix manuel ne peut jamais modifier un champ reconnu par le système.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FillValue {
+    Username,
+    Password,
+}
+
+impl FieldKind {
+    fn resolve(self, choice: Option<FillValue>) -> Result<FillValue, String> {
+        match (self, choice) {
+            (Self::Username, None) => Ok(FillValue::Username),
+            (Self::Password, None) => Ok(FillValue::Password),
+            (Self::Unverified, Some(value)) => Ok(value),
+            (Self::Unverified, None) => Err("Choisissez l’identifiant ou le mot de passe.".into()),
+            _ => Err(CHANGED.into()),
+        }
+    }
 }
 
 /// Position du champ à l’écran. `physical` : pixels de l’écran (Windows,
 /// Linux) ; sinon points logiques (macOS). La taille de la fenêtre de
 /// suggestions suit l’échelle de l’écran où elle s’affiche, jamais celle de
 /// l’application visée (souvent 100 % pour les applications anciennes).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct FieldRect {
     pub x: f64,
     pub y: f64,
@@ -142,259 +175,161 @@ pub(crate) enum FocusChange {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopSuggestion {
+    pub id: u32,
     pub app: String,
     pub field: FieldKind,
     pub locked: bool,
     pub accounts: Vec<AutofillAccount>,
 }
 
-#[derive(Clone)]
-struct Pending {
-    target: os::Target,
+struct Pending<T> {
+    target: T,
     root: isize,
+    rect: FieldRect,
     suggestion: DesktopSuggestion,
+    // Identité locale des accès proposés, jamais envoyée à la vue web.
+    versions: Vec<EntryVersion>,
+    at: Instant,
+    filling: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct EntryVersion {
+    site: String,
+    created: u64,
+    updated: u64,
+}
+
+impl From<&crate::store::PasswordEntry> for EntryVersion {
+    fn from(entry: &crate::store::PasswordEntry) -> Self {
+        Self {
+            site: entry.site.clone(),
+            created: entry.created_at,
+            updated: entry.updated_at,
+        }
+    }
+}
+
+struct Selection<T> {
+    target: T,
+    field: FieldKind,
+    value: FillValue,
+    account: AutofillAccount,
+    version: EntryVersion,
+}
+
+struct LastChoice {
+    root: isize,
+    account: AutofillAccount,
     at: Instant,
 }
 
-/// État partagé entre l’observateur de focus et les commandes Tauri.
-#[derive(Default)]
-pub struct DesktopAutofill {
-    pending: Mutex<Option<Pending>>,
-    /// Dernier compte choisi dans une fenêtre : proposé en premier pour le
-    /// champ suivant (identifiant puis mot de passe).
-    last_choice: Mutex<Option<(isize, String, usize)>>,
+/// Une génération par changement de focus. Une lecture lente du coffre,
+/// un clic ou une réponse tardive ne s’appliquent qu’à cette génération.
+struct Session<T> {
+    revision: u32,
+    pending: Option<Pending<T>>,
+    last_choice: Option<LastChoice>,
 }
+
+impl<T> Default for Session<T> {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            pending: None,
+            last_choice: None,
+        }
+    }
+}
+
+impl<T: Clone> Session<T> {
+    fn invalidate(&mut self) -> u32 {
+        self.revision = self.revision.wrapping_add(1);
+        self.pending = None;
+        self.revision
+    }
+
+    fn current(&self, id: u32) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.suggestion.id == id && p.at.elapsed() < SUGGESTION_TTL)
+    }
+
+    fn begin_fill(
+        &mut self,
+        id: u32,
+        category: &str,
+        index: usize,
+        choice: Option<FillValue>,
+    ) -> Result<Selection<T>, String> {
+        let pending = self
+            .pending
+            .as_mut()
+            .filter(|p| p.suggestion.id == id)
+            .ok_or_else(|| EXPIRED.to_string())?;
+        if pending.at.elapsed() >= SUGGESTION_TTL || pending.suggestion.locked || pending.filling {
+            return Err(EXPIRED.to_string());
+        }
+        let (account, version) = pending
+            .suggestion
+            .accounts
+            .iter()
+            .zip(&pending.versions)
+            .find(|(a, _)| a.category == category && a.index == index)
+            .ok_or_else(|| "Ce compte ne figure pas parmi les suggestions.".to_string())?;
+        let field = pending.suggestion.field;
+        let value = field.resolve(choice)?;
+        if value == FillValue::Username && account.username.trim().is_empty() {
+            return Err("Ce compte n’a pas d’identifiant.".into());
+        }
+        pending.filling = true;
+        Ok(Selection {
+            target: pending.target.clone(),
+            field,
+            value,
+            account: account.clone(),
+            version: version.clone(),
+        })
+    }
+
+    fn finish_fill(&mut self, id: u32, selection: Selection<T>, success: bool) -> bool {
+        let Some(pending) = self.pending.as_mut().filter(|p| p.suggestion.id == id) else {
+            return false;
+        };
+        if !success {
+            pending.filling = false;
+            return false;
+        }
+        self.last_choice = (selection.value == FillValue::Username).then(|| LastChoice {
+            root: pending.root,
+            account: selection.account,
+            at: Instant::now(),
+        });
+        self.invalidate();
+        true
+    }
+}
+
+const EXPIRED: &str = "Suggestion expirée. Sélectionnez de nouveau le champ.";
+const CHANGED: &str = "Le champ a changé. Sélectionnez-le de nouveau.";
+
+#[derive(Default)]
+pub struct DesktopAutofill(Mutex<Session<os::Target>>);
 
 impl DesktopAutofill {
     pub fn suggestion(&self) -> Option<DesktopSuggestion> {
-        self.pending
-            .lock()
-            .ok()?
-            .as_ref()
-            .map(|pending| pending.suggestion.clone())
-    }
-
-    pub fn clear(&self) {
-        if let Ok(mut pending) = self.pending.lock() {
-            *pending = None;
-        }
+        let session = self.0.lock().ok()?;
+        let pending = session.pending.as_ref()?;
+        session
+            .current(pending.suggestion.id)
+            .then(|| pending.suggestion.clone())
     }
 }
 
-/// Programmes dont les champs sont déjà gérés par l’extension, qui ne
-/// désignent pas une application précise ou qui demandent le mot de passe du
-/// système (jamais rempli par Clave).
-const IGNORED_PROGRAMS: &[&str] = &[
-    // Navigateurs
-    "chrome",
-    "msedge",
-    "firefox",
-    "brave",
-    "opera",
-    "opera_gx",
-    "vivaldi",
-    "arc",
-    "iexplore",
-    "librewolf",
-    "waterfox",
-    "chromium",
-    "thorium",
-    "safari",
-    "google chrome",
-    "microsoft edge",
-    "brave browser",
-    "orion",
-    "zen",
-    "zen browser",
-    "firefox developer edition",
-    "google-chrome",
-    "chromium-browser",
-    "brave-browser",
-    "epiphany",
-    "falkon",
-    "konqueror",
-    "firefox-esr",
-    "floorp",
-    // Clave
-    "clave",
-    // Interface et invites d’authentification du système
-    "explorer",
-    "searchhost",
-    "startmenuexperiencehost",
-    "shellexperiencehost",
-    "lockapp",
-    "credentialuibroker",
-    "consent",
-    "logonui",
-    "loginwindow",
-    "systemuiserver",
-    "securityagent",
-    "coreautha",
-    "universalaccessauthwarn",
-    "gnome-shell",
-    "plasmashell",
-    "gcr-prompter",
-    "pinentry",
-    "pinentry-gnome3",
-    "pinentry-qt",
-    "polkit-gnome-authentication-agent-1",
-    "polkit-kde-authentication-agent-1",
-    "ksecretd",
-    "kwalletd5",
-    "kwalletd6",
-];
-
-/// Noms de programme trop génériques pour retrouver un compte : seul le titre
-/// de la fenêtre compte alors.
-const GENERIC_PROGRAMS: &[&str] = &[
-    "applicationframehost",
-    "java",
-    "javaw",
-    "python",
-    "pythonw",
-    "python3",
-    "electron",
-    "dotnet",
-    "msedgewebview2",
-    "rundll32",
-    "dllhost",
-    "launcher",
-    "app",
-    "client",
-    "setup",
-    "node",
-    "bwrap",
-    "wine",
-    "wine64preloader",
-    "mono",
-    "gjs",
-    "flatpakspawn",
-];
-
-pub fn is_ignored_program(program: &str) -> bool {
-    IGNORED_PROGRAMS.contains(&program.trim().to_lowercase().as_str())
-}
-
-const USERNAME_HINTS: &[&str] = &[
-    "mail",
-    "courriel",
-    "identifiant",
-    "utilisateur",
-    "user",
-    "login",
-    "pseudo",
-    "compte",
-    "account",
-    "sign in",
-    "connexion",
-];
-
-/// Nature du champ qui reçoit le focus, d’après son nom accessible et son
-/// état « protégé » (champ masqué).
-pub fn classify_field(name: &str, protected: bool) -> Option<FieldKind> {
-    if protected {
-        return Some(FieldKind::Password);
-    }
-    let name = name.to_lowercase();
-    if name.contains("mot de passe") || name.contains("password") {
-        return Some(FieldKind::Password);
-    }
-    USERNAME_HINTS
-        .iter()
-        .any(|hint| name.contains(hint))
-        .then_some(FieldKind::Username)
-}
-
-/// Nom d’application affiché dans les suggestions.
-pub fn display_name(program: &str, title: &str) -> String {
-    let title = title.trim();
-    if !title.is_empty() && title.chars().count() <= 40 {
-        return title.to_string();
-    }
-    let mut chars = program.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => "cette application".to_string(),
-    }
-}
-
-/// Clés comparables d’une entrée du coffre : son nom et le nom de son site.
-fn entry_keys(plateforme: &str, site: &str) -> Vec<String> {
-    let mut keys = vec![compact_name(plateforme)];
-    if let Ok(host) = normalized_host(site) {
-        let domain = site_key(&host).unwrap_or(host);
-        keys.push(compact_name(domain.split('.').next().unwrap_or_default()));
-    }
-    keys.retain(|key| key.len() >= 4);
-    keys.dedup();
-    keys
-}
-
-/// Comptes du coffre qui correspondent à une application, du plus sûr au
-/// moins sûr : le nom du programme d’abord (`Discord.exe` ↔ « Discord »),
-/// puis le titre de la fenêtre (« Connexion à Steam » ↔ « Steam »).
-pub fn accounts_for_app(
-    categories: &CategoryMap,
-    program: &str,
-    title: &str,
-) -> Vec<AutofillAccount> {
-    let program = compact_name(program);
-    let program = if GENERIC_PROGRAMS.contains(&program.as_str()) {
-        String::new()
-    } else {
-        program
-    };
-    let title = compact_name(title);
-    let mut matches = Vec::new();
-
-    for (category, entries) in categories {
-        for (index, entry) in entries.iter().enumerate() {
-            if entry.mdp.is_empty() {
-                continue;
-            }
-            let score = entry_keys(&entry.plateforme, &entry.site)
-                .iter()
-                .map(|key| {
-                    if !program.is_empty()
-                        && (program.contains(key.as_str())
-                            || (program.len() >= 4 && key.contains(program.as_str())))
-                    {
-                        2
-                    } else if title.contains(key.as_str()) {
-                        1
-                    } else {
-                        0
-                    }
-                })
-                .max()
-                .unwrap_or(0);
-            if score > 0 {
-                matches.push((
-                    score,
-                    AutofillAccount {
-                        category: category.clone(),
-                        index,
-                        label: entry.plateforme.clone(),
-                        username: entry.email.clone(),
-                    },
-                ));
-            }
-        }
-    }
-
-    matches.sort_by(|left, right| right.0.cmp(&left.0));
-    matches.into_iter().map(|(_, account)| account).collect()
-}
-
-/// Met en tête le compte choisi juste avant dans la même fenêtre.
-fn prefer_last_choice(accounts: &mut [AutofillAccount], choice: Option<&(String, usize)>) {
-    if let Some((category, index)) = choice {
-        if let Some(position) = accounts
-            .iter()
-            .position(|account| &account.category == category && account.index == *index)
-        {
-            accounts[..=position].rotate_right(1);
-        }
+/// Un changement d’ordre ou d’identité dans le coffre annule la préférence.
+fn prefer_last_choice(accounts: &mut [AutofillAccount], choice: &AutofillAccount) {
+    if let Some(position) = accounts.iter().position(|account| account == choice) {
+        accounts[..=position].rotate_right(1);
     }
 }
 
@@ -405,85 +340,161 @@ pub fn needs_permission(prompt: bool) -> bool {
     os::needs_permission(prompt)
 }
 
-/// Lance l’observateur de focus du système.
+/// N’installe l’observateur qu’à la première activation, y compris si le
+/// réglage a été restauré au démarrage.
 pub fn start(app: AppHandle) {
-    if !SUPPORTED {
+    static STARTED: OnceLock<()> = OnceLock::new();
+    if !app.state::<AutofillRuntime>().desktop_enabled() || STARTED.set(()).is_err() {
         return;
     }
-    if app.state::<AutofillRuntime>().desktop_enabled() {
-        prepare_popup(&app);
-    }
+    prepare_popup(&app);
+    let timer = app.clone();
+    thread::spawn(move || loop {
+        thread::sleep(Duration::from_secs(1));
+        let state = timer.state::<DesktopAutofill>();
+        let Ok(mut session) = state.0.lock() else {
+            return;
+        };
+        if session
+            .last_choice
+            .as_ref()
+            .is_some_and(|c| c.at.elapsed() >= SUGGESTION_TTL)
+        {
+            session.last_choice = None;
+        }
+        if session
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.at.elapsed() >= SUGGESTION_TTL)
+        {
+            session.invalidate();
+            drop(session);
+            sync_popup(&timer);
+        }
+    });
     let watched = app.clone();
     os::watch(
+        #[cfg(target_os = "macos")]
+        app.clone(),
         Box::new(move || watched.state::<AutofillRuntime>().desktop_enabled()),
         Box::new(move |change| on_focus(&app, change)),
     );
 }
 
 fn on_focus(app: &AppHandle, change: FocusChange) {
+    let state = app.state::<DesktopAutofill>();
+    let revision = {
+        let Ok(mut session) = state.0.lock() else {
+            return;
+        };
+        let visible = session.pending.is_some();
+        let revision = session.invalidate();
+        drop(session);
+        if visible {
+            sync_popup(app);
+        }
+        revision
+    };
     let FocusChange::Field(field) = change else {
-        hide_popup(app);
         return;
     };
     let runtime = app.state::<AutofillRuntime>();
     if !runtime.desktop_enabled() || is_ignored_program(&field.program) {
-        hide_popup(app);
         return;
     }
-    let state = app.state::<DesktopAutofill>();
-    let loaded = runtime
-        .store()
-        .lock()
-        .ok()
-        .and_then(|store| store.load().ok());
-    let (locked, mut accounts) = match loaded {
-        Some(categories) => (
-            false,
-            accounts_for_app(&categories, &field.program, &field.title),
-        ),
-        None => (true, Vec::new()),
+    let loaded = match runtime.store().lock() {
+        Ok(store) => store.load(),
+        Err(_) => return,
     };
-    // Coffre verrouillé : on ne le signale que sur un champ mot de passe,
-    // pour ne pas déranger dans chaque champ e-mail.
-    if (locked && field.kind != FieldKind::Password) || (!locked && accounts.is_empty()) {
-        hide_popup(app);
+    let login = matching::login_context(&field.program, &field.title);
+    let (locked, categories) = match loaded {
+        Ok(categories) => (false, categories),
+        Err(crate::store::StoreError::Locked) if field.kind != FieldKind::Unverified || login => {
+            (true, CategoryMap::new())
+        }
+        Err(_) => return,
+    };
+    let categories = crate::vault_view::Scoped(categories);
+    let mut accounts = accounts_for_app(&categories, &field.program, &field.title, field.kind);
+    if !locked && accounts.is_empty() && !login {
         return;
     }
-    let choice = state
-        .last_choice
-        .lock()
-        .ok()
-        .and_then(|choice| choice.clone())
-        .filter(|(root, _, _)| *root == field.root)
-        .map(|(_, category, index)| (category, index));
-    prefer_last_choice(&mut accounts, choice.as_ref());
+    if app.get_webview_window(POPUP_LABEL).is_none()
+        && (!runtime.desktop_enabled() || prepare_popup(app).is_none())
+    {
+        return;
+    }
 
-    let suggestion = DesktopSuggestion {
-        app: display_name(&field.program, &field.title),
-        field: field.kind,
-        locked,
-        accounts,
-    };
-    let rows = if suggestion.locked {
-        1
-    } else {
-        suggestion.accounts.len()
-    };
-    if let Ok(mut pending) = state.pending.lock() {
-        *pending = Some(Pending {
-            target: field.target,
-            root: field.root,
-            suggestion: suggestion.clone(),
-            at: Instant::now(),
-        });
-    }
-    let Some(window) = prepare_popup(app) else {
+    let Ok(mut session) = state.0.lock() else {
         return;
     };
-    // Contenu d’abord, puis position et affichage : jamais d’ancienne
-    // suggestion à l’écran.
-    let _ = app.emit_to(POPUP_LABEL, SUGGESTION_EVENT, Some(suggestion));
-    place_popup(&window, &field.rect, rows);
+    if session.revision != revision || !runtime.desktop_enabled() {
+        return;
+    }
+    if matches!(field.kind, FieldKind::Password | FieldKind::Unverified) {
+        if let Some(choice) = &session.last_choice {
+            if choice.root == field.root && choice.at.elapsed() < SUGGESTION_TTL {
+                prefer_last_choice(&mut accounts, &choice.account);
+            }
+        }
+    }
+    let versions = accounts
+        .iter()
+        .map(|account| EntryVersion::from(&categories[&account.category][account.index]))
+        .collect();
+    drop(categories);
+    session.pending = Some(Pending {
+        target: field.target,
+        root: field.root,
+        rect: field.rect,
+        suggestion: DesktopSuggestion {
+            id: revision,
+            app: display_name(&field.program, &field.title),
+            field: field.kind,
+            locked,
+            accounts,
+        },
+        versions,
+        at: Instant::now(),
+        filling: false,
+    });
+    drop(session);
+    sync_popup(app);
+}
+
+/// Sérialise l’affichage sur le fil de la fenêtre. Une tâche déjà en file
+/// relit l’état courant, y compris si le coffre vient de se verrouiller.
+fn sync_popup(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window(POPUP_LABEL) else {
+            #[cfg(target_os = "macos")]
+            macos_panel::hide();
+            return;
+        };
+        let state = handle.state::<DesktopAutofill>();
+        let current = state.0.lock().ok().and_then(|session| {
+            let pending = session.pending.as_ref()?;
+            Some((pending.suggestion.clone(), pending.rect))
+        });
+        if let Some((suggestion, rect)) = current {
+            let manual = suggestion.field == FieldKind::Unverified
+                && !suggestion.locked
+                && !suggestion.accounts.is_empty();
+            let height = popup_height(suggestion.accounts.len(), manual);
+            let _ = window.emit_to(POPUP_LABEL, SUGGESTION_EVENT, suggestion);
+            #[cfg(target_os = "macos")]
+            macos_panel::show(&window, rect, height);
+            #[cfg(not(target_os = "macos"))]
+            place_popup(&window, &rect, height);
+        } else {
+            #[cfg(target_os = "macos")]
+            macos_panel::hide();
+            #[cfg(not(target_os = "macos"))]
+            let _ = window.hide();
+            let _ = window.emit_to(POPUP_LABEL, SUGGESTION_EVENT, None::<DesktopSuggestion>);
+        }
+    });
 }
 
 /// Fenêtre de suggestions, préparée cachée dès que l’option est active, pour
@@ -510,7 +521,9 @@ pub fn prepare_popup(app: &AppHandle) -> Option<WebviewWindow> {
     .focused(false)
     .focusable(false)
     .shadow(true)
-    .inner_size(POPUP_WIDTH, popup_height(1));
+    .inner_size(POPUP_WIDTH, popup_height(1, false));
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(true);
     // Sous Windows, une vue web créée cachée reste dessinée (rectangle blanc)
     // tant qu’elle n’a jamais été affichée. Elle naît donc dans le coin
     // inférieur droit de l’écran principal (tao refuse une position hors
@@ -554,7 +567,7 @@ fn screen_corner(app: &AppHandle) -> Option<(f64, f64)> {
 
 /// Ferme la fenêtre de suggestions quand l’option est désactivée.
 pub fn close_popup(app: &AppHandle) {
-    app.state::<DesktopAutofill>().clear();
+    reset(app);
     if let Some(window) = app.get_webview_window(POPUP_LABEL) {
         let _ = window.destroy();
     }
@@ -563,10 +576,10 @@ pub fn close_popup(app: &AppHandle) {
 /// Place la fenêtre sous le champ, dans l’écran qui le contient, puis
 /// l’affiche sans l’activer. Sans position connue (certaines sessions
 /// Wayland), elle s’affiche au centre de l’écran.
-fn place_popup(window: &WebviewWindow, rect: &FieldRect, rows: usize) {
+#[cfg(not(target_os = "macos"))]
+fn place_popup(window: &WebviewWindow, rect: &FieldRect, height: f64) {
     use tauri::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 
-    let height = popup_height(rows);
     if rect.width <= 0.0 || rect.height <= 0.0 {
         let _ = window.set_size(LogicalSize::new(POPUP_WIDTH, height));
         let _ = window.center();
@@ -615,67 +628,109 @@ fn place_popup(window: &WebviewWindow, rect: &FieldRect, rows: usize) {
     let _ = window.show();
 }
 
-pub fn hide_popup(app: &AppHandle) {
-    app.state::<DesktopAutofill>().clear();
-    if let Some(window) = app.get_webview_window(POPUP_LABEL) {
-        if window.is_visible().unwrap_or(false) {
-            let _ = window.hide();
-            let _ = app.emit_to(POPUP_LABEL, SUGGESTION_EVENT, None::<DesktopSuggestion>);
+/// À la fermeture du coffre, oublier aussi le compte choisi à l’étape précédente.
+pub fn reset(app: &AppHandle) {
+    let state = app.state::<DesktopAutofill>();
+    if let Ok(mut session) = state.0.lock() {
+        session.invalidate();
+        session.last_choice = None;
+    }
+    sync_popup(app);
+}
+
+pub fn dismiss(app: &AppHandle, id: u32) -> bool {
+    let state = app.state::<DesktopAutofill>();
+    let Ok(mut session) = state.0.lock() else {
+        return false;
+    };
+    if session.revision != id || session.pending.is_none() {
+        return false;
+    }
+    session.invalidate();
+    drop(session);
+    sync_popup(app);
+    true
+}
+
+fn selected_value<'a>(
+    categories: &'a CategoryMap,
+    account: &AutofillAccount,
+    version: &EntryVersion,
+    value: FillValue,
+) -> Result<&'a str, String> {
+    let entry = categories
+        .get(&account.category)
+        .and_then(|entries| entries.get(account.index))
+        .filter(|entry| {
+            entry.plateforme == account.label
+                && entry.email == account.username
+                && &EntryVersion::from(*entry) == version
+                && !entry.mdp.is_empty()
+        })
+        .ok_or_else(|| "Ce compte a changé. Sélectionnez de nouveau le champ.".to_string())?;
+    match value {
+        FillValue::Username if entry.email.trim().is_empty() => {
+            Err("Ce compte n’a pas d’identifiant.".to_string())
         }
+        FillValue::Username => Ok(&entry.email),
+        FillValue::Password => Ok(&entry.mdp),
     }
 }
 
-/// Remplit le champ qui a reçu la suggestion avec l’identifiant ou le mot
-/// de passe du compte choisi.
-pub fn fill(app: &AppHandle, category: &str, index: usize) -> Result<(), String> {
-    if !SUPPORTED {
-        return Err(
-            "Le remplissage des applications n’est pas disponible sur ce système.".to_string(),
-        );
-    }
+/// Réserve le clic une seule fois. Ni le verrou du coffre ni celui de la
+/// session ne sont conservés pendant les appels d’accessibilité.
+pub fn fill(
+    app: &AppHandle,
+    id: u32,
+    category: &str,
+    index: usize,
+    choice: Option<FillValue>,
+) -> Result<(), String> {
     let state = app.state::<DesktopAutofill>();
-    let pending = state
-        .pending
-        .lock()
-        .map_err(|_| "Suggestion indisponible.".to_string())?
-        .clone()
-        .filter(|pending| pending.at.elapsed() < SUGGESTION_TTL)
-        .ok_or_else(|| {
-            "Cette suggestion a expiré. Cliquez de nouveau dans le champ.".to_string()
-        })?;
-    if !pending
-        .suggestion
-        .accounts
-        .iter()
-        .any(|account| account.category == category && account.index == index)
-    {
-        return Err("Ce compte n’a pas été proposé pour cette application.".to_string());
+    let runtime = app.state::<AutofillRuntime>();
+    if !runtime.desktop_enabled() {
+        return Err(EXPIRED.to_string());
     }
-    let entry = app
-        .state::<AutofillRuntime>()
-        .store()
+    let selection = state
+        .0
         .lock()
-        .map_err(|_| "Coffre indisponible.".to_string())?
-        .load()
-        .map_err(|_| "Déverrouillez Clave pour remplir ce champ.".to_string())?
-        .get(category)
-        .and_then(|entries| entries.get(index))
-        .cloned()
-        .ok_or_else(|| "Compte introuvable.".to_string())?;
+        .map_err(|_| EXPIRED.to_string())?
+        .begin_fill(id, category, index, choice)?;
+    let result = (|| {
+        let categories = runtime
+            .store()
+            .lock()
+            .map_err(|_| "Coffre indisponible.".to_string())?
+            .load()
+            .map_err(|_| "Déverrouillez Clave pour remplir ce champ.".to_string())?;
+        // Un fournisseur d’accessibilité lent ne doit pas retenir toute
+        // la copie déchiffrée du coffre.
+        let categories = crate::vault_view::Scoped(categories);
+        let value = zeroize::Zeroizing::new(selected_value(
+            &categories,
+            &selection.account,
+            &selection.version,
+            selection.value,
+        )?
+        .to_owned());
+        drop(categories);
+        let current =
+            || runtime.desktop_enabled() && state.0.lock().is_ok_and(|session| session.current(id));
+        if !current() {
+            return Err(EXPIRED.to_string());
+        }
+        os::fill(&selection.target, selection.field, &value, &current)
+    })();
 
-    hide_popup(app);
-    let value = match pending.suggestion.field {
-        FieldKind::Username => &entry.email,
-        FieldKind::Password => &entry.mdp,
-    };
-    os::fill(&pending.target, value)?;
-    if let Ok(mut choice) = state.last_choice.lock() {
-        *choice = match pending.suggestion.field {
-            FieldKind::Username => Some((pending.root, category.to_string(), index)),
-            FieldKind::Password => None,
-        };
+    let hide = state
+        .0
+        .lock()
+        .map_err(|_| EXPIRED.to_string())?
+        .finish_fill(id, selection, result.is_ok());
+    if hide {
+        sync_popup(app);
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]
@@ -717,10 +772,7 @@ mod tests {
     #[test]
     fn classifies_password_and_username_fields() {
         assert_eq!(classify_field("", true), Some(FieldKind::Password));
-        assert_eq!(
-            classify_field("Mot de passe", false),
-            Some(FieldKind::Password)
-        );
+        assert_eq!(classify_field("Mot de passe", false), None);
         assert_eq!(
             classify_field("Adresse e-mail", false),
             Some(FieldKind::Username)
@@ -734,26 +786,306 @@ mod tests {
     }
 
     #[test]
-    fn matches_accounts_by_program_name() {
-        let accounts = accounts_for_app(&vault(), "Discord", "Discord");
+    fn never_puts_passwords_in_visible_or_unrelated_fields() {
+        for label in [
+            "Password",
+            "Login password",
+            "Rechercher un utilisateur",
+            "Search by email",
+            "Mailing list",
+        ] {
+            assert_eq!(classify_field(label, false), None, "{label}");
+        }
+        for label in [
+            "PIN",
+            "OTP",
+            "Code de vérification",
+            "One-time code",
+            "NewPassword",
+            "Confirmer le mot de passe",
+        ] {
+            assert_eq!(classify_field(label, true), None, "{label}");
+        }
+        assert_eq!(
+            classify_field("CurrentPassword", true),
+            Some(FieldKind::Password)
+        );
+        assert_eq!(
+            classify_field("UserNameInput", false),
+            Some(FieldKind::Username)
+        );
+    }
+
+    #[test]
+    fn partial_names_and_arbitrary_window_titles_do_not_match() {
+        for (program, title) in [
+            ("notepad", "Steam"),
+            ("SteamTools", "Steam"),
+            ("FakeDiscord", "Connexion"),
+            ("javaw", "Steampunk"),
+            ("chrome.exe", "Discord"),
+            ("", "Steam"),
+        ] {
+            assert!(
+                accounts_for_app(&vault(), program, title, FieldKind::Password).is_empty(),
+                "{program}"
+            );
+        }
+        let accounts = accounts_for_app(&vault(), "Discord.exe", "Connexion", FieldKind::Password);
         assert_eq!(labels(&accounts), vec!["Discord"]);
-        let accounts = accounts_for_app(&vault(), "EpicGamesLauncher", "");
+    }
+
+    #[test]
+    fn drawn_fields_offer_matching_accounts_including_password_only_entries() {
+        let mut categories = vault();
+        let entries = categories.get_mut("Jeux").unwrap();
+        entries.push(entry("Epic Game Launcher", "", "  ", "autre"));
+        entries.push(entry(
+            "Personnel",
+            "https://accounts.epicgames.com",
+            "perso",
+            "autre",
+        ));
+        entries.push(entry("Epic Games - Pro", "", "pro", "autre"));
+        entries.push(entry("Epicure", "", "test", "autre"));
+        for program in ["EpicGamesLauncher.exe", "EpicWebHelper", "EpicGameLauncher"] {
+            let accounts = accounts_for_app(&categories, program, "", FieldKind::Unverified);
+            assert_eq!(
+                labels(&accounts),
+                vec![
+                    "Epic Games",
+                    "Epic Game Launcher",
+                    "Personnel",
+                    "Epic Games - Pro"
+                ]
+            );
+            assert_eq!(display_name(program, ""), "Epic Games");
+            let account = &accounts[1];
+            let version = EntryVersion::from(&categories[&account.category][account.index]);
+            assert!(selected_value(&categories, account, &version, FillValue::Username).is_err());
+            assert_eq!(
+                selected_value(&categories, account, &version, FillValue::Password).unwrap(),
+                "autre"
+            );
+        }
+        for program in ["notepad", "chrome", "electron", "EpicGamesTools"] {
+            assert!(
+                accounts_for_app(&categories, program, "Epic Games", FieldKind::Unverified)
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn launcher_and_helper_names_recognize_whole_words_only() {
+        let mut categories = vault();
+        let entries = categories.get_mut("Jeux").unwrap();
+        entries.push(entry("Riot Games", "", "riot", "autre"));
+        entries.push(entry("Studio Plus - Pro", "", "studio", "autre"));
+        entries.push(entry("Studio Plusieurs", "", "faux", "autre"));
+        for (program, expected) in [
+            ("RiotClientServices", "Riot Games"),
+            ("StudioPlusDesktop", "Studio Plus - Pro"),
+            ("SteamWebHelper", "Steam"),
+        ] {
+            let accounts = accounts_for_app(&categories, program, "", FieldKind::Unverified);
+            assert_eq!(labels(&accounts), vec![expected]);
+        }
+        assert!(matching::login_context("EpicGamesLauncher.exe", ""));
+        assert!(matching::login_context("Autre", "Connexion au service"));
+        assert!(!matching::login_context("Notepad", "Reconnexion.txt"));
+    }
+
+    #[test]
+    fn username_suggestions_exclude_missing_values_and_prefer_favorites() {
+        let mut categories = vault();
+        let entries = categories.get_mut("Jeux").unwrap();
+        entries.push(entry("Compte local", "https://discord.com", "  ", "autre"));
+        entries.push(PasswordEntry {
+            favorite: true,
+            ..entry("Studio", "https://discord.com", "studio", "test")
+        });
+        let usernames = accounts_for_app(&categories, "Discord", "", FieldKind::Username);
+        assert_eq!(labels(&usernames), vec!["Studio", "Discord"]);
+        let passwords = accounts_for_app(&categories, "Discord", "", FieldKind::Password);
+        assert_eq!(
+            labels(&passwords),
+            vec!["Studio", "Discord", "Compte local"]
+        );
+    }
+
+    fn session_for(id: u32) -> Session<()> {
+        let categories = vault();
+        Session {
+            revision: id,
+            last_choice: None,
+            pending: Some(Pending {
+                target: (),
+                root: 42,
+                rect: FieldRect::default(),
+                suggestion: DesktopSuggestion {
+                    id,
+                    app: "Discord".into(),
+                    field: FieldKind::Username,
+                    locked: false,
+                    accounts: accounts_for_app(&categories, "Discord", "", FieldKind::Username),
+                },
+                versions: vec![EntryVersion::from(&categories["Jeux"][2])],
+                at: Instant::now(),
+                filling: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn drawn_field_requires_a_fresh_choice_for_each_step() {
+        let categories = vault();
+        let step = |id| {
+            let mut session = session_for(id);
+            let pending = session.pending.as_mut().unwrap();
+            pending.suggestion.field = FieldKind::Unverified;
+            pending.suggestion.app = "Epic Games".into();
+            pending.suggestion.accounts =
+                accounts_for_app(&categories, "EpicGamesLauncher", "", FieldKind::Unverified);
+            pending.versions = vec![EntryVersion::from(&categories["Jeux"][1])];
+            session
+        };
+        let mut session = step(1);
+        assert!(session.begin_fill(1, "Jeux", 1, None).is_err());
+        let first = session
+            .begin_fill(1, "Jeux", 1, Some(FillValue::Username))
+            .unwrap();
+        assert_eq!(
+            selected_value(&categories, &first.account, &first.version, first.value).unwrap(),
+            "epic@exemple.fr"
+        );
+        assert!(session
+            .begin_fill(1, "Jeux", 1, Some(FillValue::Password))
+            .is_err());
+
+        assert!(session.finish_fill(1, first, true));
+        assert!(session.last_choice.is_some());
+        let mut second = step(2);
+        second.last_choice = session.last_choice;
+        assert!(second
+            .begin_fill(1, "Jeux", 1, Some(FillValue::Password))
+            .is_err());
+        assert!(second.begin_fill(2, "Jeux", 1, None).is_err());
+        let password = second
+            .begin_fill(2, "Jeux", 1, Some(FillValue::Password))
+            .unwrap();
+        assert_eq!(password.field, FieldKind::Unverified);
+        assert_eq!(
+            selected_value(
+                &categories,
+                &password.account,
+                &password.version,
+                password.value
+            )
+            .unwrap(),
+            "b"
+        );
+        assert!(second.finish_fill(2, password, true));
+        assert!(second.last_choice.is_none());
+    }
+
+    #[test]
+    fn recognized_fields_cannot_be_overridden_by_the_popup() {
+        assert_eq!(
+            FieldKind::Password.resolve(None).unwrap(),
+            FillValue::Password
+        );
+        for kind in [FieldKind::Username, FieldKind::Password] {
+            for choice in [FillValue::Username, FillValue::Password] {
+                assert!(kind.resolve(Some(choice)).is_err());
+            }
+        }
+        let mut session = session_for(1);
+        assert!(session
+            .begin_fill(1, "Jeux", 2, Some(FillValue::Password))
+            .is_err());
+        assert!(session.begin_fill(1, "Jeux", 2, None).is_ok());
+    }
+
+    #[test]
+    fn selection_is_bound_to_the_field_and_consumed_only_once() {
+        let mut session = session_for(8);
+        assert!(session.begin_fill(7, "Jeux", 2, None).is_err());
+        assert!(session.begin_fill(8, "Jeux", 0, None).is_err());
+        let selection = session.begin_fill(8, "Jeux", 2, None).unwrap();
+        assert!(session.begin_fill(8, "Jeux", 2, None).is_err());
+        assert!(!session.finish_fill(8, selection, false));
+        let retry = session.begin_fill(8, "Jeux", 2, None).unwrap();
+        let account = retry.account.clone();
+        assert!(session.finish_fill(8, retry, true));
+        assert!(session.begin_fill(8, "Jeux", 2, None).is_err());
+        assert_eq!(session.last_choice.unwrap().account, account);
+    }
+
+    #[test]
+    fn old_or_expired_selections_cannot_hide_a_new_suggestion() {
+        let mut previous = session_for(1);
+        let selection = previous.begin_fill(1, "Jeux", 2, None).unwrap();
+        previous.invalidate();
+        assert!(!previous.current(1));
+        let mut next = session_for(2);
+        assert!(!next.finish_fill(1, selection, true));
+        assert!(next.current(2));
+        next.pending.as_mut().unwrap().at -= SUGGESTION_TTL;
+        assert!(!next.current(2));
+        assert!(next.begin_fill(2, "Jeux", 2, None).is_err());
+    }
+
+    #[test]
+    fn rechecks_identity_and_version_before_reading_the_chosen_value() {
+        let mut categories = vault();
+        let Selection {
+            value,
+            account,
+            version,
+            ..
+        } = session_for(1).begin_fill(1, "Jeux", 2, None).unwrap();
+        assert_eq!(
+            selected_value(&categories, &account, &version, value).unwrap(),
+            "moi@exemple.fr"
+        );
+        categories.get_mut("Jeux").unwrap().swap(0, 2);
+        assert!(selected_value(&categories, &account, &version, FillValue::Password).is_err());
+        categories.get_mut("Jeux").unwrap().swap(0, 2);
+        categories.get_mut("Jeux").unwrap()[2].site = "https://elsewhere.test".into();
+        assert!(selected_value(&categories, &account, &version, FillValue::Password).is_err());
+    }
+
+    #[test]
+    fn matches_accounts_by_program_name() {
+        let accounts = accounts_for_app(&vault(), "Discord", "Discord", FieldKind::Password);
+        assert_eq!(labels(&accounts), vec!["Discord"]);
+        let accounts = accounts_for_app(&vault(), "EpicGamesLauncher", "", FieldKind::Password);
         assert_eq!(labels(&accounts), vec!["Epic Games"]);
     }
 
     #[test]
     fn matches_accounts_by_window_title_and_site_name() {
-        let accounts = accounts_for_app(&vault(), "javaw", "Connexion à Steam");
+        let accounts =
+            accounts_for_app(&vault(), "javaw", "Connexion à Steam", FieldKind::Password);
         assert_eq!(labels(&accounts), vec!["Steam"]);
-        let accounts = accounts_for_app(&vault(), "steamwebhelper", "");
+        let accounts = accounts_for_app(&vault(), "steamwebhelper", "", FieldKind::Password);
         assert_eq!(labels(&accounts), vec!["Steam"]);
     }
 
     #[test]
     fn unrelated_or_generic_programs_get_no_suggestion() {
-        assert!(accounts_for_app(&vault(), "notepad", "Sans titre - Bloc-notes").is_empty());
-        assert!(accounts_for_app(&vault(), "ApplicationFrameHost", "").is_empty());
-        assert!(accounts_for_app(&vault(), "python3", "").is_empty());
+        assert!(accounts_for_app(
+            &vault(),
+            "notepad",
+            "Sans titre - Bloc-notes",
+            FieldKind::Password
+        )
+        .is_empty());
+        assert!(
+            accounts_for_app(&vault(), "ApplicationFrameHost", "", FieldKind::Password).is_empty()
+        );
+        assert!(accounts_for_app(&vault(), "python3", "", FieldKind::Password).is_empty());
     }
 
     #[test]
@@ -778,10 +1110,11 @@ mod tests {
     #[test]
     fn suggestion_never_serializes_a_password() {
         let suggestion = DesktopSuggestion {
+            id: 1,
             app: "Discord".to_string(),
             field: FieldKind::Password,
             locked: false,
-            accounts: accounts_for_app(&vault(), "Discord", ""),
+            accounts: accounts_for_app(&vault(), "Discord", "", FieldKind::Password),
         };
         let json = serde_json::to_string(&suggestion).unwrap();
         assert!(!json.contains("\"c\""));
@@ -810,20 +1143,25 @@ mod tests {
                 username: "t".into(),
             },
         ];
-        prefer_last_choice(&mut accounts, Some(&("A".to_string(), 2)));
+        let choice = accounts[2].clone();
+        prefer_last_choice(&mut accounts, &choice);
         assert_eq!(labels(&accounts), vec!["Trois", "Un", "Deux"]);
     }
 
     #[test]
-    fn display_name_prefers_a_short_window_title() {
+    fn display_name_identifies_the_actual_program() {
         assert_eq!(display_name("discord", "Discord"), "Discord");
         assert_eq!(display_name("discord", ""), "Discord");
+        assert_eq!(display_name("notepad", "Discord"), "Notepad");
     }
 
     #[test]
     fn popup_height_is_capped() {
-        assert_eq!(popup_height(1), 102.0);
-        assert_eq!(popup_height(9), popup_height(4));
+        assert_eq!(popup_height(1, false), 114.0);
+        assert_eq!(popup_height(0, false), 114.0);
+        assert_eq!(popup_height(1, true), 150.0);
+        assert_eq!(popup_height(9, false), popup_height(4, false));
+        assert_eq!(popup_height(9, true), popup_height(4, true));
     }
 
     fn rect(x: f64, y: f64, width: f64, height: f64) -> ScreenRect {

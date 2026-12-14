@@ -60,7 +60,11 @@ fn read_disk_cache(path: &Path, max_age: Option<Duration>) -> Option<Vec<String>
             return None;
         }
     }
-    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    serde_json::from_slice(
+        &crate::safe_fetch::read_limited(std::fs::File::open(path).ok()?, DIRECTORY_MAX_BYTES)
+            .ok()?,
+    )
+    .ok()
 }
 
 fn download() -> Result<Vec<String>, String> {
@@ -75,12 +79,7 @@ fn download() -> Result<Vec<String>, String> {
     if !response.status().is_success() {
         return Err("Annuaire 2FA indisponible.".to_string());
     }
-    let bytes = response
-        .bytes()
-        .map_err(|_| "Annuaire 2FA indisponible.".to_string())?;
-    if bytes.len() > DIRECTORY_MAX_BYTES {
-        return Err("Annuaire 2FA trop volumineux.".to_string());
-    }
+    let bytes = crate::safe_fetch::read_limited(response, DIRECTORY_MAX_BYTES)?;
     parse_directory(&String::from_utf8_lossy(&bytes))
 }
 
@@ -96,7 +95,9 @@ pub fn supported_domains(cache_dir: Option<PathBuf>) -> Result<Vec<String>, Stri
         }
     }
 
-    let cache_file = cache_dir.as_ref().map(|directory| directory.join(CACHE_FILE));
+    let cache_file = cache_dir
+        .as_ref()
+        .map(|directory| directory.join(CACHE_FILE));
     let domains = match cache_file
         .as_deref()
         .and_then(|path| read_disk_cache(path, Some(CACHE_MAX_AGE)))
@@ -107,7 +108,7 @@ pub fn supported_domains(cache_dir: Option<PathBuf>) -> Result<Vec<String>, Stri
                 if let (Some(directory), Some(path)) = (cache_dir.as_ref(), cache_file.as_ref()) {
                     if std::fs::create_dir_all(directory).is_ok() {
                         if let Ok(json) = serde_json::to_string(&domains) {
-                            let _ = std::fs::write(path, json);
+                            let _ = crate::store::write_private_file(path, json.as_bytes());
                         }
                     }
                 }
@@ -153,7 +154,11 @@ mod tests {
     #[test]
     fn disk_cache_is_used_before_the_network() {
         let directory = tempfile::tempdir().unwrap();
-        std::fs::write(directory.path().join("2fa-directory.json"), r#"["example.com"]"#).unwrap();
+        std::fs::write(
+            directory.path().join("2fa-directory.json"),
+            r#"["example.com"]"#,
+        )
+        .unwrap();
         assert_eq!(
             supported_domains(Some(directory.path().to_path_buf())).unwrap(),
             vec!["example.com"]

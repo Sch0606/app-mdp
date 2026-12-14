@@ -1,11 +1,13 @@
+import { demoVault } from '../../src/dev/demoVault.js'
 import { test, expect } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
+  await page.addInitScript({ content: `window.demoVault = ${demoVault.toString()}` })
   await page.addInitScript(() => {
     // Ces scénarios décrivent le thème clair ; le thème sombre est le défaut de l’app.
     if (localStorage.getItem('clave-dark-mode') === null) localStorage.setItem('clave-dark-mode', 'false')
     let vault = {
-      Perso: [{ plateforme: 'Google', email: 'lea@example.fr', mdp: 'Secret-123!', site: 'https://google.com', notes: '', totp_secret: 'JBSWY3DPEHPK3PXP', favorite: false, updated_at: 2_000_000 }],
+      Perso: [{ plateforme: 'Google', email: 'lea@example.fr', mdp: 'Secret-123!', site: 'https://google.com', notes: 'Note réservée', totp_secret: 'JBSWY3DPEHPK3PXP', favorite: false, updated_at: 2_000_000 }],
       Travail: [],
     }
     const history = [
@@ -14,7 +16,11 @@ test.beforeEach(async ({ page }) => {
     ]
     const trash = [{ categorie: 'Perso', entry: { ...vault.Perso[0], plateforme: 'Compte supprimé' }, timestamp: 1_950_000 }]
     let autofill = { enabled: false, running: true, port: 32191, token: 'pairing-token-initial', desktopEnabled: false, desktopSupported: true, desktopNeedsPermission: false, desktopPlatform: 'linux' }
+    window.__setAutofill = (values) => { autofill = { ...autofill, ...values } }
     const eventListeners = new Map()
+    window.__systemLock = () => {
+      for (const listener of eventListeners.get('system-locked') || []) listener({ payload: 'veille' })
+    }
     window.__calls = []
     window.open = (url) => { window.__opened = url }
     window.__saveExternalCredential = () => {
@@ -29,12 +35,14 @@ test.beforeEach(async ({ page }) => {
         updated_at: 2_100_000,
       })
       for (const listener of eventListeners.get('vault-changed') || []) {
-        listener({ event: 'vault-changed', payload: { action: 'save' } })
+        listener({ event: 'vault-changed', payload: null })
       }
     }
 
     const invoke = async (command, args = {}) => {
       window.__calls.push({ command, args })
+      if (command === 'analyser_coffre' && window.__analysisError) throw new Error('Test indisponible')
+      if (command === 'signaler_activite') return undefined
       if (command === 'auth_status') return { configured: true, unlocked: true }
       if (command === 'plugin:updater|check') {
         if (window.__updaterError) throw new Error(window.__updaterError)
@@ -73,6 +81,7 @@ test.beforeEach(async ({ page }) => {
         return undefined
       }
       if (command === 'restaurer_historique' || command === 'restaurer_corbeille') return structuredClone(vault)
+      if (command === 'generer_totp' && window.__manualCode && !args.demande) throw new Error('Sur demande')
       if (command === 'generer_totp') return { code: '123456', remaining: 22 }
       if (command === 'domaines_2fa') return ['github.com', 'google.com']
       if (command === 'resoudre_icone_site') {
@@ -101,7 +110,7 @@ test.beforeEach(async ({ page }) => {
     }
 
     window.__TAURI__ = {
-      core: { invoke },
+      core: { invoke: window.demoVault(invoke) },
       clipboardManager: {
         writeText: async (value) => { window.__copied = value },
         readText: async () => window.__copied || '',
@@ -156,16 +165,21 @@ test('actualise le coffre après un enregistrement depuis le navigateur', async 
   await page.evaluate(() => window.__saveExternalCredential())
 
   await expect(page.getByText('Epic Games', { exact: true })).toBeVisible()
+  const logo = page.getByRole('article').filter({ hasText: 'Epic Games' }).locator('img.entry-avatar-image')
+  await expect.poll(() => logo.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
   await expect(page.getByText('Accès enregistré depuis le navigateur.')).toBeVisible()
 })
 
-test('active et appaire uniquement l extension navigateur', async ({ page }) => {
+test('active les suggestions de bureau et appaire l’extension séparément', async ({ page }) => {
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Remplissage' }).click()
 
   await expect(page.getByText('Prêt', { exact: true })).toBeVisible()
   await expect(page.getByText('Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent tout seuls sur les pages de connexion.')).toBeVisible()
   await page.locator('#toggle-autofill').check()
+  const status = await page.evaluate(() => window.__TAURI__.core.invoke('autofill_status'))
+  expect(status).not.toHaveProperty('token')
+  expect(status.tokenPreview).toContain('••••')
   await page.locator('#copy-autofill-token').click()
   await expect.poll(() => page.evaluate(() => window.__copied)).toBe('pairing-token-initial')
   await page.locator('#rotate-autofill-token').click()
@@ -173,7 +187,11 @@ test('active et appaire uniquement l extension navigateur', async ({ page }) => 
   await expect(page.getByText(/Sous Wayland, les suggestions s’affichent au centre/)).toBeVisible()
   await page.locator('#toggle-desktop-autofill').check()
   await expect(page.locator('#toggle-desktop-autofill')).toBeChecked()
+  await expect(page.getByRole('article', { name: /Applications de bureau/ }).getByRole('status')).toHaveText('Activé')
+  await page.locator('#toggle-desktop-autofill').uncheck()
+  await expect(page.locator('#toggle-autofill')).toBeChecked()
 
+  expect(await page.evaluate(() => window.__calls.some(c => c.command === 'copier_code_liaison'))).toBe(true)
   const calls = await page.evaluate(() => window.__calls.filter((call) => call.command.startsWith('autofill') || call.command.includes('autofill')))
   expect(calls.map((call) => call.command)).toEqual(expect.arrayContaining([
     'autofill_status',
@@ -181,6 +199,22 @@ test('active et appaire uniquement l extension navigateur', async ({ page }) => 
     'rotate_autofill_token',
     'set_desktop_autofill_enabled',
   ]))
+})
+
+test('vérifie l’autorisation macOS même quand le service du navigateur est indisponible', async ({ page }) => {
+  await page.evaluate(() => window.__setAutofill({ running: false, desktopPlatform: 'macos', desktopEnabled: true, desktopNeedsPermission: true }))
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Remplissage' }).click()
+  const desktop = page.getByRole('article', { name: /Applications de bureau/ })
+  await expect(desktop.getByRole('status')).toHaveText('Autorisation requise')
+  await expect(desktop.getByText(/Option \(⌥\)/)).toHaveCount(0)
+  await expect(page.locator('#toggle-autofill')).toBeDisabled()
+  await expect(page.locator('#toggle-desktop-autofill')).toBeEnabled()
+  await page.evaluate(() => window.__setAutofill({ desktopNeedsPermission: false }))
+  await page.getByRole('button', { name: 'Vérifier l’autorisation' }).click()
+  await expect(desktop.getByRole('status')).toHaveText('Activé')
+  await expect(page.getByRole('button', { name: 'Vérifier l’autorisation' })).toHaveCount(0)
+  await expect(desktop.getByText(/Option \(⌥\).*« Identifiant » ou « Mot de passe »/)).toBeVisible()
 })
 
 test('garde chaque activite dans le bon onglet pendant une navigation rapide', async ({ page }) => {
@@ -337,14 +371,33 @@ test('regenere le mot de passe genere quand une option change', async ({ page })
   await expect(page.locator('#mdp')).toHaveValue('Saisi-a-la-main')
 })
 
+test('affiche Steam hors ligne et retire le logo dès que le domaine change', async ({ page }) => {
+  await page.locator('#new-access').click()
+  const site = page.locator('#entry-site')
+  await site.fill('store.steampowered.com/login')
+  const logo = page.locator('.site-icon-preview img')
+  await expect(logo).toHaveAttribute('src', /^data:image\/svg\+xml;base64,/)
+  await expect.poll(() => logo.evaluate(img => img.naturalWidth)).toBeGreaterThan(0)
+  const steamLogo = await logo.getAttribute('src')
+  await site.fill('https://steam.com')
+  await expect(logo).toHaveAttribute('src', steamLogo)
+  await expect(site).toHaveValue('https://steam.com')
+  await site.fill('steampowered.com.example.org')
+  await expect(logo).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => window.__calls.some(call =>
+    call.command === 'resoudre_icone_site' && call.args.site === 'https://steampowered.com.example.org'
+  ))).toBe(true)
+})
+
 test('resout le favicon du site sans bloquer le formulaire', async ({ page }) => {
   await page.locator('#new-access').click()
   await page.locator('#plateforme').fill('Aternos')
   await page.locator('#mdp').fill('Secret-123!')
-  await page.locator('#entry-site').fill('https://aternos.org')
+  await page.locator('#entry-site').fill('http://aternos.org/login')
   await expect(page.locator('.site-icon-preview img')).toHaveAttribute('src', /data:image\/png;base64/)
+  expect(await page.evaluate(() => window.__calls.findLast(call => call.command === 'resoudre_icone_site')?.args.site)).toBe('https://aternos.org')
   await page.locator('.btn-ajouter').click()
-  await expect.poll(() => page.evaluate(() => window.__calls.findLast((call) => call.command === 'ajouter')?.args.site)).toBe('https://aternos.org')
+  await expect.poll(() => page.evaluate(() => window.__calls.findLast((call) => call.command === 'ajouter')?.args.site)).toBe('http://aternos.org/login')
   const aternosRow = page.getByRole('article').filter({ hasText: 'Aternos' })
   await expect(aternosRow.locator('img.entry-avatar-image')).toHaveAttribute('src', /data:image\/png;base64/)
 })
@@ -437,10 +490,12 @@ test('exporte une sauvegarde depuis les paramètres', async ({ page }) => {
   await page.getByRole('button', { name: 'Sauvegarde' }).click()
   await page.locator('#settings-export-vault').click()
   await expect(page.getByRole('dialog', { name: 'Créer une sauvegarde' })).toBeVisible()
-  await page.locator('#backup-password').fill('Backup-Secret-123!')
+  await page.locator('#backup-password').fill('Exemple')
+  await expect(page.locator('#confirm-backup')).toBeDisabled()
+  await page.locator('#backup-password').fill('Exemple8')
   await page.locator('#confirm-backup').click()
 
-  await expect.poll(() => page.evaluate(() => window.__calls.some((call) => call.command === 'exporter' && call.args.password === 'Backup-Secret-123!'))).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.__calls.some((call) => call.command === 'exporter' && call.args.password === 'Exemple8'))).toBe(true)
 })
 
 test('prévisualise puis importe un fichier navigateur', async ({ page }) => {
@@ -517,4 +572,162 @@ test('ne vide la corbeille qu apres un appui maintenu', async ({ page }) => {
   await page.waitForTimeout(1900)
   await page.mouse.up()
   await expect.poll(emptied).toBe(true)
+})
+
+test('les consultations restent ciblées et les copies ne demandent pas le mot de passe', async ({ page }) => {
+  const snapshots = await page.evaluate(async () => {
+    const { invoke } = window.__TAURI__.core
+    return Promise.all(['charger', 'charger_historique', 'charger_corbeille', 'analyser_coffre'].map(name => invoke(name)))
+  })
+  expect(JSON.stringify(snapshots)).not.toMatch(/Secret-123!|Note réservée|JBSWY3DPEHPK3PXP|"(mdp|notes|totp_secret)":/)
+  const entry = snapshots[0].Perso[0]
+  expect(snapshots[3].indicators[entry.reference]).toBeDefined()
+  await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
+  await page.getByRole('button', { name: 'Copier le mot de passe', exact: true }).click()
+  await expect.poll(() => page.evaluate(() => window.__copied)).toBe('Secret-123!')
+  const calls = await page.evaluate(() => window.__calls)
+  expect(calls.some(c => c.command.startsWith('consulter_'))).toBeFalsy()
+  for (const command of ['generer_totp', 'copier_mot_de_passe']) {
+    const { args } = calls.find(c => c.command === command)
+    expect(args.cible).toEqual({ categorie: 'Perso', index: 0, reference: entry.reference })
+    expect(JSON.stringify(args)).not.toMatch(/Secret-123!|JBSWY3DPEHPK3PXP/)
+  }
+  await page.locator('#detail-reveal').click()
+  await expect(page.locator('.detail-secret')).toHaveText('Secret-123!')
+  await page.locator('#detail-reveal').click()
+  await expect(page.locator('.detail-secret')).not.toContainText('Secret-123!')
+  await page.getByRole('button', { name: 'Afficher les notes' }).click()
+  await expect(page.locator('.detail-notes')).toHaveText('Note réservée')
+})
+
+test('le formulaire préserve les champs non consultés et non modifiés', async ({ page }) => {
+  await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
+  await page.locator('#detail-edit').click()
+  for (const id of ['mdp', 'entry-notes', 'entry-totp']) await expect(page.locator('#' + id)).toHaveValue('')
+  await page.locator('.btn-ajouter').click()
+  await expect.poll(() => page.evaluate(() => window.__calls.find(c => c.command === 'modifier')?.args))
+    .toMatchObject({ mdp: null, notes: null, totpSecret: null })
+  expect(await page.evaluate(() => window.__calls.some(c => c.command.startsWith('consulter_')))).toBe(false)
+})
+
+test('un aperçu 2FA refusé attend une demande explicite sans relancer de dialogue', async ({ page }) => {
+  await page.addInitScript(() => { window.__manualCode = true })
+  await page.reload()
+  const show = page.getByRole('button', { name: 'Afficher le code temporaire de Google' })
+  await expect(show).toBeVisible()
+  const requests = () => page.evaluate(() => window.__calls.filter(c => c.command === 'generer_totp' && c.args.demande))
+  expect(await requests()).toHaveLength(0)
+  await show.click()
+  await expect(page.locator('.entry-totp-pill').filter({ hasText: '123 456' })).toBeVisible()
+  expect(await requests()).toHaveLength(1)
+})
+
+test('le passage au dialogue natif préserve la demande en cours', async ({ page }) => {
+  await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = async (name, args) => {
+      if (name === 'consulter_mot_de_passe') window.dispatchEvent(new Event('blur'))
+      return invoke(name, args)
+    }
+  })
+  await page.locator('#detail-reveal').click()
+  await expect(page.locator('.detail-secret')).toHaveText('Secret-123!')
+})
+
+test('une révélation en vol reste invisible après le verrouillage', async ({ page }) => {
+  await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = (name, args) => name === 'consulter_mot_de_passe'
+      ? new Promise(resolve => { window.__finish = () => resolve('SECRET-TARDIF') })
+      : invoke(name, args)
+  })
+  await page.locator('#detail-reveal').click()
+  await page.waitForFunction(() => !!window.__finish)
+  await page.evaluate(() => window.__systemLock())
+  await expect(page.getByTestId('vault-workspace')).toHaveCount(0)
+  await page.evaluate(() => window.__finish())
+  await expect(page.locator('body')).not.toContainText('SECRET-TARDIF')
+})
+
+test('une analyse indisponible ne donne pas de faux bilan de santé', async ({ page }) => {
+  await page.addInitScript(() => { window.__analysisError = true })
+  await page.reload()
+  await page.getByRole('tab', { name: 'Santé' }).click()
+  await expect(page.getByText('Analyse indisponible', { exact: true })).toBeVisible()
+  await expect(page.locator('#duplicate-card')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Mots de passe faibles' })).toHaveCount(0)
+  await expect(page.locator('.security-summary')).not.toContainText('Tout va bien')
+})
+
+test('une copie refusée ne déclenche aucune coche de réussite', async ({ page }) => {
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = (name, args) => name === 'copier_mot_de_passe'
+      ? Promise.reject(new Error('Presse-papiers occupé.'))
+      : invoke(name, args)
+  })
+  await page.locator('.entry-copy').click()
+  await expect(page.getByText('Presse-papiers occupé.', { exact: true }).first()).toBeVisible()
+  await expect(page.locator('.entry-copy')).not.toHaveClass(/is-done/)
+  await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
+  const copy = page.getByRole('button', { name: 'Copier le mot de passe', exact: true })
+  await copy.click()
+  await expect(copy).not.toHaveClass(/is-done/)
+  expect(await page.evaluate(() => window.__copied)).toBeUndefined()
+})
+
+test('la consultation expire 30 secondes après la demande et au changement de fenêtre', async ({ page }) => {
+  await page.clock.install()
+  await page.reload()
+  await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
+  const field = page.locator('.detail-secret')
+  await page.locator('#detail-reveal').click()
+  await expect(field).toHaveText('Secret-123!')
+  await page.clock.runFor(30_100)
+  await expect(field).not.toHaveAttribute('data-revealed', 'true')
+  await expect(field).not.toContainText('Secret-123!')
+  await page.getByRole('button', { name: 'Afficher les notes' }).click()
+  await expect(page.locator('.detail-notes')).toHaveText('Note réservée')
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await expect(page.locator('.detail-notes')).toBeEmpty()
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = (name, args) => name === 'consulter_mot_de_passe'
+      ? new Promise(resolve => { window.__finish = () => resolve('SECRET-EXPIRÉ') })
+      : invoke(name, args)
+  })
+  await page.locator('#detail-reveal').click()
+  await page.waitForFunction(() => !!window.__finish)
+  await page.clock.runFor(30_100)
+  await page.evaluate(() => window.__finish())
+  await page.clock.runFor(100)
+  await expect(field).toBeVisible()
+  await expect(field).not.toContainText('SECRET-EXPIRÉ')
+})
+
+test('un téléchargement interrompu libère l’URL de la sauvegarde', async ({ page }) => {
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Sauvegarde' }).click()
+  await page.locator('#settings-export-vault').click()
+  await page.locator('#backup-password').fill('Exemple8')
+  await page.evaluate(() => {
+    const revoke = URL.revokeObjectURL.bind(URL)
+    URL.revokeObjectURL = url => {
+      revoke(url)
+      if (url === window.__interruptedUrl) window.__released = true
+    }
+    HTMLAnchorElement.prototype.click = function () {
+      window.__interruptedUrl = this.href
+      throw new Error('Téléchargement interrompu.')
+    }
+  })
+  await page.locator('#confirm-backup').click()
+  await expect.poll(() => page.evaluate(() => window.__released)).toBe(true)
+  await expect(page.getByRole('dialog', { name: 'Créer une sauvegarde' })).toBeVisible()
 })

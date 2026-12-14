@@ -1,9 +1,18 @@
 mod autofill;
-mod desktop_autofill;
+mod authorization;
+mod native_prompt;
+use authorization::{Action, Stamp};
 #[cfg(any(target_os = "macos", test))]
 mod biometry_errors;
 mod breach;
+mod desktop_autofill;
 mod importers;
+mod health;
+mod secure_clipboard;
+#[cfg(all(test, windows, debug_assertions))]
+mod native_validation;
+mod vault_view;
+use vault_view::{Activity, Target, View, project, selected, main_only};
 #[cfg(target_os = "macos")]
 mod macos_biometry;
 mod pq_tls;
@@ -29,7 +38,7 @@ use system_lock::{SystemLockConfig, SystemLockRuntime, SystemLockStatus};
 const BROWSER_EXTENSION_ENABLED: bool = true;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
-use store::{ActivityRecord, AuthStatus, CategoryMap, PasswordEntry, PasswordStore, TrashRecord};
+use store::{AuthStatus, PasswordEntry, PasswordStore};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -46,9 +55,11 @@ const BIOMETRY_DOMAIN: &str = "clave";
 #[cfg(not(target_os = "macos"))]
 const BIOMETRY_MASTER_PASSWORD_NAME: &str = "master-password";
 
+#[derive(Clone)]
 struct AppState {
     store: Arc<Mutex<PasswordStore>>,
-    unlock_guard: Mutex<UnlockGuard>,
+    unlock_guard: Arc<Mutex<UnlockGuard>>,
+    gate: Arc<authorization::Gate>,
 }
 
 /// Échecs consécutifs avant d’imposer une attente, puis attente doublée à chaque
@@ -67,9 +78,7 @@ impl UnlockGuard {
         match self.retry_after {
             Some(until) if until > now => {
                 let seconds = until.duration_since(now).as_secs().max(1);
-                Err(format!(
-                    "Trop de tentatives. Réessayez dans {seconds} s."
-                ))
+                Err(format!("Trop de tentatives. Réessayez dans {seconds} s."))
             }
             _ => Ok(()),
         }
@@ -89,74 +98,267 @@ impl UnlockGuard {
     }
 }
 
-/// Déverrouille avec la valeur lue dans le trousseau biométrique : la clé du coffre,
-/// ou le mot de passe maître pour un enrôlement antérieur à cette version.
-fn unlock_from_biometry(store: &mut PasswordStore, secret: String) -> Result<(), String> {
-    match store.unlock_with_vault_key(&secret) {
-        Ok(()) => Ok(()),
-        Err(store::StoreError::InvalidKey) => store.unlock(secret).map_err(|error| error.to_string()),
-        Err(error) => Err(error.to_string()),
+impl AppState {
+    fn epoch(&self) -> Result<u64, String> {
+        Ok(self
+            .store
+            .lock()
+            .map_err(|_| "Le coffre est indisponible.")?
+            .lock_epoch())
+    }
+
+    fn active_session(
+        &self,
+        epoch: u64,
+    ) -> Result<std::sync::MutexGuard<'_, PasswordStore>, String> {
+        let guard = self
+            .store
+            .lock()
+            .map_err(|_| "Le coffre est indisponible.".to_string())?;
+        if guard.lock_epoch() != epoch {
+            return Err("Le verrouillage a interrompu l’opération.".to_string());
+        }
+        guard
+            .require_unlocked()
+            .map_err(|error| error.to_string())?;
+        Ok(guard)
+    }
+
+    fn require_open(&self) -> Result<(), String> {
+        self.store
+            .lock()
+            .map_err(|_| "Le coffre est indisponible.")?
+            .require_unlocked()
+            .map_err(|error| error.to_string())
+    }
+
+    // Tous les points d’entrée qui vérifient un secret partagent le même compteur.
+    fn verify<T>(
+        &self,
+        epoch: u64,
+        requires_open: bool,
+        action: impl FnOnce(&mut PasswordStore) -> Result<T, store::StoreError>,
+    ) -> Result<T, String> {
+        self.verify_at(epoch, requires_open, None, action)
+    }
+
+    fn verify_at<T>(
+        &self,
+        epoch: u64,
+        requires_open: bool,
+        stamp: Option<Stamp>,
+        action: impl FnOnce(&mut PasswordStore) -> Result<T, store::StoreError>,
+    ) -> Result<T, String> {
+        let mut guard = self
+            .unlock_guard
+            .lock()
+            .map_err(|_| "Le coffre est indisponible.")?;
+        guard.check(std::time::Instant::now())?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| "Le coffre est indisponible.")?;
+        if store.lock_epoch() != epoch {
+            return Err("Le coffre a été verrouillé. Réessayez.".into());
+        }
+        if let Some(stamp) = stamp {
+            stamp.check(self, &store)?;
+        }
+        if requires_open {
+            store
+                .require_unlocked()
+                .map_err(|error| error.to_string())?;
+        }
+        if !requires_open && store.has_session_key() {
+            store.lock();
+        }
+        let result = action(&mut store);
+        if !requires_open && result.is_err() && store.has_session_key() {
+            store.lock();
+        }
+        match &result {
+            Ok(_) => guard.record(true, std::time::Instant::now()),
+            Err(store::StoreError::InvalidPassword | store::StoreError::InvalidRecoveryKey) => {
+                guard.record(false, std::time::Instant::now())
+            }
+            Err(_) => {}
+        }
+        result.map_err(|error| error.to_string())
+    }
+
+    async fn approve(
+        &self,
+        window: &tauri::WebviewWindow,
+        action: Action,
+    ) -> Result<Stamp, String> {
+        self.authorize(window, action.clone(), None)
+            .await?
+            .start(self, &action)
+    }
+
+    async fn verify_approved<T: Send + 'static>(
+        &self,
+        stamp: Stamp,
+        action: impl FnOnce(&mut PasswordStore) -> Result<T, store::StoreError> + Send + 'static,
+    ) -> Result<T, String> {
+        let state = self.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            state.verify_at(stamp.epoch, true, Some(stamp), action)
+        })
+        .await
+        .map_err(|_| "L’authentification a été interrompue.".to_string())?
+    }
+
+    async fn authenticate<T: Send + 'static>(
+        &self,
+        requires_open: bool,
+        action: impl FnOnce(&mut PasswordStore) -> Result<T, store::StoreError> + Send + 'static,
+    ) -> Result<T, String> {
+        let epoch = self.epoch()?;
+        let state = self.clone();
+        tauri::async_runtime::spawn_blocking(move || state.verify(epoch, requires_open, action))
+            .await
+            .map_err(|_| "L’authentification a été interrompue.".to_string())?
     }
 }
 
+/// Déverrouille avec la valeur lue dans le trousseau biométrique : la clé du coffre,
+/// ou le mot de passe maître pour un enrôlement antérieur à cette version.
+async fn unlock_from_biometry(
+    state: &AppState,
+    epoch: u64,
+    secret: String,
+) -> Result<AuthStatus, String> {
+    let state = state.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let secret = zeroize::Zeroizing::new(secret);
+        state.verify(epoch, false, |store| {
+            match store.unlock_with_vault_key(&secret) {
+                Ok(()) => {}
+                Err(store::StoreError::InvalidKey) => store.unlock(secret.to_string())?,
+                Err(error) => return Err(error),
+            }
+            Ok(store.prepare_open())
+        })
+    })
+    .await
+    .map_err(|_| "L’authentification biométrique a été interrompue.".to_string())?
+}
+
 #[tauri::command]
-fn autofill_status(state: State<AutofillRuntime>) -> Result<AutofillStatus, String> {
+fn autofill_status(
+    state: State<AutofillRuntime>,
+    session: State<AppState>,
+) -> Result<AutofillStatus, String> {
+    session.require_open()?;
     state.status()
 }
 
 #[tauri::command]
-fn set_autofill_enabled(
-    state: State<AutofillRuntime>,
+async fn set_autofill_enabled(
+    window: tauri::WebviewWindow,
+    session: State<'_, AppState>,
+    state: State<'_, AutofillRuntime>,
     enabled: bool,
 ) -> Result<AutofillStatus, String> {
-    state.set_enabled(enabled)
+    let stamp = session.approve(&window, Action::Extension(enabled)).await?;
+    state.set_enabled_checked(enabled, |store| stamp.check(&session, store))
 }
 
 #[tauri::command]
-fn rotate_autofill_token(state: State<AutofillRuntime>) -> Result<AutofillStatus, String> {
-    state.rotate_token()
+async fn copier_code_liaison(
+    window: tauri::WebviewWindow,
+    session: State<'_, AppState>,
+    state: State<'_, AutofillRuntime>,
+) -> Result<(), String> {
+    let stamp = session.approve(&window, Action::Pair).await?;
+    state.copy_pairing_checked(
+        |store| stamp.check(&session, store),
+        |text| secure_clipboard::write(window.app_handle(), text, 30_000),
+    )
+}
+
+#[tauri::command]
+async fn rotate_autofill_token(
+    window: tauri::WebviewWindow,
+    state: State<'_, AutofillRuntime>,
+    session: State<'_, AppState>,
+) -> Result<AutofillStatus, String> {
+    let stamp = session.approve(&window, Action::Rotate).await?;
+    state.rotate_token_checked(|store| stamp.check(&session, store))
 }
 
 /// Asynchrone : sous Windows, créer une fenêtre depuis une commande
 /// synchrone bloque l’application.
 #[tauri::command]
 async fn set_desktop_autofill_enabled(
+    window: tauri::WebviewWindow,
+    session: State<'_, AppState>,
     app: AppHandle,
     state: State<'_, AutofillRuntime>,
     enabled: bool,
 ) -> Result<AutofillStatus, String> {
-    let status = state.set_desktop_enabled(enabled)?;
-    if enabled {
-        desktop_autofill::prepare_popup(&app);
+    let stamp = session.approve(&window, Action::Desktop(enabled)).await?;
+    let session = session.inner().clone();
+    if enabled && desktop_autofill::SUPPORTED && desktop_autofill::prepare_popup(&app).is_none() {
+        return Err("Impossible d’ouvrir les suggestions. Relancez Clave.".to_string());
+    }
+    let runtime = state.inner().clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        runtime.set_desktop_checked(enabled, |store| stamp.check(&session, store))
+    })
+    .await
+    .map_err(|_| "Le réglage du remplissage a été interrompu.".to_string())?;
+    if state.desktop_enabled() {
+        desktop_autofill::start(app.clone());
     } else {
         desktop_autofill::close_popup(&app);
     }
-    Ok(status)
+    status
 }
 
 #[tauri::command]
 fn suggestion_application(
+    window: tauri::WebviewWindow,
     state: State<desktop_autofill::DesktopAutofill>,
 ) -> Option<desktop_autofill::DesktopSuggestion> {
+    if window.label() != desktop_autofill::POPUP_LABEL {
+        return None;
+    }
     state.suggestion()
 }
 
 #[tauri::command]
-async fn remplir_application(app: AppHandle, category: String, index: usize) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || desktop_autofill::fill(&app, &category, index))
-        .await
-        .map_err(|_| "Le remplissage n’a pas pu se terminer.".to_string())?
+async fn remplir_application(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: u32,
+    category: String,
+    index: usize,
+    choice: Option<desktop_autofill::FillValue>,
+) -> Result<(), String> {
+    if window.label() != desktop_autofill::POPUP_LABEL {
+        return Err("Choisissez le compte dans les suggestions de Clave.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        desktop_autofill::fill(&app, id, &category, index, choice)
+    })
+    .await
+    .map_err(|_| "Le remplissage n’a pas pu se terminer.".to_string())?
 }
 
 #[tauri::command]
-fn ignorer_application(app: AppHandle) {
-    desktop_autofill::hide_popup(&app);
+fn ignorer_application(app: AppHandle, window: tauri::WebviewWindow, id: u32) {
+    if window.label() == desktop_autofill::POPUP_LABEL {
+        desktop_autofill::dismiss(&app, id);
+    }
 }
 
 #[tauri::command]
-fn ouvrir_clave_depuis_application(app: AppHandle) {
-    desktop_autofill::hide_popup(&app);
-    show_main_window(&app);
+fn ouvrir_clave_depuis_application(app: AppHandle, window: tauri::WebviewWindow, id: u32) {
+    if window.label() == desktop_autofill::POPUP_LABEL && desktop_autofill::dismiss(&app, id) {
+        show_main_window(&app);
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -251,25 +453,21 @@ fn biometrie_status() -> Result<BiometryUiStatus, String> {
 #[tauri::command]
 #[cfg(not(target_os = "macos"))]
 async fn activer_biometrie(
+    window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
     password: String,
 ) -> Result<BiometryUiStatus, String> {
-    if password.trim().len() < 8 {
-        return Err("Mot de passe maitre invalide.".to_string());
-    }
+    let stamp = state.approve(&window, Action::Biometry(true)).await?;
+    let vault_key = state
+        .verify_approved(stamp, move |store| {
+            store.unlock(password)?;
+            store.vault_key_for_biometry()
+        })
+        .await?;
 
-    let vault_key = {
-        let mut store = state
-            .store
-            .lock()
-            .map_err(|_| "Le coffre est indisponible.".to_string())?;
-        store.unlock(password).map_err(|error| error.to_string())?;
-        store
-            .vault_key_for_biometry()
-            .map_err(|error| error.to_string())?
-    };
-
+    let session = state.inner().clone();
+    let mut vault_key = zeroize::Zeroizing::new(vault_key);
     run_biometry(move || {
         let status = app.biometry().status().map_err(|error| error.to_string())?;
         if !status.is_available {
@@ -278,11 +476,12 @@ async fn activer_biometrie(
                 .unwrap_or_else(|| "Biometrie indisponible sur cet appareil.".to_string()));
         }
 
+        stamp.recheck(&session)?;
         app.biometry()
             .set_data(SetDataOptions {
                 domain: BIOMETRY_DOMAIN.to_string(),
                 name: BIOMETRY_MASTER_PASSWORD_NAME.to_string(),
-                data: vault_key,
+                data: std::mem::take(&mut *vault_key),
             })
             .map_err(|error| error.to_string())?;
 
@@ -293,29 +492,35 @@ async fn activer_biometrie(
 
 #[tauri::command]
 #[cfg(target_os = "macos")]
-fn activer_biometrie(state: State<AppState>, password: String) -> Result<BiometryUiStatus, String> {
-    if password.trim().len() < 8 {
-        return Err("Mot de passe maitre invalide.".to_string());
-    }
+async fn activer_biometrie(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<BiometryUiStatus, String> {
+    let stamp = state.approve(&window, Action::Biometry(true)).await?;
+    let vault_key = state
+        .verify_approved(stamp, move |store| {
+            store.unlock(password)?;
+            store.vault_key_for_biometry()
+        })
+        .await?;
 
-    let vault_key = {
-        let mut store = state
-            .store
-            .lock()
-            .map_err(|_| "Le coffre est indisponible.".to_string())?;
-        store.unlock(password).map_err(|error| error.to_string())?;
-        store
-            .vault_key_for_biometry()
-            .map_err(|error| error.to_string())?
-    };
-
+    let vault_key = zeroize::Zeroizing::new(vault_key);
+    stamp.recheck(&state)?;
     macos_biometry::store_password(&vault_key)
 }
 
 #[tauri::command]
 #[cfg(not(target_os = "macos"))]
-async fn desactiver_biometrie(app: AppHandle) -> Result<BiometryUiStatus, String> {
+async fn desactiver_biometrie(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<BiometryUiStatus, String> {
+    let stamp = state.approve(&window, Action::Biometry(false)).await?;
+    let session = state.inner().clone();
     run_biometry(move || {
+        stamp.recheck(&session)?;
         app.biometry()
             .remove_data(biometry_data_options())
             .map_err(|error| error.to_string())?;
@@ -326,7 +531,11 @@ async fn desactiver_biometrie(app: AppHandle) -> Result<BiometryUiStatus, String
 
 #[tauri::command]
 #[cfg(target_os = "macos")]
-fn desactiver_biometrie() -> Result<BiometryUiStatus, String> {
+async fn desactiver_biometrie(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<BiometryUiStatus, String> {
+    state.approve(&window, Action::Biometry(false)).await?;
     macos_biometry::remove_password()
 }
 
@@ -336,6 +545,7 @@ async fn deverrouiller_biometrie(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<AuthStatus, String> {
+    let epoch = state.epoch()?;
     let data = run_biometry(move || {
         app.biometry()
             .get_data(GetDataOptions {
@@ -348,26 +558,17 @@ async fn deverrouiller_biometrie(
     })
     .await?;
 
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?;
-    unlock_from_biometry(&mut store, data.data)?;
-    Ok(store.auth_status())
+    unlock_from_biometry(&state, epoch, data.data).await
 }
 
 #[tauri::command]
 #[cfg(target_os = "macos")]
 async fn deverrouiller_biometrie(state: State<'_, AppState>) -> Result<AuthStatus, String> {
+    let epoch = state.epoch()?;
     let password = tauri::async_runtime::spawn_blocking(macos_biometry::load_password)
         .await
         .map_err(|_| "L’authentification Touch ID a été interrompue.".to_string())??;
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?;
-    unlock_from_biometry(&mut store, password)?;
-    Ok(store.auth_status())
+    unlock_from_biometry(&state, epoch, password).await
 }
 
 #[derive(serde::Serialize)]
@@ -379,49 +580,56 @@ struct SetupResult {
 }
 
 #[tauri::command]
-fn setup_master_password(state: State<AppState>, password: String) -> Result<SetupResult, String> {
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?;
+async fn setup_master_password(
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<SetupResult, String> {
+    state
+        .authenticate(false, move |store| {
+            let recovery_key = store.setup_master_password(password)?;
+            Ok(SetupResult {
+                status: store.prepare_open(),
+                recovery_key,
+            })
+        })
+        .await
+}
 
-    let recovery_key = store
-        .setup_master_password(password)
-        .map_err(|error| error.to_string())?;
-    Ok(SetupResult {
-        status: store.auth_status(),
-        recovery_key,
+#[tauri::command]
+async fn creer_cle_recuperation(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<SessionReply<SecretReply>, String> {
+    let password = zeroize::Zeroizing::new(password);
+    let stamp = state.approve(&window, Action::Recovery).await?;
+    let key = state
+        .verify_approved(stamp, move |store| {
+            store.create_recovery_key(password.to_string())
+        })
+        .await?;
+    Ok(SessionReply {
+        state: state.inner().clone(),
+        stamp,
+        value: SecretReply(zeroize::Zeroizing::new(key)),
     })
 }
 
 #[tauri::command]
-fn creer_cle_recuperation(state: State<AppState>, password: String) -> Result<String, String> {
-    state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .create_recovery_key(password)
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-fn recuperer_coffre(
+async fn recuperer_coffre(
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     cle_recuperation: String,
     nouveau_password: String,
 ) -> Result<AuthStatus, String> {
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?;
-    store
-        .recover_with_key(cle_recuperation, nouveau_password)
-        .map_err(|error| error.to_string())?;
-    let status = store.auth_status();
-    drop(store);
+    let status = state
+        .authenticate(false, move |store| {
+            store.recover_with_key(cle_recuperation, nouveau_password)?;
+            Ok(store.prepare_open())
+        })
+        .await?;
 
-    // Le déverrouillage biométrique conserve l'ancien mot de passe : il devient invalide.
+    // Révoquer l’enrôlement biométrique après une récupération.
     #[cfg(target_os = "macos")]
     {
         let _ = app;
@@ -435,14 +643,19 @@ fn recuperer_coffre(
 
 #[tauri::command]
 async fn verifier_fuites(state: State<'_, AppState>) -> Result<breach::BreachReport, String> {
-    let categories = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .load()
-        .map_err(|error| error.to_string())?;
+    let epoch = state.epoch()?;
+    let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        breach::check_categories(&categories, breach::cached_range)
+        let categories = state
+            .active_session(epoch)?
+            .load()
+            .map_err(|error| error.to_string())?;
+        let report = breach::check_categories(categories, |prefix| {
+            drop(state.active_session(epoch)?);
+            breach::fetch_range(prefix)
+        })?;
+        drop(state.active_session(epoch)?);
+        Ok(report)
     })
     .await
     .map_err(|_| "La vérification a été interrompue.".to_string())?
@@ -460,25 +673,48 @@ async fn domaines_2fa(app: AppHandle) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 async fn partager_acces(
+    window: tauri::WebviewWindow,
+    reference: String,
     state: State<'_, AppState>,
     categorie: String,
     index: usize,
     serveur: String,
     options: share::ShareOptions,
-) -> Result<share::ShareLink, String> {
-    let entry = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .load()
-        .map_err(|error| error.to_string())?
-        .get(&categorie)
-        .and_then(|entries| entries.get(index))
-        .cloned()
-        .ok_or_else(|| "Accès introuvable.".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || share::share_entry(&serveur, &entry, options))
-        .await
-        .map_err(|_| "Le partage a été interrompu.".to_string())?
+) -> Result<SessionReply<share::ShareLink>, String> {
+    let server = share::normalize_server_url(&serveur)?.to_string();
+    if server.len() > 256
+        || !(share::MIN_TTL_SECONDS..=share::MAX_TTL_SECONDS).contains(&options.ttl_seconds)
+    {
+        return Err("Adresse ou durée de partage invalide.".into());
+    }
+    let target = Target {
+        categorie,
+        index,
+        reference,
+    };
+    let (stamp, payload) = one_entry(
+        &window,
+        &state,
+        &target,
+        Action::Share(server.clone(), options),
+        |entry| Ok(share::build_payload(entry, &options)),
+    )
+    .await?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            let store = state.active_session(stamp.epoch)?;
+            stamp.check(&state, &store)?;
+        }
+        let value = share::share_entry(&server, payload, options)?;
+        Ok(SessionReply {
+            state,
+            stamp,
+            value,
+        })
+    })
+    .await
+    .map_err(|_| "Le partage a été interrompu.".to_string())?
 }
 
 #[tauri::command]
@@ -487,11 +723,16 @@ fn protection_ecran_status(state: State<ScreenProtectionRuntime>) -> ScreenProte
 }
 
 #[tauri::command]
-fn definir_protection_ecran(
+async fn definir_protection_ecran(
+    window: tauri::WebviewWindow,
+    session: State<'_, AppState>,
     app: AppHandle,
-    state: State<ScreenProtectionRuntime>,
+    state: State<'_, ScreenProtectionRuntime>,
     enabled: bool,
 ) -> Result<ScreenProtectionStatus, String> {
+    let stamp = session.approve(&window, Action::Screen(enabled)).await?;
+    // L’application du réglage peut solliciter le thread principal de Tauri.
+    stamp.recheck(&session)?;
     state.set_enabled(&app, enabled)
 }
 
@@ -551,11 +792,18 @@ fn verrouillage_systeme_status(
 }
 
 #[tauri::command]
-fn definir_verrouillage_systeme(
-    state: State<SystemLockRuntime>,
+async fn definir_verrouillage_systeme(
+    window: tauri::WebviewWindow,
+    session: State<'_, AppState>,
+    state: State<'_, SystemLockRuntime>,
     on_session_lock: bool,
     on_sleep: bool,
 ) -> Result<SystemLockStatus, String> {
+    let stamp = session
+        .approve(&window, Action::System(on_session_lock, on_sleep))
+        .await?;
+    let store = session.active_session(stamp.epoch)?;
+    stamp.check(&session, &store)?;
     state.set_config(SystemLockConfig {
         on_session_lock,
         on_sleep,
@@ -563,49 +811,40 @@ fn definir_verrouillage_systeme(
 }
 
 #[tauri::command]
-fn unlock(state: State<AppState>, password: String) -> Result<AuthStatus, String> {
-    let mut guard = state
-        .unlock_guard
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?;
-    guard.check(std::time::Instant::now())?;
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?;
-
-    let result = store.unlock(password);
-    match &result {
-        Ok(()) => guard.record(true, std::time::Instant::now()),
-        Err(store::StoreError::InvalidPassword) => guard.record(false, std::time::Instant::now()),
-        Err(_) => {}
-    }
-    result.map_err(|error| error.to_string())?;
-    Ok(store.auth_status())
+async fn unlock(state: State<'_, AppState>, password: String) -> Result<AuthStatus, String> {
+    state
+        .authenticate(false, move |store| {
+            store.unlock(password)?;
+            Ok(store.prepare_open())
+        })
+        .await
 }
 
 #[tauri::command]
-fn changer_mot_de_passe_maitre(
+async fn changer_mot_de_passe_maitre(
+    window: tauri::WebviewWindow,
     app: AppHandle,
-    state: State<AppState>,
+    state: State<'_, AppState>,
     ancien_password: String,
     nouveau_password: String,
 ) -> Result<AuthStatus, String> {
     #[cfg(target_os = "macos")]
     let touch_id_was_enabled = macos_biometry::is_enabled();
 
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?;
-
-    store
-        .change_master_password(ancien_password, nouveau_password)
-        .map_err(|error| error.to_string())?;
-    let auth_status = store.auth_status();
-    #[cfg(target_os = "macos")]
-    let vault_key = store.vault_key_for_biometry().ok();
-    drop(store);
+    let stamp = state.approve(&window, Action::Master).await?;
+    let (auth_status, _vault_key) = state
+        .verify_approved(stamp, move |store| {
+            store.change_master_password(ancien_password, nouveau_password)?;
+            #[cfg(target_os = "macos")]
+            let key = store
+                .vault_key_for_biometry()
+                .ok()
+                .map(zeroize::Zeroizing::new);
+            #[cfg(not(target_os = "macos"))]
+            let key = ();
+            Ok((store.auth_status(), key))
+        })
+        .await?;
 
     // Touch ID conserve la clé du coffre, inchangée : elle est réécrite pour
     // convertir un ancien enrôlement qui contenait le mot de passe maître.
@@ -613,7 +852,7 @@ fn changer_mot_de_passe_maitre(
     {
         let _ = app;
         if touch_id_was_enabled
-            && vault_key
+            && _vault_key
                 .as_deref()
                 .map_or(true, |key| macos_biometry::store_password(key).is_err())
         {
@@ -629,25 +868,56 @@ fn changer_mot_de_passe_maitre(
 }
 
 #[tauri::command]
-fn lock(state: State<AppState>) -> Result<AuthStatus, String> {
+fn signaler_activite(
+    state: State<AppState>,
+    delai_ms: u64,
+    ouverture: Option<String>,
+) -> Result<(), String> {
+    let mut store = state.store.lock().map_err(|_| "Le coffre est indisponible.")?;
+    if let Some(ticket) = ouverture {
+        store.confirm_open(&ticket).map_err(|error| error.to_string())?;
+    }
+    store.record_activity(delai_ms).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn lock(app: AppHandle, state: State<AppState>) -> Result<AuthStatus, String> {
+    let mut store = state.store.lock().unwrap_or_else(|error| error.into_inner());
+    store.lock();
+    let status = store.auth_status();
+    drop(store);
+    desktop_autofill::reset(&app);
+    clear_icon_cache();
+    secure_clipboard::clear(&app, true);
+    Ok(status)
+}
+
+#[tauri::command]
+fn charger(
+    window: tauri::WebviewWindow,
+    app: AppHandle,
+    state: State<AppState>,
+    ouverture: Option<String>,
+) -> Result<View, String> {
+    use tauri::Emitter;
+    main_only(window.label())?;
     let mut store = state
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?;
-
-    store.lock();
-    clear_icon_cache();
-    Ok(store.auth_status())
-}
-
-#[tauri::command]
-fn charger(state: State<AppState>) -> Result<CategoryMap, String> {
-    state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .load()
-        .map_err(|error| error.to_string())
+    let was_open = store.require_unlocked().is_ok();
+    let result = store
+        .finish_open(ouverture)
+        .map(|data| project(&store, data));
+    let relocked = was_open && !store.has_session_key();
+    drop(store);
+    if relocked {
+        secure_clipboard::clear(&app, true);
+        desktop_autofill::reset(&app);
+        clear_icon_cache();
+        let _ = app.emit("system-locked", "lecture");
+    }
+    result.map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -686,38 +956,43 @@ fn ajouter(
 
 #[tauri::command]
 fn modifier(
+    window: tauri::WebviewWindow,
     state: State<AppState>,
     categorie: String,
     index: usize,
+    reference: String,
     plateforme: String,
     email: String,
-    mdp: String,
+    mdp: Option<String>,
     site: String,
-    notes: String,
-    totp_secret: String,
+    notes: Option<String>,
+    totp_secret: Option<String>,
     icon_url: String,
     tags: Option<Vec<String>>,
 ) -> Result<(), String> {
-    state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .update_password(
-            categorie,
-            index,
-            PasswordEntry {
-                plateforme,
-                email,
-                mdp,
-                site,
-                notes,
-                totp_secret,
-                icon_url,
-                tags: tags.unwrap_or_default(),
-                ..Default::default()
-            },
-        )
-        .map_err(|error| error.to_string())
+    let store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
+    main_only(window.label())?;
+    let target = Target {
+        categorie,
+        index,
+        reference,
+    };
+    let updated = selected(&store, &target, |old| {
+        Ok(PasswordEntry {
+            plateforme,
+            email,
+            site,
+            icon_url,
+            tags: tags.unwrap_or_default(),
+            mdp: mdp.unwrap_or_else(|| old.mdp.clone()),
+            notes: notes.unwrap_or_else(|| old.notes.clone()),
+            totp_secret: totp_secret.unwrap_or_else(|| old.totp_secret.clone()),
+            ..Default::default()
+        })
+    })?;
+    store
+        .update_password(target.categorie, index, updated)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -725,7 +1000,7 @@ fn supprimer_acces(
     state: State<AppState>,
     categorie: String,
     index: usize,
-) -> Result<CategoryMap, String> {
+) -> Result<View, String> {
     let store = state
         .store
         .lock()
@@ -734,7 +1009,10 @@ fn supprimer_acces(
     store
         .delete_password(categorie, index)
         .map_err(|error| error.to_string())?;
-    store.load().map_err(|error| error.to_string())
+    store
+        .load()
+        .map(|data| project(&store, data))
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -744,7 +1022,7 @@ fn fusionner_doublons(
     index_garde: usize,
     categorie_retiree: String,
     index_retire: usize,
-) -> Result<CategoryMap, String> {
+) -> Result<View, String> {
     let store = state
         .store
         .lock()
@@ -757,7 +1035,10 @@ fn fusionner_doublons(
             index_retire,
         )
         .map_err(|error| error.to_string())?;
-    store.load().map_err(|error| error.to_string())
+    store
+        .load()
+        .map(|data| project(&store, data))
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -785,7 +1066,7 @@ fn renommer_categorie(
 }
 
 #[tauri::command]
-fn supprimer_categorie(state: State<AppState>, categorie: String) -> Result<CategoryMap, String> {
+fn supprimer_categorie(state: State<AppState>, categorie: String) -> Result<View, String> {
     let store = state
         .store
         .lock()
@@ -794,7 +1075,10 @@ fn supprimer_categorie(state: State<AppState>, categorie: String) -> Result<Cate
     store
         .delete_category(categorie)
         .map_err(|error| error.to_string())?;
-    store.load().map_err(|error| error.to_string())
+    store
+        .load()
+        .map(|data| project(&store, data))
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -803,32 +1087,44 @@ fn generer() -> String {
 }
 
 #[tauri::command]
-fn charger_historique(state: State<AppState>) -> Result<Vec<ActivityRecord>, String> {
+fn charger_historique(state: State<AppState>) -> Result<Vec<Activity>, String> {
     state
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?
         .history()
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| Activity::from_entry(r.categorie, r.timestamp, r.entry))
+                .collect()
+        })
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn charger_corbeille(state: State<AppState>) -> Result<Vec<TrashRecord>, String> {
+fn charger_corbeille(state: State<AppState>) -> Result<Vec<Activity>, String> {
     state
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?
         .trash()
+        .map(|rows| {
+            rows.into_iter()
+                .map(|r| Activity::from_entry(r.categorie, r.timestamp, r.entry))
+                .collect()
+        })
         .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn restaurer_corbeille(state: State<AppState>, index: usize) -> Result<CategoryMap, String> {
-    state
+fn restaurer_corbeille(state: State<AppState>, index: usize) -> Result<View, String> {
+    let store = state
         .store
         .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
+        .map_err(|_| "Le coffre est indisponible.")?;
+    store
         .restore_trash(index)
+        .map(|data| project(&store, data))
         .map_err(|e| e.to_string())
 }
 
@@ -853,12 +1149,14 @@ fn supprimer_corbeille(state: State<AppState>, index: usize) -> Result<(), Strin
 }
 
 #[tauri::command]
-fn restaurer_historique(state: State<AppState>, index: usize) -> Result<CategoryMap, String> {
-    state
+fn restaurer_historique(state: State<AppState>, index: usize) -> Result<View, String> {
+    let store = state
         .store
         .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
+        .map_err(|_| "Le coffre est indisponible.")?;
+    store
         .restore_history(index)
+        .map(|data| project(&store, data))
         .map_err(|e| e.to_string())
 }
 
@@ -868,12 +1166,14 @@ fn definir_favori(
     categorie: String,
     index: usize,
     favorite: bool,
-) -> Result<CategoryMap, String> {
-    state
+) -> Result<View, String> {
+    let store = state
         .store
         .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
+        .map_err(|_| "Le coffre est indisponible.")?;
+    store
         .set_favorite(categorie, index, favorite)
+        .map(|data| project(&store, data))
         .map_err(|e| e.to_string())
 }
 
@@ -946,7 +1246,10 @@ fn normalize_site_input(site: &str) -> Result<String, String> {
     }
 
     let url = Url::parse(&candidate).map_err(|_| "Adresse du site invalide.".to_string())?;
-    if url.scheme() != "http" && url.scheme() != "https" {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
         return Err("Adresse du site invalide.".to_string());
     }
     Ok(url.to_string().trim_end_matches('/').to_string())
@@ -955,15 +1258,14 @@ fn normalize_site_input(site: &str) -> Result<String, String> {
 // Asynchrone : la résolution enchaîne plusieurs requêtes réseau et ne doit
 // pas bloquer le thread principal (la saisie du site gelait l'interface).
 #[tauri::command]
-async fn resoudre_icone_site(site: String, service: Option<String>) -> Result<SiteIcon, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        resolve_site_icon(&site, service.as_deref().unwrap_or_default())
-    })
-    .await
-    .map_err(|_| "La recherche de l’icône a été interrompue.".to_string())?
+async fn resoudre_icone_site(state: State<'_, AppState>, site: String) -> Result<SiteIcon, String> {
+    state.require_open()?;
+    tauri::async_runtime::spawn_blocking(move || resolve_site_icon(&site))
+        .await
+        .map_err(|_| "La recherche de l’icône a été interrompue.".to_string())?
 }
 
-fn resolve_site_icon(site: &str, service: &str) -> Result<SiteIcon, String> {
+fn resolve_site_icon(site: &str) -> Result<SiteIcon, String> {
     let normalized = normalize_site_input(&site)?;
     if normalized.is_empty() {
         return Ok(SiteIcon {
@@ -980,22 +1282,11 @@ fn resolve_site_icon(site: &str, service: &str) -> Result<SiteIcon, String> {
     let origin = url.origin().ascii_serialization();
 
     let fallback_label = fallback_label(origin.as_str());
-    let host = url.host_str().unwrap_or_default();
-    // Icônes déclarées par le site d'abord (fidèles et lisibles en mode sombre),
-    // puis /favicon.ico, le service d'icônes DuckDuckGo et enfin Simple Icons
-    // pour retrouver une marque quand l'hôte est mal saisi.
+    // N’envoyer ni le nom du service ni la liste des domaines à un annuaire tiers.
     let (page_origin, page_icons) = discover_page_icon_urls(&origin);
     let mut candidates = page_icons;
     candidates.push(format!("{origin}/favicon.ico"));
     candidates.push(format!("{page_origin}/favicon.ico"));
-    let icon_host = Url::parse(&page_origin)
-        .ok()
-        .and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_else(|| host.to_string());
-    if icon_host.contains('.') {
-        candidates.push(format!("https://icons.duckduckgo.com/ip3/{icon_host}.ico"));
-    }
-    candidates.extend(brand_icon_urls(service, host));
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|candidate| seen.insert(candidate.clone()));
 
@@ -1005,11 +1296,7 @@ fn resolve_site_icon(site: &str, service: &str) -> Result<SiteIcon, String> {
         let resolved = cached_icon_data_url(&candidate);
         if !resolved.is_empty() {
             icon_url = resolved;
-            source = if candidate.contains("cdn.simpleicons.org") {
-                "brand"
-            } else {
-                "favicon"
-            };
+            source = "favicon";
             break;
         }
     }
@@ -1019,50 +1306,6 @@ fn resolve_site_icon(site: &str, service: &str) -> Result<SiteIcon, String> {
         source: source.to_string(),
         fallback_label,
     })
-}
-
-fn icon_slug(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn brand_icon_urls(service: &str, host: &str) -> Vec<String> {
-    let words: Vec<String> = service
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(icon_slug)
-        .collect();
-    let mut slugs = Vec::new();
-    let service_slug = words.join("");
-    if !service_slug.is_empty() {
-        slugs.push(service_slug);
-        if let Some(last) = words.last() {
-            if !last.ends_with('s') {
-                let mut plural = words[..words.len().saturating_sub(1)].join("");
-                plural.push_str(last);
-                plural.push('s');
-                slugs.push(plural);
-            }
-        }
-    }
-    let host_slug = icon_slug(
-        host.trim_start_matches("www.")
-            .split('.')
-            .next()
-            .unwrap_or_default(),
-    );
-    if !host_slug.is_empty() {
-        slugs.push(host_slug);
-    }
-    slugs.sort();
-    slugs.dedup();
-    slugs
-        .into_iter()
-        .map(|slug| format!("https://cdn.simpleicons.org/{slug}?viewbox=auto"))
-        .collect()
 }
 
 fn html_attribute(tag: &str, attribute: &str) -> Option<String> {
@@ -1101,7 +1344,7 @@ fn extract_page_icon_urls(html: &str, origin: &str) -> Vec<String> {
         {
             if let Some(href) = html_attribute(tag, "href") {
                 if let Ok(url) = base.join(&href) {
-                    if matches!(url.scheme(), "http" | "https") {
+                    if url.scheme() == "https" && url.origin() == base.origin() && icons.len() < 4 {
                         icons.push(url.to_string());
                     }
                 }
@@ -1117,8 +1360,9 @@ fn extract_page_icon_urls(html: &str, origin: &str) -> Vec<String> {
 /// finale ainsi que les icônes déclarées, les `apple-touch-icon` en premier.
 fn discover_page_icon_urls(origin: &str) -> (String, Vec<String>) {
     let fallback = (origin.to_string(), Vec::new());
-    // Les balises <link> sont dans le <head> : inutile de lire toute la page.
-    let Ok(page) = safe_fetch::safe_get(
+    // Les balises <link> sont dans le <head> : seul le début de la page est lu,
+    // même quand la page entière dépasse la limite (Steam, Cloudflare…).
+    let Ok(page) = safe_fetch::safe_get_prefix(
         origin,
         "text/html,application/xhtml+xml",
         BROWSER_USER_AGENT,
@@ -1222,18 +1466,33 @@ fn icon_data_url(content_type: &str, bytes: &[u8]) -> Option<String> {
 }
 
 #[tauri::command]
-fn previsualiser_import(csv_text: String) -> Result<Vec<ImportCandidate>, String> {
-    importers::parse_import_file(&csv_text)
+fn previsualiser_import(
+    state: State<AppState>,
+    csv_text: String,
+) -> Result<Vec<vault_view::Preview>, String> {
+    let epoch = state.epoch()?;
+    state.require_open()?;
+    let entries = importers::parse_import_file(&zeroize::Zeroizing::new(csv_text))?;
+    let batch = vault_view::Batch {
+        id: PasswordStore::generate_password(),
+        entries,
+        expires: std::time::Instant::now() + Duration::from_secs(300),
+    };
+    let preview = batch.preview();
+    state.active_session(epoch)?.import_batch = Some(batch);
+    Ok(preview)
 }
 
-fn import_candidates(
-    state: &State<AppState>,
-    entries: Vec<ImportCandidate>,
-) -> Result<CategoryMap, String> {
-    let store = state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?;
+#[tauri::command]
+fn annuler_import(state: State<AppState>, lot: String) -> Result<(), String> {
+    let mut store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
+    if store.import_batch.as_ref().is_some_and(|b| b.id == lot) {
+        store.import_batch = None;
+    }
+    Ok(())
+}
+
+fn import_candidates(store: &PasswordStore, entries: Vec<ImportCandidate>) -> Result<View, String> {
     let items = entries
         .into_iter()
         .map(|candidate| {
@@ -1247,21 +1506,30 @@ fn import_candidates(
         })
         .collect();
     store.add_passwords(items).map_err(|e| e.to_string())?;
-    store.load().map_err(|e| e.to_string())
+    store
+        .load()
+        .map(|data| project(&store, data))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn importer_selection(
     state: State<AppState>,
-    entries: Vec<ImportCandidate>,
-) -> Result<CategoryMap, String> {
-    import_candidates(&state, entries)
+    entries: Vec<vault_view::Pick>,
+) -> Result<View, String> {
+    let mut store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
+    store.require_unlocked().map_err(|e| e.to_string())?;
+    let selected = vault_view::Batch::take_current(&mut store.import_batch, entries)?;
+    import_candidates(&store, selected)
 }
 
 #[tauri::command]
-fn importer_navigateur(state: State<AppState>, csv_text: String) -> Result<CategoryMap, String> {
-    let entries = importers::parse_import_file(&csv_text)?;
-    import_candidates(&state, entries)
+fn importer_navigateur(state: State<AppState>, csv_text: String) -> Result<View, String> {
+    let epoch = state.epoch()?;
+    state.require_open()?;
+    let entries = importers::parse_import_file(&zeroize::Zeroizing::new(csv_text))?;
+    let store = state.active_session(epoch)?;
+    import_candidates(&store, entries)
 }
 
 #[derive(serde::Serialize)]
@@ -1270,16 +1538,216 @@ struct TotpCode {
     remaining: u64,
 }
 
+// Un verrouillage peut intervenir entre le retour de la commande et la sérialisation.
+struct SessionReply<T> {
+    state: AppState,
+    stamp: Stamp,
+    value: T,
+}
+
+impl<T: serde::Serialize> serde::Serialize for SessionReply<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let _guard = self
+            .state
+            .active_session(self.stamp.epoch)
+            .map_err(serde::ser::Error::custom)?;
+        self.stamp
+            .check(&self.state, &_guard)
+            .map_err(serde::ser::Error::custom)?;
+        self.value.serialize(serializer)
+    }
+}
+
+impl Drop for TotpCode {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.code);
+    }
+}
+
+struct SecretReply(zeroize::Zeroizing<String>);
+impl serde::Serialize for SecretReply {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+async fn one_entry<T>(
+    window: &tauri::WebviewWindow,
+    state: &AppState,
+    target: &Target,
+    operation: Action,
+    action: impl FnOnce(&PasswordEntry) -> Result<T, String>,
+) -> Result<(Stamp, T), String> {
+    let mut permit = state
+        .authorize(window, operation.clone(), Some(target))
+        .await?;
+    let store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
+    let stamp = permit.consume(state, &store, &operation, Some(target))?;
+    let value = selected(&store, target, |entry| {
+        stamp.check(state, &store)?;
+        action(entry)
+    })?;
+    Ok((stamp, value))
+}
+
+async fn reply_for<T>(
+    window: &tauri::WebviewWindow,
+    state: &AppState,
+    target: &Target,
+    operation: Action,
+    action: impl FnOnce(&PasswordEntry) -> Result<T, String>,
+) -> Result<SessionReply<T>, String> {
+    let (stamp, value) = one_entry(window, state, target, operation, action).await?;
+    Ok(SessionReply {
+        state: state.clone(),
+        stamp,
+        value,
+    })
+}
+
 #[tauri::command]
-fn generer_totp(secret: String) -> Result<TotpCode, String> {
-    let normalized = normalize_totp_secret(&secret)?;
-    let key = data_encoding::BASE32_NOPAD
-        .decode(normalized.as_bytes())
-        .map_err(|_| "Clé 2FA invalide.".to_string())?;
-    let now = std::time::SystemTime::now()
+async fn consulter_mot_de_passe(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    cible: Target,
+) -> Result<SessionReply<SecretReply>, String> {
+    reply_for(&window, &state, &cible, Action::Password, |e| {
+        Ok(SecretReply(zeroize::Zeroizing::new(e.mdp.clone())))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn consulter_notes(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    cible: Target,
+) -> Result<SessionReply<SecretReply>, String> {
+    reply_for(&window, &state, &cible, Action::Notes, |e| {
+        Ok(SecretReply(zeroize::Zeroizing::new(e.notes.clone())))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn consulter_cle_totp(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    cible: Target,
+) -> Result<SessionReply<SecretReply>, String> {
+    reply_for(&window, &state, &cible, Action::Seed, |e| {
+        Ok(SecretReply(zeroize::Zeroizing::new(e.totp_secret.clone())))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn copier_mot_de_passe(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    cible: Target,
+    delai_ms: u64,
+) -> Result<(), String> {
+    one_entry(
+        &window,
+        &state,
+        &cible,
+        Action::CopyPassword(delai_ms),
+        |e| secure_clipboard::write(window.app_handle(), &e.mdp, delai_ms),
+    )
+    .await
+    .map(|(_, result)| result)
+}
+
+#[tauri::command]
+fn copier_texte(
+    window: tauri::WebviewWindow,
+    state: State<AppState>,
+    texte: String,
+    delai_ms: u64,
+) -> Result<(), String> {
+    let value = zeroize::Zeroizing::new(texte);
+    main_only(window.label())?;
+    let store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
+    store.require_unlocked().map_err(|e| e.to_string())?;
+    secure_clipboard::write(window.app_handle(), &value, delai_ms)
+}
+
+#[tauri::command]
+async fn analyser_coffre(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<health::Report, String> {
+    main_only(window.label())?;
+    let epoch = state.epoch()?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (data, key) = {
+            let store = state.active_session(epoch)?;
+            (
+                vault_view::Scoped(store.load().map_err(|e| e.to_string())?),
+                store.view_key.clone(),
+            )
+        };
+        health::analyze(data, &key[..], unix_seconds()?, || {
+            state.active_session(epoch).map(drop)
+        })
+    })
+    .await
+    .map_err(|_| "Analyse interrompue.".to_string())?
+}
+
+#[tauri::command]
+async fn generer_totp(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    cible: Target,
+    demande: Option<bool>,
+) -> Result<SessionReply<TotpCode>, String> {
+    reply_for(
+        &window,
+        &state,
+        &cible,
+        if demande.unwrap_or(false) {
+            Action::Code
+        } else {
+            Action::PreviewCode
+        },
+        |e| totp_at(&e.totp_secret, unix_seconds()?),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn copier_totp(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    cible: Target,
+    delai_ms: u64,
+) -> Result<u64, String> {
+    one_entry(&window, &state, &cible, Action::CopyCode(delai_ms), |e| {
+        let otp = totp_at(&e.totp_secret, unix_seconds()?)?;
+        secure_clipboard::write(window.app_handle(), &otp.code, delai_ms)?;
+        Ok(otp.remaining)
+    })
+    .await
+    .map(|(_, result)| result)
+}
+
+fn unix_seconds() -> Result<u64, String> {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs();
+        .map(|d| d.as_secs())
+        .map_err(|_| "Horloge indisponible.".into())
+}
+
+fn totp_at(secret: &str, now: u64) -> Result<TotpCode, String> {
+    let normalized = zeroize::Zeroizing::new(normalize_totp_secret(secret)?);
+    let key = zeroize::Zeroizing::new(
+        data_encoding::BASE32_NOPAD
+            .decode(normalized.as_bytes())
+            .map_err(|_| "Clé 2FA invalide.")?,
+    );
     let counter = now / 30;
     let mut mac =
         Hmac::<Sha1>::new_from_slice(&key).map_err(|_| "Clé 2FA invalide.".to_string())?;
@@ -1298,20 +1766,20 @@ fn generer_totp(secret: String) -> Result<TotpCode, String> {
 
 fn normalize_totp_secret(secret: &str) -> Result<String, String> {
     let raw = secret.trim();
-    let value = if raw.to_ascii_lowercase().starts_with("otpauth://") {
+    let mut normalized = if raw
+        .get(..10)
+        .is_some_and(|s| s.eq_ignore_ascii_case("otpauth://"))
+    {
         let url = Url::parse(raw).map_err(|_| "Clé 2FA invalide.".to_string())?;
         url.query_pairs()
             .find(|(key, _)| key.eq_ignore_ascii_case("secret"))
-            .map(|(_, value)| value.to_string())
+            .map(|(_, value)| value.into_owned())
             .unwrap_or_default()
     } else {
         raw.to_string()
     };
-    let normalized: String = value
-        .to_uppercase()
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '=')
-        .collect();
+    normalized.retain(|c| !c.is_whitespace() && c != '=');
+    normalized.make_ascii_uppercase();
     if normalized.is_empty() {
         Err("Clé 2FA invalide.".to_string())
     } else {
@@ -1322,10 +1790,9 @@ fn normalize_totp_secret(secret: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        brand_icon_urls, extract_page_icon_urls, icon_data_url, normalize_site_input,
-        normalize_totp_secret, resolve_change_password_url, resolve_site_icon,
-        should_keep_running_after_close, sniff_image_type, UnlockGuard, FREE_UNLOCK_ATTEMPTS,
-        MAX_UNLOCK_DELAY,
+        extract_page_icon_urls, icon_data_url, normalize_site_input, normalize_totp_secret,
+        resolve_change_password_url, resolve_site_icon, should_keep_running_after_close,
+        sniff_image_type, UnlockGuard, FREE_UNLOCK_ATTEMPTS, MAX_UNLOCK_DELAY,
     };
     use std::time::Duration;
 
@@ -1333,6 +1800,39 @@ mod tests {
     fn closing_the_main_window_keeps_clave_running_for_autofill() {
         assert!(should_keep_running_after_close("main"));
         assert!(!should_keep_running_after_close("secondary"));
+    }
+
+    #[test]
+    fn late_reply_is_rejected_even_after_unlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut store =
+            super::PasswordStore::new(path.join("data"), path.join("key"), path.join("auth"));
+        let pass = "test local de session 42!";
+        store.setup_master_password(pass.into()).unwrap();
+        let state = super::AppState {
+            store: std::sync::Arc::new(std::sync::Mutex::new(store)),
+            unlock_guard: Default::default(),
+            gate: Default::default(),
+        };
+        let reply = super::SessionReply {
+            state: state.clone(),
+            stamp: state.stamp().unwrap(),
+            value: super::SecretReply(zeroize::Zeroizing::new("choisi".into())),
+        };
+        assert_eq!(serde_json::to_string(&reply).unwrap(), r#""choisi""#);
+        state.store.lock().unwrap().lock();
+        assert!(serde_json::to_string(&reply).is_err());
+        state.store.lock().unwrap().unlock(pass.into()).unwrap();
+        assert!(serde_json::to_string(&reply).is_err());
+    }
+
+    #[test]
+    fn totp_matches_rfc6238_six_digit_suffix() {
+        let otp = super::totp_at("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59).unwrap();
+        assert_eq!(otp.code, "287082");
+        assert_eq!(otp.remaining, 1);
+        assert!(super::totp_at("!!!!", 59).is_err());
     }
 
     #[test]
@@ -1394,7 +1894,7 @@ mod tests {
 
     #[test]
     fn resolve_site_icon_uses_fallback_when_remote_icon_is_unavailable() {
-        let icon = resolve_site_icon("http://localhost:1", "").unwrap();
+        let icon = resolve_site_icon("http://localhost:1").unwrap();
 
         assert_eq!(icon.icon_url, "");
         assert_eq!(icon.source, "fallback");
@@ -1402,24 +1902,23 @@ mod tests {
     }
 
     #[test]
-    fn brand_icon_candidates_recover_the_epic_games_typo() {
-        let candidates = brand_icon_urls("Epic Game", "www.epicgame.com");
-
-        assert!(candidates.iter().any(|url| url.contains("/epicgames?")));
+    fn site_addresses_cannot_embed_credentials() {
+        assert!(normalize_site_input("https://user:code@example.org").is_err());
     }
 
     #[test]
     fn page_icon_discovery_supports_standard_and_apple_icons() {
         let html = r#"<html><head>
             <link rel="icon" href="/assets/favicon.png">
-            <link href='https://cdn.example.com/touch.png' rel='apple-touch-icon'>
+            <link href='/touch.png' rel='apple-touch-icon'>
+            <link href='https://cdn.example.com/tracker.png' rel='icon'>
         </head></html>"#;
 
         assert_eq!(
             extract_page_icon_urls(html, "https://example.com"),
             vec![
                 "https://example.com/assets/favicon.png",
-                "https://cdn.example.com/touch.png",
+                "https://example.com/touch.png",
             ]
         );
     }
@@ -1433,6 +1932,32 @@ mod tests {
             Some("image/svg+xml")
         );
         assert_eq!(sniff_image_type(b"<!doctype html>"), None);
+    }
+
+    #[test]
+    fn protected_actions_do_not_reopen_locked_or_expired_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::PasswordStore::new(
+            dir.path().join("vault"),
+            dir.path().join("key"),
+            dir.path().join("auth"),
+        );
+        let state = super::AppState {
+            store: std::sync::Arc::new(std::sync::Mutex::new(store)),
+            unlock_guard: Default::default(),
+            gate: Default::default(),
+        };
+        let epoch = state.epoch().unwrap();
+        assert!(state.verify(epoch, true, |_| Ok(())).is_err());
+        state.store.lock().unwrap().lock();
+        assert!(state.verify(epoch, false, |_| Ok(())).is_err());
+        let next = state.epoch().unwrap();
+        for _ in 0..FREE_UNLOCK_ATTEMPTS {
+            let _ = state.verify::<()>(next, false, |_| {
+                Err(super::store::StoreError::InvalidRecoveryKey)
+            });
+        }
+        assert!(state.verify(next, false, |_| Ok(())).is_err());
     }
 
     #[test]
@@ -1466,27 +1991,51 @@ mod tests {
 }
 
 #[tauri::command]
-fn exporter(state: State<AppState>, password: String) -> Result<String, String> {
-    state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .export_backup(password)
-        .map_err(|error| error.to_string())
+async fn exporter(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<SessionReply<String>, String> {
+    let password = zeroize::Zeroizing::new(password);
+    let mut permit = state.authorize(&window, Action::Export, None).await?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let value;
+        let stamp;
+        {
+            let store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
+            stamp = permit.consume(&state, &store, &Action::Export, None)?;
+            value = store
+                .export_backup(password.to_string())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(SessionReply {
+            state,
+            stamp,
+            value,
+        })
+    })
+    .await
+    .map_err(|_| "La sauvegarde a été interrompue.".to_string())?
 }
 
 #[tauri::command]
-fn importer(
-    state: State<AppState>,
+async fn importer(
+    state: State<'_, AppState>,
     password: String,
     backup_json: String,
-) -> Result<CategoryMap, String> {
-    state
-        .store
-        .lock()
-        .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .import_backup(password, backup_json)
-        .map_err(|error| error.to_string())
+) -> Result<View, String> {
+    let epoch = state.epoch()?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = state.active_session(epoch)?;
+        store
+            .import_backup(password, backup_json)
+            .map(|data| project(&store, data))
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "L’import a été interrompu.".to_string())?
 }
 
 fn should_keep_running_after_close(window_label: &str) -> bool {
@@ -1513,7 +2062,13 @@ fn macos_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         ..Default::default()
     };
     let settings = MenuItem::with_id(app, "settings", "Réglages…", true, Some("Cmd+,"))?;
-    let lock = MenuItem::with_id(app, "lock", "Verrouiller le coffre", true, Some("Cmd+Shift+L"))?;
+    let lock = MenuItem::with_id(
+        app,
+        "lock",
+        "Verrouiller le coffre",
+        true,
+        Some("Cmd+Shift+L"),
+    )?;
     let search = MenuItem::with_id(app, "search", "Rechercher…", true, Some("Cmd+K"))?;
 
     let app_menu = Submenu::with_items(
@@ -1583,6 +2138,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
+        .manage(secure_clipboard::ClipboardState::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
@@ -1590,16 +2146,14 @@ pub fn run() {
     #[cfg(not(target_os = "macos"))]
     let builder = builder.plugin(tauri_plugin_biometry::init());
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .menu(macos_menu)
-        .on_menu_event(|app, event| {
-            let action = event.id.as_ref();
-            if matches!(action, "settings" | "lock" | "search") {
-                use tauri::Emitter;
-                show_main_window(app);
-                let _ = app.emit("menu-action", action);
-            }
-        });
+    let builder = builder.menu(macos_menu).on_menu_event(|app, event| {
+        let action = event.id.as_ref();
+        if matches!(action, "settings" | "lock" | "search") {
+            use tauri::Emitter;
+            show_main_window(app);
+            let _ = app.emit("menu-action", action);
+        }
+    });
 
     builder
         .setup(|app| {
@@ -1624,7 +2178,8 @@ pub fn run() {
             }
             app.manage(AppState {
                 store: store.clone(),
-                unlock_guard: Mutex::new(UnlockGuard::default()),
+                unlock_guard: Arc::new(Mutex::new(UnlockGuard::default())),
+                gate: Default::default(),
             });
             app.manage(autofill_runtime);
             app.manage(desktop_autofill::DesktopAutofill::default());
@@ -1685,6 +2240,21 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if should_keep_running_after_close(window.label()) {
+                if matches!(event, WindowEvent::Focused(true))
+                    && window
+                        .try_state::<desktop_autofill::DesktopAutofill>()
+                        .is_some()
+                {
+                    desktop_autofill::reset(window.app_handle());
+                }
+                if matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                ) {
+                    if let Some(state) = window.try_state::<AppState>() {
+                        state.gate.closed();
+                    }
+                }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
@@ -1703,7 +2273,16 @@ pub fn run() {
             unlock,
             changer_mot_de_passe_maitre,
             lock,
+            signaler_activite,
             charger,
+            consulter_mot_de_passe,
+            consulter_notes,
+            consulter_cle_totp,
+            copier_mot_de_passe,
+            copier_totp,
+            copier_texte,
+            analyser_coffre,
+            annuler_import,
             ajouter,
             modifier,
             supprimer_acces,
@@ -1729,6 +2308,7 @@ pub fn run() {
             importer,
             autofill_status,
             set_autofill_enabled,
+            copier_code_liaison,
             rotate_autofill_token,
             set_desktop_autofill_enabled,
             suggestion_application,

@@ -12,7 +12,7 @@ class TauriReactAppTest(unittest.TestCase):
         self.assertIn('id="root"', html)
         self.assertIn('/main.jsx', html)
         self.assertIn("createRoot", main)
-        self.assertIn("framer-motion", package["dependencies"])
+        self.assertIn("motion", package["dependencies"])
         self.assertIn("react", package["dependencies"])
         self.assertFalse(Path("src/script.js").exists())
 
@@ -37,7 +37,37 @@ class TauriReactAppTest(unittest.TestCase):
         self.assertIn("prefers-reduced-motion", style)
         self.assertNotIn('"csp": null', config)
         self.assertIn("PBKDF2-HMAC-SHA256", store)
+        self.assertIn("Argon2id-v19-m65536-p4", store)
         self.assertIn("wrapped_key", store)
+
+    def test_browser_refresh_broadcast_has_no_account_payload(self):
+        source = Path("src-tauri/src/autofill.rs").read_text(encoding="utf-8")
+        self.assertIn('app.emit("vault-changed", ())', source)
+        self.assertEqual(source.count('"vault-changed"'), 1)
+
+    def test_ipc_scopes_are_separate_and_cover_all_commands(self):
+        manifest = json.loads(Path("src-tauri/permissions/clave.json").read_text(encoding="utf-8"))
+        scopes = {item["identifier"]: set(item["commands"]["allow"]) for item in manifest["permission"]}
+        popup = scopes["suggestions-bureau"]
+        main = scopes["coffre-principal"]
+        self.assertEqual(popup, {"suggestion_application", "remplir_application", "ignorer_application", "ouvrir_clave_depuis_application"})
+        self.assertTrue(main.isdisjoint(popup))
+        sensitive = {"copier_code_liaison", "consulter_mot_de_passe", "consulter_notes", "consulter_cle_totp",
+                     "generer_totp", "copier_totp", "copier_mot_de_passe", "copier_texte",
+                     "analyser_coffre", "charger", "partager_acces", "modifier"}
+        self.assertTrue(sensitive <= main)
+        for path in Path("src-tauri/capabilities").glob("*.json"):
+            acl = json.loads(path.read_text(encoding="utf-8"))
+            if "coffre-principal" in acl["permissions"]:
+                self.assertEqual(acl["windows"], ["main"])
+                self.assertNotIn("remote", acl)
+            self.assertFalse(any(str(p).startswith("clipboard-manager:") for p in acl["permissions"]))
+        source = Path("src-tauri/src/lib.rs").read_text(encoding="utf-8")
+        handlers = source.split("tauri::generate_handler![", 1)[1].split("]", 1)[0]
+        self.assertEqual({name.strip() for name in handlers.split(",") if name.strip()}, main | popup)
+        capability = json.loads(Path("src-tauri/capabilities/desktop-autofill.json").read_text(encoding="utf-8"))
+        self.assertEqual(capability["windows"], ["desktop-autofill"])
+        self.assertEqual(set(capability["permissions"]), {"suggestions-bureau", "core:event:allow-listen", "core:event:allow-unlisten"})
 
 
 if __name__ == "__main__":

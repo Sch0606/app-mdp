@@ -42,7 +42,7 @@ Pour les secrets sensibles, utilisez le **déchiffreur hors ligne**
    ```bash
    sha256sum dechiffreur-clave.html
    ```
-   Empreinte attendue : `1422b591339e221bb4b1302bce9b7569838ca68d3fa3887ee64f14b3df201e79`
+   Empreinte attendue : `ad4c5dbfe0c8c0a768b0de0b4bfa14882a426e819f882100ee6eef6e1c6cd56a`
 3. Ouvrez le fichier dans le navigateur et collez le lien complet. La page ne demande au
    serveur que le texte chiffré ; la clé ne lui est jamais transmise.
 
@@ -218,8 +218,8 @@ Clave refuse les adresses en `http://`, sauf `localhost` pour le développement.
 ## Référence technique
 
 Variables d’environnement : `PORT` (8787), `HOST` (127.0.0.1), `TRUST_PROXY=1` derrière un proxy
-inverse (utilise la première adresse de `X-Forwarded-For` pour la limitation de débit — le proxy
-doit donc la remplacer, pas la compléter).
+inverse de confiance. Le limiteur utilise la dernière adresse de `X-Forwarded-For`. Le proxy
+doit y inscrire l’adresse du client et être le seul à pouvoir joindre le serveur.
 
 Ouvrir la page (`GET /s/<id>`) ne consomme pas le secret : les aperçus de liens des messageries
 ne le détruisent donc pas.

@@ -23,6 +23,7 @@ use crate::store::PasswordStore;
 #[serde(rename_all = "kebab-case")]
 pub enum LockReason {
     SessionLock,
+    Inactivity,
     Sleep,
     LidClosed,
 }
@@ -53,6 +54,7 @@ impl SystemLockConfig {
     pub fn applies_to(&self, reason: LockReason) -> bool {
         match reason {
             LockReason::SessionLock => self.on_session_lock,
+            LockReason::Inactivity => true,
             LockReason::Sleep | LockReason::LidClosed => self.on_sleep,
         }
     }
@@ -94,12 +96,14 @@ impl SystemLockRuntime {
     }
 
     pub fn set_config(&self, config: SystemLockConfig) -> Result<SystemLockStatus, String> {
-        *self.config.lock().map_err(|_| "Réglage indisponible.")? = config;
+        let mut current = self.config.lock().map_err(|_| "Réglage indisponible.")?;
         if let Some(parent) = self.config_path.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         let raw = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
         crate::store::write_private_file(&self.config_path, raw.as_bytes()).map_err(|error| error.to_string())?;
+        *current = config;
+        drop(current);
         self.status()
     }
 
@@ -117,20 +121,32 @@ impl SystemLockRuntime {
         let Ok(mut store) = self.store.lock() else {
             return false;
         };
-        let was_unlocked = store.auth_status().unlocked;
-        store.lock();
-        was_unlocked
+        if reason == LockReason::Inactivity {
+            return store.lock_if_idle();
+        }
+        store.lock()
     }
 }
 
 fn on_system_event(runtime: &SystemLockRuntime, app: &AppHandle, reason: LockReason) {
     if runtime.handle(reason) {
+        crate::desktop_autofill::reset(app);
+        crate::clear_icon_cache();
+        crate::secure_clipboard::clear(app, true);
         let _ = app.emit("system-locked", reason);
     }
 }
 
 /// Démarre l'écoute. Doit être appelé depuis `setup` (thread principal sur macOS).
 pub fn start(runtime: SystemLockRuntime, app: AppHandle) {
+    // Fonctionne même lorsque la fenêtre est masquée ou que ses minuteries sont suspendues.
+    let idle = runtime.clone();
+    let handle = app.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        on_system_event(&idle, &handle, LockReason::Inactivity);
+        crate::secure_clipboard::clear(&handle, false);
+    });
     #[cfg(target_os = "windows")]
     windows::start(runtime, app);
     #[cfg(target_os = "macos")]

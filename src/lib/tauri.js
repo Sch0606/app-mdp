@@ -21,9 +21,6 @@ export const tauri = {
     if (!api.event?.listen) return Promise.resolve(() => {})
     return api.event.listen(eventName, handler)
   },
-  get clipboard() {
-    return getTauri().clipboardManager
-  },
   get updater() {
     return {
       check: checkUpdater,

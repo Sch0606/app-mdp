@@ -16,6 +16,7 @@ use rand::{rngs::OsRng, RngCore};
 use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 use url::Url;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::store::PasswordEntry;
 
@@ -57,6 +58,22 @@ pub struct ShareLink {
     pub expires_at: u64,
 }
 
+impl Drop for SharePayload {
+    fn drop(&mut self) {
+        self.title.zeroize();
+        self.username.zeroize();
+        self.password.zeroize();
+        self.url.zeroize();
+        self.notes.zeroize();
+    }
+}
+
+impl Drop for ShareLink {
+    fn drop(&mut self) {
+        self.url.zeroize();
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CreatedSecret {
@@ -84,18 +101,20 @@ pub fn build_payload(entry: &PasswordEntry, options: &ShareOptions) -> SharePayl
 
 /// Renvoie `(texte chiffré, clé)` encodés en base64url : `nonce || chiffré || tag`.
 pub fn encrypt_payload(payload: &SharePayload) -> Result<(String, String), String> {
-    let mut plaintext = serde_json::to_vec(payload)
-        .map_err(|_| "Le contenu n’a pas pu être préparé.".to_string())?;
+    let mut plaintext = Zeroizing::new(
+        serde_json::to_vec(payload)
+            .map_err(|_| "Le contenu n’a pas pu être préparé.".to_string())?,
+    );
     let padded = plaintext.len().div_ceil(PADDING_BLOCK) * PADDING_BLOCK;
     plaintext.resize(padded, b' ');
-    let mut key = [0u8; KEY_LENGTH];
+    let mut key = Zeroizing::new([0u8; KEY_LENGTH]);
     let mut nonce = [0u8; NONCE_LENGTH];
-    OsRng.fill_bytes(&mut key);
+    OsRng.fill_bytes(&mut *key);
     OsRng.fill_bytes(&mut nonce);
     let cipher =
-        Aes256Gcm::new_from_slice(&key).map_err(|_| "Clé de partage invalide.".to_string())?;
+        Aes256Gcm::new_from_slice(&*key).map_err(|_| "Clé de partage invalide.".to_string())?;
     let encrypted = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext.as_ref())
+        .encrypt(Nonce::from_slice(&nonce), plaintext.as_slice())
         .map_err(|_| "Le chiffrement a échoué.".to_string())?;
     let mut blob = nonce.to_vec();
     blob.extend_from_slice(&encrypted);
@@ -145,17 +164,19 @@ fn valid_id(id: &str) -> bool {
 
 pub fn share_entry(
     server: &str,
-    entry: &PasswordEntry,
+    payload: SharePayload,
     options: ShareOptions,
 ) -> Result<ShareLink, String> {
     if !(MIN_TTL_SECONDS..=MAX_TTL_SECONDS).contains(&options.ttl_seconds) {
         return Err("Durée de validité invalide.".to_string());
     }
-    if entry.mdp.is_empty() {
+    if payload.password.is_empty() {
         return Err("Cet accès n’a pas de mot de passe à partager.".to_string());
     }
     let base = normalize_server_url(server)?;
-    let (ciphertext, key) = encrypt_payload(&build_payload(entry, &options))?;
+    let (ciphertext, key) = encrypt_payload(&payload)?;
+    drop(payload);
+    let key = Zeroizing::new(key);
     let body =
         serde_json::json!({ "ciphertext": ciphertext, "ttl": options.ttl_seconds }).to_string();
 
@@ -182,10 +203,9 @@ pub fn share_entry(
             status.as_u16()
         ));
     }
-    let text = response
-        .text()
+    let text = crate::safe_fetch::read_limited(response, 8192)
         .map_err(|_| "Réponse illisible du serveur de partage.".to_string())?;
-    let created: CreatedSecret = serde_json::from_str(&text)
+    let created: CreatedSecret = serde_json::from_slice(&text)
         .map_err(|_| "Réponse inattendue du serveur de partage.".to_string())?;
     if !valid_id(&created.id) {
         return Err("Réponse inattendue du serveur de partage.".to_string());
@@ -286,7 +306,7 @@ mod tests {
     fn share_rejects_out_of_range_ttl() {
         let mut opts = options();
         opts.ttl_seconds = MAX_TTL_SECONDS + 1;
-        assert!(share_entry("https://example.com", &entry(), opts).is_err());
+        assert!(share_entry("https://example.com", build_payload(&entry(), &opts), opts).is_err());
     }
 
     #[test]
@@ -303,8 +323,7 @@ mod tests {
             include_notes: false,
         };
         let (short, _) = encrypt_payload(&build_payload(&entry("a"), &options)).unwrap();
-        let (long, _) =
-            encrypt_payload(&build_payload(&entry(&"b".repeat(60)), &options)).unwrap();
+        let (long, _) = encrypt_payload(&build_payload(&entry(&"b".repeat(60)), &options)).unwrap();
         assert_eq!(short.len(), long.len());
     }
 }

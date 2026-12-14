@@ -1,26 +1,16 @@
 import { ShieldCheck } from '../ui/icons.js'
-import { memo, useEffect, useState } from 'react'
+import { memo } from 'react'
 
-const pendingAudit = { weak: 0, reused: 0, stale: 0, score: 100, label: 'Analyse', averageStrength: 100, total: 0 }
-
-export const SecurityTools = memo(function SecurityTools({ entries, onOpen }) {
-  const [audit, setAudit] = useState(pendingAudit)
-  const alerts = audit.weak + audit.reused + audit.stale
-
-  useEffect(() => {
-    let active = true
-    import('../../lib/passwordStrength.js').then(({ auditEntries }) => {
-      if (active) setAudit(auditEntries(entries))
-    })
-    return () => { active = false }
-  }, [entries])
+export const SecurityTools = memo(function SecurityTools({ report, onOpen }) {
+  const score = report?.score ?? '—'
+  const alerts = report?.alerts ?? 0
 
   return (
-    <button className="security-summary" type="button" onClick={onOpen} aria-label={`Santé du coffre, score ${audit.score} sur 100`}>
+    <button className="security-summary" type="button" onClick={onOpen} aria-label={`Santé du coffre, score ${score} sur 100`}>
       <span className="security-summary-icon"><ShieldCheck size={17} /></span>
       <span className="security-summary-copy">
-        <strong>{audit.score}/100</strong>
-        <small>{alerts ? `${alerts} alerte${alerts > 1 ? 's' : ''}` : 'Tout va bien'}</small>
+        <strong>{score}/100</strong>
+        <small>{report?.error ? 'Indisponible' : !report ? 'Analyse' : alerts ? `${alerts} alerte${alerts > 1 ? 's' : ''}` : 'Tout va bien'}</small>
       </span>
     </button>
   )

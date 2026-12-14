@@ -1,7 +1,7 @@
 //! Téléchargements sortants protégés contre la SSRF.
 //!
 //! Les adresses des sites proviennent du coffre, donc potentiellement d’un fichier
-//! importé. Chaque requête (et chaque redirection) est revalidée : schéma HTTP(S),
+//! importé. Chaque requête (et chaque redirection) est revalidée : schéma HTTPS,
 //! port standard, résolution DNS vers des adresses publiques uniquement, connexion
 //! épinglée sur l’adresse vérifiée (pas de rebinding DNS), taille et durée bornées.
 
@@ -51,8 +51,12 @@ fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         let [c, d] = segments[7].to_be_bytes();
         return is_public_ipv4(Ipv4Addr::new(a, b, c, d));
     }
-    !(ip.is_unspecified()
-        || ip.is_loopback()
+    // Seul le préfixe global unicast 2000::/3 est utilisable ici.
+    // Exclure les mécanismes de transition et les préfixes de documentation.
+    !((segments[0] & 0xe000) != 0x2000
+        || segments[0] == 0x2002
+        || (segments[0] == 0x2001 && segments[1] < 0x0200)
+        || (segments[0] == 0x3fff && segments[1] < 0x1000)
         || ip.is_multicast()
         || (segments[0] & 0xfe00) == 0xfc00 // fc00::/7 unique local
         || (segments[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
@@ -70,7 +74,7 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 
 /// Vérifie l’URL et renvoie l’adresse publique sur laquelle épingler la connexion.
 fn validate_target(url: &Url) -> Result<(String, SocketAddr), String> {
-    if !matches!(url.scheme(), "http" | "https") {
+    if url.scheme() != "https" {
         return Err("Protocole refusé.".to_string());
     }
     if !url.username().is_empty() || url.password().is_some() {
@@ -79,7 +83,7 @@ fn validate_target(url: &Url) -> Result<(String, SocketAddr), String> {
     let port = url
         .port_or_known_default()
         .ok_or_else(|| "Port introuvable.".to_string())?;
-    if url.port().is_some() && !matches!(port, 80 | 443) {
+    if port != 443 {
         return Err("Port non standard refusé.".to_string());
     }
     let host = url
@@ -88,7 +92,11 @@ fn validate_target(url: &Url) -> Result<(String, SocketAddr), String> {
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_ascii_lowercase();
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
+    if host.ends_with('.')
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+    {
         return Err("Hôte local refusé.".to_string());
     }
     let addresses: Vec<SocketAddr> = (host.as_str(), port)
@@ -101,12 +109,56 @@ fn validate_target(url: &Url) -> Result<(String, SocketAddr), String> {
     Ok((host, addresses[0]))
 }
 
+/// Lit au plus `max_bytes` octets et ignore la suite, pour ne garder que le
+/// début d’un document (le `<head>` d’une page HTML).
+pub fn read_prefix(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(max_bytes as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Lecture impossible.".to_string())?;
+    Ok(bytes)
+}
+
+pub fn read_limited(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Lecture impossible.".to_string())?;
+    if bytes.len() > max_bytes {
+        return Err("Ressource trop volumineuse.".to_string());
+    }
+    Ok(bytes)
+}
+
 /// GET sans suivi automatique des redirections : chaque saut est revalidé.
 pub fn safe_get(
     url: &str,
     accept: &str,
     user_agent: &str,
     max_bytes: usize,
+) -> Result<FetchedResource, String> {
+    fetch(url, accept, user_agent, max_bytes, false)
+}
+
+/// Comme `safe_get`, mais une ressource plus grande que `max_bytes` est
+/// tronquée au lieu d’être refusée : seul son début est renvoyé.
+pub fn safe_get_prefix(
+    url: &str,
+    accept: &str,
+    user_agent: &str,
+    max_bytes: usize,
+) -> Result<FetchedResource, String> {
+    fetch(url, accept, user_agent, max_bytes, true)
+}
+
+fn fetch(
+    url: &str,
+    accept: &str,
+    user_agent: &str,
+    max_bytes: usize,
+    truncate: bool,
 ) -> Result<FetchedResource, String> {
     let mut current = Url::parse(url).map_err(|_| "Adresse invalide.".to_string())?;
     for _ in 0..=MAX_REDIRECTS {
@@ -141,9 +193,10 @@ pub fn safe_get(
         if !response.status().is_success() {
             return Err("Réponse en erreur.".to_string());
         }
-        if response
-            .content_length()
-            .is_some_and(|length| length as usize > max_bytes)
+        if !truncate
+            && response
+                .content_length()
+                .is_some_and(|length| length as usize > max_bytes)
         {
             return Err("Ressource trop volumineuse.".to_string());
         }
@@ -154,14 +207,11 @@ pub fn safe_get(
             .unwrap_or_default()
             .to_string();
         let final_url = response.url().clone();
-        let mut bytes = Vec::new();
-        response
-            .take(max_bytes as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "Lecture impossible.".to_string())?;
-        if bytes.len() > max_bytes {
-            return Err("Ressource trop volumineuse.".to_string());
-        }
+        let bytes = if truncate {
+            read_prefix(response, max_bytes)?
+        } else {
+            read_limited(response, max_bytes)?
+        };
         return Ok(FetchedResource {
             final_url,
             content_type,
@@ -192,11 +242,30 @@ mod tests {
             "fd00::1",
             "::ffff:127.0.0.1",
             "64:ff9b::a00:1",
+            "64:ff9b:1::1",
+            "2002:7f00:1::1",
+            "2001:0::1",
+            "3fff::1",
         ] {
             assert!(!is_public_ip(blocked.parse().unwrap()), "{blocked}");
         }
         assert!(is_public_ip("1.1.1.1".parse().unwrap()));
         assert!(is_public_ip("2606:4700:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn bounded_read_stops_even_without_content_length() {
+        let mut input = &b"123456789"[..];
+        assert!(super::read_limited(&mut input, 3).is_err());
+        assert_eq!(input, b"56789");
+        assert_eq!(super::read_limited(input, 5).unwrap(), b"56789");
+    }
+
+    #[test]
+    fn prefix_read_keeps_the_start_of_a_large_page() {
+        let page = format!("<head><link rel=\"icon\" href=\"/i.png\"></head>{}", "x".repeat(4096));
+        let bytes = super::read_prefix(page.as_bytes(), 64).unwrap();
+        assert_eq!(bytes, &page.as_bytes()[..64]);
     }
 
     #[test]
@@ -208,6 +277,10 @@ mod tests {
             "http://169.254.169.254/latest/meta-data/",
             "http://192.168.0.10/",
             "https://example.com:8443/",
+            "https://example.com:80/",
+            "https://localhost./",
+            "https://127.0.0.1/",
+            "http://example.org/",
             "file:///etc/passwd",
             "ftp://example.com/",
             "https://user:pass@example.com/",

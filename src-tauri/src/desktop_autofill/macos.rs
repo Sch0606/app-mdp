@@ -1,18 +1,24 @@
-//! macOS : champ repéré par l’API d’accessibilité (élément ayant le focus,
-//! relevé régulièrement), valeur écrite directement dans le champ
-//! (`AXValue`), ou tapée au clavier si l’application refuse.
+//! macOS : remplissage AXValue des champs accessibles, ou choix manuel
+//! sur une zone dessinée après un clic explicite dans l’application.
 //!
 //! Exige la permission Réglages Système › Confidentialité et sécurité ›
 //! Accessibilité.
 
 use std::{
     ffi::c_void,
-    sync::{Mutex, OnceLock},
+    sync::{mpsc, Mutex},
     thread,
     time::Duration,
 };
 
-use super::{classify_field, FieldKind, FieldRect, FocusChange, FocusedField};
+use super::{
+    macos_fields::{container, native_kind, program_name},
+    FieldKind, FieldRect, FocusChange, FocusedField, CHANGED,
+};
+
+#[path = "macos_click.rs"]
+mod click;
+use click::Click;
 
 pub const SUPPORTED: bool = true;
 
@@ -22,10 +28,11 @@ type AXUIElementRef = *const c_void;
 type AXError = i32;
 
 const AX_SUCCESS: AXError = 0;
+const AX_ATTRIBUTE_UNSUPPORTED: AXError = -25205;
+const AX_NO_VALUE: AXError = -25212;
 const AX_VALUE_CG_POINT: u32 = 1;
 const AX_VALUE_CG_SIZE: u32 = 2;
 const UTF8: u32 = 0x0800_0100;
-const HID_EVENT_TAP: u32 = 0;
 
 #[repr(C)]
 #[derive(Default)]
@@ -44,7 +51,6 @@ struct CGSize {
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
-    fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
     fn AXUIElementCopyAttributeValue(
         element: AXUIElementRef,
         attribute: CFStringRef,
@@ -56,6 +62,18 @@ extern "C" {
         value: CFTypeRef,
     ) -> AXError;
     fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
+    fn AXUIElementCopyElementAtPosition(
+        element: AXUIElementRef,
+        x: f32,
+        y: f32,
+        hit: *mut AXUIElementRef,
+    ) -> AXError;
+    fn AXUIElementIsAttributeSettable(
+        element: AXUIElementRef,
+        name: CFStringRef,
+        settable: *mut u8,
+    ) -> AXError;
+    fn AXValueGetTypeID() -> usize;
     fn AXValueGetValue(value: CFTypeRef, value_type: u32, out: *mut c_void) -> u8;
     fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
     static kAXTrustedCheckOptionPrompt: CFStringRef;
@@ -91,14 +109,6 @@ extern "C" {
     static kCFBooleanTrue: CFTypeRef;
 }
 
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGEventCreateKeyboardEvent(source: *const c_void, keycode: u16, key_down: bool)
-        -> CFTypeRef;
-    fn CGEventKeyboardSetUnicodeString(event: CFTypeRef, length: usize, text: *const u16);
-    fn CGEventPost(tap: u32, event: CFTypeRef);
-}
-
 extern "C" {
     fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
 }
@@ -113,7 +123,7 @@ unsafe impl Sync for Owned {}
 
 impl Owned {
     fn new(value: CFTypeRef) -> Option<Self> {
-        (!value.is_null()).then_some(Self(value))
+        (!value.is_null()).then(|| Self(value))
     }
 }
 
@@ -158,15 +168,18 @@ fn rust_string(value: CFTypeRef) -> Option<String> {
     Some(String::from_utf8_lossy(&buffer[..end]).into_owned())
 }
 
-fn attribute(element: CFTypeRef, name: &str) -> Option<Owned> {
+fn read_attribute(element: CFTypeRef, name: &str) -> Result<Option<Owned>, AXError> {
     let name = cf_string(name);
     let mut value: CFTypeRef = std::ptr::null();
-    let error = unsafe { AXUIElementCopyAttributeValue(element, name.0, &mut value) };
-    if error == AX_SUCCESS {
-        Owned::new(value)
-    } else {
-        None
+    match unsafe { AXUIElementCopyAttributeValue(element, name.0, &mut value) } {
+        AX_SUCCESS => Ok(Owned::new(value)),
+        AX_ATTRIBUTE_UNSUPPORTED | AX_NO_VALUE => Ok(None),
+        error => Err(error),
     }
+}
+
+fn attribute(element: CFTypeRef, name: &str) -> Option<Owned> {
+    read_attribute(element, name).ok().flatten()
 }
 
 fn string_attribute(element: CFTypeRef, name: &str) -> Option<String> {
@@ -191,12 +204,8 @@ fn program_of(pid: i32) -> String {
     if length <= 0 {
         return String::new();
     }
-    let path = String::from_utf8_lossy(&buffer[..length as usize]).into_owned();
-    path.split('/')
-        .find_map(|part| part.strip_suffix(".app"))
-        .map(str::to_string)
-        .or_else(|| path.rsplit('/').next().map(str::to_string))
-        .unwrap_or_default()
+    let path = String::from_utf8_lossy(&buffer[..length as usize]);
+    program_name(&path).to_string()
 }
 
 pub fn needs_permission(prompt: bool) -> bool {
@@ -223,11 +232,43 @@ pub fn needs_permission(prompt: bool) -> bool {
     }
 }
 
-/// Champ visé : l’élément d’accessibilité et le processus de son application.
-#[derive(Clone)]
+/// Une sélection manuelle reste liée au clic dans la même fenêtre. Un
+/// changement de contrôle ou de géométrie invalide la proposition.
+#[derive(Clone, PartialEq)]
 pub struct Target {
-    element: Owned,
     pid: i32,
+    focused: Option<Owned>,
+    click: Option<Click>,
+    drawn: Option<Drawn>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Drawn {
+    window: Owned,
+    bounds: FieldRect,
+    hit: Owned,
+}
+
+impl PartialEq for Owned {
+    fn eq(&self, other: &Self) -> bool {
+        unsafe { CFEqual(self.0, other.0) != 0 }
+    }
+}
+
+fn hit_test(system: CFTypeRef, click: Click) -> Option<Owned> {
+    let mut hit = std::ptr::null();
+    let result = unsafe {
+        AXUIElementCopyElementAtPosition(system, click.x as f32, click.y as f32, &mut hit)
+    };
+    if result != AX_SUCCESS {
+        return None;
+    }
+    Owned::new(hit).filter(|hit| pid_of(hit.0) == Some(click.pid))
+}
+
+fn enabled(element: CFTypeRef) -> bool {
+    attribute(element, "AXEnabled")
+        .is_none_or(|value| unsafe { CFEqual(value.0, kCFBooleanTrue) != 0 })
 }
 
 /// Les applications Electron et Chromium n’exposent leurs champs qu’après
@@ -244,16 +285,21 @@ fn enable_manual_accessibility(app: CFTypeRef, pid: i32) {
     }
 }
 
-fn field_kind(element: CFTypeRef) -> Option<FieldKind> {
-    if string_attribute(element, "AXRole")? != "AXTextField" {
+fn field_kind(element: CFTypeRef, role: &str, clicked: bool) -> Option<FieldKind> {
+    if !enabled(element) {
         return None;
     }
-    if let Some(enabled) = attribute(element, "AXEnabled") {
-        if unsafe { CFEqual(enabled.0, kCFBooleanTrue) } == 0 {
-            return None;
-        }
+    let mut writable = 0u8;
+    let value = cf_string("AXValue");
+    if unsafe { AXUIElementIsAttributeSettable(element, value.0, &mut writable) } == AX_SUCCESS
+        && writable == 0
+    {
+        return None;
     }
-    let secure = string_attribute(element, "AXSubrole").as_deref() == Some("AXSecureTextField");
+    let subrole = string_attribute(element, "AXSubrole").unwrap_or_default();
+    let label = attribute(element, "AXTitleUIElement").and_then(|label| {
+        string_attribute(label.0, "AXTitle").or_else(|| string_attribute(label.0, "AXDescription"))
+    });
     let name = [
         "AXTitle",
         "AXDescription",
@@ -263,9 +309,10 @@ fn field_kind(element: CFTypeRef) -> Option<FieldKind> {
     ]
     .iter()
     .filter_map(|name| string_attribute(element, name))
+    .chain(label)
     .collect::<Vec<_>>()
     .join(" ");
-    classify_field(&name, secure)
+    native_kind(role, &subrole, &name, clicked)
 }
 
 fn field_rect(element: CFTypeRef) -> FieldRect {
@@ -273,16 +320,24 @@ fn field_rect(element: CFTypeRef) -> FieldRect {
     let mut size = CGSize::default();
     let known = unsafe {
         attribute(element, "AXPosition").is_some_and(|value| {
-            AXValueGetValue(
-                value.0,
-                AX_VALUE_CG_POINT,
-                (&mut point as *mut CGPoint).cast(),
-            ) != 0
+            CFGetTypeID(value.0) == AXValueGetTypeID()
+                && AXValueGetValue(
+                    value.0,
+                    AX_VALUE_CG_POINT,
+                    (&mut point as *mut CGPoint).cast(),
+                ) != 0
         }) && attribute(element, "AXSize").is_some_and(|value| {
-            AXValueGetValue(value.0, AX_VALUE_CG_SIZE, (&mut size as *mut CGSize).cast()) != 0
+            CFGetTypeID(value.0) == AXValueGetTypeID()
+                && AXValueGetValue(value.0, AX_VALUE_CG_SIZE, (&mut size as *mut CGSize).cast())
+                    != 0
         })
     };
-    if !known {
+    if !known
+        || !point.x.is_finite()
+        || !point.y.is_finite()
+        || !size.width.is_finite()
+        || !size.height.is_finite()
+    {
         return FieldRect::default();
     }
     FieldRect {
@@ -294,112 +349,192 @@ fn field_rect(element: CFTypeRef) -> FieldRect {
     }
 }
 
-/// Relève l’élément ayant le focus et signale chaque changement.
+fn active_app(system: CFTypeRef) -> Option<(Owned, i32)> {
+    let app = attribute(system, "AXFocusedApplication")?;
+    let pid = pid_of(app.0)?;
+    (pid != std::process::id() as i32).then_some((app, pid))
+}
+
+fn inspect(system: CFTypeRef, click: Option<Click>) -> Option<FocusedField> {
+    let (app, pid) = active_app(system)?;
+    let program = program_of(pid);
+    if super::is_ignored_program(&program) {
+        return None;
+    }
+    enable_manual_accessibility(app.0, pid);
+    let click = click.filter(|c| c.pid == pid && c.current());
+    // Un délai d’attente ou une erreur AX n’équivaut pas à une vue sans champ.
+    let focused = read_attribute(app.0, "AXFocusedUIElement").ok()?;
+    let role = match &focused {
+        Some(element) => string_attribute(element.0, "AXRole")?,
+        None => "AXApplication".to_string(),
+    };
+    let window = attribute(app.0, "AXFocusedWindow");
+    let (kind, rect, drawn) = if matches!(role.as_str(), "AXTextField" | "AXSecureTextField") {
+        let element = focused.as_ref()?;
+        let clicked = click.and_then(|click| hit_test(system, click)).as_ref() == Some(element);
+        let kind = field_kind(element.0, &role, clicked)?;
+        (kind, field_rect(element.0), None)
+    } else {
+        let click = click.filter(|c| c.manual)?;
+        if !container(&role) {
+            return None;
+        }
+        let window = window.as_ref()?;
+        let bounds = field_rect(window.0);
+        if pid_of(window.0) != Some(pid)
+            || !(bounds.x..bounds.x + bounds.width).contains(&click.x)
+            || !(bounds.y..bounds.y + bounds.height).contains(&click.y)
+        {
+            return None;
+        }
+        let hit = hit_test(system, click)?;
+        if !container(&string_attribute(hit.0, "AXRole")?)
+            || !enabled(hit.0)
+            || (hit != *window && attribute(hit.0, "AXWindow").as_ref() != Some(window))
+        {
+            return None;
+        }
+        let drawn = Drawn {
+            window: window.clone(),
+            bounds,
+            hit,
+        };
+        (FieldKind::Unverified, click.anchor(), Some(drawn))
+    };
+    let title = window
+        .and_then(|window| string_attribute(window.0, "AXTitle"))
+        .or_else(|| string_attribute(app.0, "AXTitle"))
+        .unwrap_or_default();
+    Some(FocusedField {
+        rect,
+        target: Target {
+            focused,
+            pid,
+            click: click.filter(|_| kind == FieldKind::Unverified),
+            drawn,
+        },
+        root: pid as isize,
+        program,
+        title,
+        kind,
+    })
+}
+
 pub fn watch(
+    app: tauri::AppHandle,
     is_enabled: Box<dyn Fn() -> bool + Send + Sync>,
     on_change: Box<dyn Fn(FocusChange) + Send + Sync>,
 ) {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    if STARTED.set(()).is_err() {
-        return;
-    }
     thread::spawn(move || {
-        let own_pid = std::process::id() as i32;
         let Some(system) = Owned::new(unsafe { AXUIElementCreateSystemWide() }) else {
             return;
         };
-        let mut last: Option<Owned> = None;
+        let (send, events) = mpsc::channel();
+        let mut monitoring = false;
+        let mut previous = None;
+        let mut click: Option<Click> = None;
         loop {
-            if !is_enabled() || needs_permission(false) {
-                last = None;
-                thread::sleep(Duration::from_secs(2));
+            let enabled = is_enabled() && !needs_permission(false);
+            if enabled != monitoring {
+                let sender = enabled.then(|| send.clone());
+                if app
+                    .run_on_main_thread(move || click::monitor(sender))
+                    .is_err()
+                {
+                    return;
+                }
+                monitoring = enabled;
+            }
+            if !enabled {
+                if previous.take().is_some() {
+                    on_change(FocusChange::Elsewhere);
+                }
+                click = None;
+                events.try_iter().for_each(drop);
+                thread::sleep(Duration::from_secs(1));
                 continue;
             }
-            thread::sleep(Duration::from_millis(300));
 
-            let Some(app) = attribute(system.0, "AXFocusedApplication") else {
-                continue;
-            };
-            let Some(pid) = pid_of(app.0) else { continue };
-            // Clave lui-même (clic dans la fenêtre de suggestions) : on garde
-            // la suggestion en cours.
-            if pid == own_pid {
-                continue;
+            let event = events.recv_timeout(Duration::from_millis(300)).ok();
+            let latest = events.try_iter().last().or(event);
+            if let Some(new_click) = latest {
+                click = new_click;
             }
-            enable_manual_accessibility(app.0, pid);
-            let focused = attribute(app.0, "AXFocusedUIElement");
-            let unchanged = match (&focused, &last) {
-                (Some(focused), Some(last)) => unsafe { CFEqual(focused.0, last.0) != 0 },
-                (None, None) => true,
-                _ => false,
-            };
-            if unchanged {
-                continue;
-            }
-            last = focused.clone();
-            let change = focused
-                .and_then(|element| {
-                    let kind = field_kind(element.0)?;
-                    let title = attribute(app.0, "AXFocusedWindow")
-                        .and_then(|window| string_attribute(window.0, "AXTitle"))
-                        .or_else(|| string_attribute(app.0, "AXTitle"))
-                        .unwrap_or_default();
-                    Some(FocusedField {
-                        rect: field_rect(element.0),
-                        target: Target { element, pid },
-                        root: pid as isize,
-                        program: program_of(pid),
-                        title,
-                        kind,
-                    })
+            click = click.filter(|c| c.current());
+            // Le type peut changer sans changer l’identité du nœud AX.
+            let field = inspect(system.0, click);
+            let key = field.as_ref().map(|f| (f.target.clone(), f.kind, f.rect));
+            let repeated = latest.flatten().is_some_and(|c| {
+                field.as_ref().is_some_and(|f| {
+                    f.target.pid == c.pid
+                        && (f.rect.x..f.rect.x + f.rect.width).contains(&c.x)
+                        && (f.rect.y..f.rect.y + f.rect.height).contains(&c.y)
                 })
-                .map_or(FocusChange::Elsewhere, FocusChange::Field);
-            on_change(change);
+            });
+            if field.is_none()
+                || field
+                    .as_ref()
+                    .is_some_and(|f| f.kind != FieldKind::Unverified)
+            {
+                click = None;
+            }
+            if key != previous || repeated {
+                previous = key;
+                on_change(field.map_or(FocusChange::Elsewhere, FocusChange::Field));
+            }
         }
     });
 }
 
-fn type_text(text: &str) -> Result<(), String> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    for chunk in units.chunks(16) {
-        for key_down in [true, false] {
-            let event =
-                Owned::new(unsafe { CGEventCreateKeyboardEvent(std::ptr::null(), 0, key_down) })
-                    .ok_or_else(|| {
-                        "macOS a refusé la saisie dans cette application.".to_string()
-                    })?;
-            unsafe {
-                CGEventKeyboardSetUnicodeString(event.0, chunk.len(), chunk.as_ptr());
-                CGEventPost(HID_EVENT_TAP, event.0);
-            }
-        }
-        thread::sleep(Duration::from_millis(8));
+/// Ne réactive jamais une application quittée entre la proposition et le clic.
+pub fn fill(
+    target: &Target,
+    kind: FieldKind,
+    value: &str,
+    current: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    if needs_permission(false) {
+        return Err(
+            "Autorisez Clave dans Réglages Système › Confidentialité et sécurité › Accessibilité."
+                .into(),
+        );
     }
-    Ok(())
-}
-
-/// Écrit la valeur dans le champ. Si l’application refuse, la ramène au
-/// premier plan avec le focus sur le champ, puis la tape au clavier.
-pub fn fill(target: &Target, value: &str) -> Result<(), String> {
-    let text = cf_string(value);
-    if set_attribute(target.element.0, "AXValue", text.0) {
-        return Ok(());
-    }
-    let Some(app) = Owned::new(unsafe { AXUIElementCreateApplication(target.pid) }) else {
-        return Err("L’application visée est introuvable.".to_string());
-    };
-    unsafe {
-        set_attribute(app.0, "AXFrontmost", kCFBooleanTrue);
-        set_attribute(target.element.0, "AXFocused", kCFBooleanTrue);
-    }
-    thread::sleep(Duration::from_millis(200));
     let system = Owned::new(unsafe { AXUIElementCreateSystemWide() })
         .ok_or_else(|| "Accessibilité indisponible.".to_string())?;
-    let frontmost = attribute(system.0, "AXFocusedApplication").and_then(|app| pid_of(app.0));
-    let focused = attribute(app.0, "AXFocusedUIElement")
-        .is_some_and(|element| unsafe { CFEqual(element.0, target.element.0) != 0 });
-    if frontmost != Some(target.pid) || !focused {
-        return Err("L’application visée n’est plus au premier plan.".to_string());
+    // Relire aussi le point cliqué pour un champ AX sans libellé. Ne jamais
+    // déduire le type du champ de la valeur demandée par la fenêtre.
+    if !current()
+        || !inspect(system.0, target.click)
+            .is_some_and(|field| field.kind == kind && field.target == *target)
+    {
+        return Err(CHANGED.into());
     }
-    type_text(value)
+    let active = || {
+        active_app(system.0)
+            .filter(|(_, pid)| *pid == target.pid)
+            .map(|(app, _)| app)
+            .filter(|app| {
+                read_attribute(app.0, "AXFocusedUIElement")
+                    .is_ok_and(|focused| focused == target.focused)
+            })
+    };
+    if let Some(drawn) = &target.drawn {
+        let click = target.click.ok_or(CHANGED)?;
+        return click::insert(target.pid, value, || {
+            active().is_some_and(|app| {
+                attribute(app.0, "AXFocusedWindow").as_ref() == Some(&drawn.window)
+            }) && current()
+                && click.current()
+        });
+    }
+    let element = target.focused.as_ref().ok_or(CHANGED)?;
+    if active().is_none() || !current() || target.click.is_some_and(|click| !click.current()) {
+        return Err(CHANGED.into());
+    }
+    let text = cf_string(value);
+    if !set_attribute(element.0, "AXValue", text.0) {
+        return Err("Cette application a refusé le remplissage du champ.".to_string());
+    }
+    Ok(())
 }

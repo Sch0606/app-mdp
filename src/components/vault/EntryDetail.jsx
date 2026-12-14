@@ -1,7 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect, useState } from 'react'
+import { useSecretField } from '../../hooks/useSecretField.js'
 import { ArrowLeft, ArrowUpRight, Check, Copy, Edit3, Eye, EyeOff, Link2, NotebookText, Star, Trash2, UserRound } from '../ui/icons.js'
-import { DecryptedText } from '../ui/index.js'
 import { useFlash } from '../../hooks/useFlash.js'
 import { EntryAvatar, TotpCode } from './entryParts.jsx'
 import { TagChip } from './TagChip.jsx'
@@ -43,26 +42,19 @@ function Field({ icon, label, children, actions }) {
 }
 
 // Fiche d'un accès, affichée à droite de la liste. Lecture d'abord : chaque valeur se
-// copie d'un clic, le mot de passe se révèle avec un effet de déchiffrement.
-export function EntryDetail({ entry, onAction }) {
+// copie d'un clic, le mot de passe se révèle sur demande.
+export function EntryDetail({ strength, entry, onAction }) {
   const reduced = useReducedMotion()
-  const [revealed, setRevealed] = useState(false)
-  const [strength, setStrength] = useState(null)
-
-  useEffect(() => {
-    let active = true
-    import('../../lib/passwordStrength.js').then(({ passwordStrength }) => {
-      if (active) setStrength(passwordStrength(entry.mdp, [entry.plateforme, entry.email, entry.site]))
-    })
-    return () => { active = false }
-  }, [entry.mdp, entry.plateforme, entry.email, entry.site])
+  const password = useSecretField('consulter_mot_de_passe', entry)
+  const notes = useSecretField('consulter_notes', entry)
+  const revealed = password.value !== null
   const [copied, flash] = useFlash()
 
-  useEffect(() => { setRevealed(false) }, [entry.category, entry.index])
-
-  function copy(field, value, message) {
-    onAction('copy', { value, message })
-    flash(field)
+  async function copy(field, value, message) {
+    const success = field === 'password'
+      ? await onAction('copy-password', entry)
+      : await onAction('copy', { value, message })
+    if (success) flash(field)
   }
 
   // Les dates du coffre sont en secondes ; une valeur en millisecondes reste lisible.
@@ -97,19 +89,19 @@ export function EntryDetail({ entry, onAction }) {
           icon={<span className={`detail-strength-dot ${strength?.level || 'medium'}`} />}
           label={<>Mot de passe <em className={`detail-strength ${strength?.level || 'medium'}`}>{strength?.label || 'Analyse'}</em></>}
           actions={<>
-            <button className="detail-icon-button" id="detail-reveal" type="button" onClick={() => setRevealed((value) => !value)} aria-label={revealed ? 'Masquer le mot de passe' : 'Afficher le mot de passe'} title={revealed ? 'Masquer' : 'Afficher'}>
+            <button className="detail-icon-button" id="detail-reveal" type="button" onClick={password.toggle} aria-label={revealed ? 'Masquer le mot de passe' : 'Afficher le mot de passe'} title={revealed ? 'Masquer' : 'Afficher'}>
               {revealed ? <EyeOff size={17} /> : <Eye size={17} />}
             </button>
-            <CopyButton copied={copied === 'password'} label="Copier le mot de passe" onClick={() => copy('password', entry.mdp, 'Mot de passe copié.')} />
+            <CopyButton copied={copied === 'password'} label="Copier le mot de passe" onClick={() => copy('password')} />
           </>}
         >
           <span className="detail-secret" data-revealed={revealed || undefined}>
             {revealed
-              ? (reduced ? entry.mdp : <DecryptedText key={entry.mdp} text={entry.mdp} animateOn="view" sequential speed={22} maxIterations={8} encryptedClassName="detail-cipher" />)
-              : '•'.repeat(Math.min(Math.max(entry.mdp?.length || 0, 8), 18))}
+              ? <motion.span initial={reduced ? false : { opacity: 0 }} animate={{ opacity: 1 }}>{password.value}</motion.span>
+              : password.error || '•'.repeat(12)}
           </span>
         </Field>
-        {entry.totp_secret && (
+        {entry.has_totp && (
           <Field icon={<span className="detail-totp-icon" />} label="Code de double vérification">
             <TotpCode entry={entry} onCopy={(target) => onAction('totp', target)} />
           </Field>
@@ -127,10 +119,11 @@ export function EntryDetail({ entry, onAction }) {
         </section>
       )}
 
-      {entry.notes && (
+      {entry.has_notes && (
         <section className="detail-section" aria-label="Notes">
           <h3><NotebookText size={15} /> Notes</h3>
-          <p className="detail-notes">{entry.notes}</p>
+          <button type="button" className="secondary-button" onClick={notes.toggle}>{notes.value === null ? 'Afficher' : 'Masquer'} les notes</button>
+          <p className="detail-notes">{notes.error || notes.value}</p>
         </section>
       )}
 

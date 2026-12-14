@@ -3,9 +3,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { errorMessage, tauri } from '../../lib/tauri.js'
 import { Card, CountUp } from '../ui/index.js'
 
-const STALE_WINDOW_SECONDS = 90 * 24 * 60 * 60
-const pendingAudit = { weak: 0, reused: 0, stale: 0, score: 100, label: 'Analyse', total: 0 }
-
 const CHANGE_ON_SITE_ISSUES = new Set(['breached', 'weak', 'reused', 'stale'])
 const idleBreach = { status: 'idle', counts: new Map(), checked: 0, error: '' }
 const loadingTwoFactor = { status: 'loading', domains: new Set() }
@@ -16,9 +13,9 @@ const COMPARED_FIELDS = [
   ['email', 'Identifiant'],
   ['site', 'Site'],
   ['category', 'Catégorie'],
-  ['mdp', 'Mot de passe'],
-  ['totp_secret', '2FA'],
-  ['notes', 'Notes'],
+  ['has_password', 'Mot de passe'],
+  ['has_totp', '2FA'],
+  ['has_notes', 'Notes'],
   ['updated_at', 'Modifié le'],
 ]
 
@@ -39,8 +36,9 @@ function readDismissedDuplicates() {
 
 function comparedValue(entry, field) {
   const value = entry[field]
-  if (field === 'mdp') return value ? '••••••••' : '—'
-  if (field === 'totp_secret') return value ? 'Configurée' : '—'
+  if (field === 'has_password') return value ? '••••••••' : '—'
+  if (field === 'has_totp') return value ? 'Configurée' : '—'
+  if (field === 'has_notes') return value ? 'Présentes' : '—'
   if (field === 'updated_at') return Number(value) ? new Date(Number(value) * 1000).toLocaleDateString('fr-FR') : '—'
   return value || '—'
 }
@@ -81,12 +79,14 @@ function DuplicateCard({ pairs, onAction, onDismiss }) {
                     </thead>
                     <tbody>
                       {COMPARED_FIELDS.map(([field, label]) => {
-                        const differs = String(pair.keep[field] || '') !== String(pair.drop[field] || '')
+                        const differs = {
+                          has_password: pair.password_differs, has_notes: pair.notes_differ, has_totp: pair.totp_differs,
+                        }[field] ?? (String(pair.keep[field] || '') !== String(pair.drop[field] || ''))
                         return (
                           <tr key={field} className={differs ? 'differs' : undefined}>
                             <th scope="row">{label}</th>
                             <td>{comparedValue(pair.keep, field)}</td>
-                            <td>{comparedValue(pair.drop, field)}{differs && field === 'mdp' && <em> (différent)</em>}</td>
+                            <td>{comparedValue(pair.drop, field)}{differs && field === 'has_password' && <em> (différent)</em>}</td>
                           </tr>
                         )
                       })}
@@ -113,37 +113,29 @@ function issueCount(issues) {
   return issues.reduce((total, issue) => total + issue.entries.length, 0)
 }
 
-export function HealthView({ entries, onAction }) {
-  const [strengths, setStrengths] = useState(new Map())
-  const [audit, setAudit] = useState(pendingAudit)
+export function HealthView({ report, entries, onAction }) {
   const [breach, setBreach] = useState(idleBreach)
   const [duplicates, setDuplicates] = useState([])
   const [dismissed, setDismissed] = useState(readDismissedDuplicates)
   const [twoFactor, setTwoFactor] = useState(loadingTwoFactor)
   const [supportsTwoFactor, setSupportsTwoFactor] = useState(null)
   const breachRequest = useRef(0)
-  const now = Math.floor(Date.now() / 1000)
-  const signature = useMemo(
-    () => entries.map((entry) => `${entry.category}:${entry.index}:${entry.mdp}:${entry.updated_at}:${entry.site}:${entry.totp_secret}`).join('|'),
-    [entries],
-  )
-
   useEffect(() => {
     let active = true
-    import('../../lib/passwordStrength.js').then(async ({ auditEntries, findDuplicateEntries, passwordStrength }) => {
-      const next = new Map()
-      entries.forEach((entry) => {
-        next.set(`${entry.category}-${entry.index}`, passwordStrength(entry.mdp, [entry.plateforme, entry.email, entry.site]))
-      })
-      if (active) {
-        setStrengths(next)
-        setAudit(auditEntries(entries, now))
-      }
-      const pairs = await Promise.all(findDuplicateEntries(entries).map(async (pair) => ({ ...pair, key: await hashPairKey(pair.key) })))
-      if (active) setDuplicates(pairs)
+    setDuplicates([])
+    if (!report?.pairs?.length) return
+    const lookup = new Map(entries.map(entry => [entry.reference, entry]))
+    import('../../lib/passwordStrength.js').then(async ({ duplicatePairKey }) => {
+      const pairs = await Promise.all(report.pairs.map(async pair => {
+        const keep = lookup.get(pair.keep)
+        const drop = lookup.get(pair.drop)
+        if (!keep || !drop) return null
+        return { ...pair, keep, drop, key: await hashPairKey(duplicatePairKey(keep, drop)) }
+      }))
+      if (active) setDuplicates(pairs.filter(Boolean))
     })
     return () => { active = false }
-  }, [entries, signature])
+  }, [entries, report])
 
   // Annuaire 2fa.directory : la 2FA n’est recommandée que si le service la propose.
   useEffect(() => {
@@ -191,17 +183,9 @@ export function HealthView({ entries, onAction }) {
   const checkedOnce = breach.status === 'done'
   useEffect(() => {
     if (checkedOnce) checkBreaches()
-  }, [signature])
+  }, [entries])
 
   useEffect(() => () => { breachRequest.current += 1 }, [])
-
-  const passwordCounts = useMemo(() => {
-    const counts = new Map()
-    entries.forEach((entry) => {
-      if (entry.mdp) counts.set(entry.mdp, (counts.get(entry.mdp) || 0) + 1)
-    })
-    return counts
-  }, [entries])
 
   const issues = useMemo(() => [
     {
@@ -217,21 +201,21 @@ export function HealthView({ entries, onAction }) {
       title: 'Mots de passe faibles',
       icon: <AlertTriangle size={18} />,
       advice: 'Remplacez-les par des mots de passe longs et uniques.',
-      entries: entries.filter((entry) => strengths.get(`${entry.category}-${entry.index}`)?.level === 'weak'),
+      entries: entries.filter((entry) => report?.indicators?.[entry.reference]?.level === 'weak'),
     },
     {
       id: 'reused',
       title: 'Mots de passe réutilisés',
       icon: <KeyRound size={18} />,
       advice: 'Utilisez un mot de passe différent pour chaque accès.',
-      entries: entries.filter((entry) => entry.mdp && passwordCounts.get(entry.mdp) > 1),
+      entries: entries.filter((entry) => report?.indicators?.[entry.reference]?.reused),
     },
     {
       id: 'stale',
       title: 'Anciens mots de passe',
       icon: <CalendarClock size={18} />,
       advice: 'Ces mots de passe n’ont pas changé depuis longtemps : renouvelez ceux des accès importants.',
-      entries: entries.filter((entry) => Number(entry.updated_at || 0) > 0 && Number(entry.updated_at || 0) < now - STALE_WINDOW_SECONDS),
+      entries: entries.filter((entry) => report?.indicators?.[entry.reference]?.stale),
     },
     {
       id: 'totp',
@@ -242,7 +226,7 @@ export function HealthView({ entries, onAction }) {
         : 'Ces sites peuvent demander un code en plus du mot de passe : activez-le pour mieux protéger l’accès.',
       pending: twoFactor.status === 'loading' || !supportsTwoFactor,
       entries: twoFactor.status === 'done' && supportsTwoFactor
-        ? entries.filter((entry) => !entry.totp_secret && supportsTwoFactor(entry.site, twoFactor.domains))
+        ? entries.filter((entry) => !entry.has_totp && supportsTwoFactor(entry.site, twoFactor.domains))
         : [],
     },
     {
@@ -252,8 +236,10 @@ export function HealthView({ entries, onAction }) {
       advice: 'Ajoutez l’adresse du site pour le retrouver plus facilement et afficher son logo.',
       entries: entries.filter((entry) => !entry.site),
     },
-  ], [breach.counts, entries, now, passwordCounts, strengths, supportsTwoFactor, twoFactor])
+  ], [breach.counts, entries, report, supportsTwoFactor, twoFactor])
 
+  const analyzed = !!report?.indicators
+  const visibleIssues = analyzed ? issues : issues.filter(issue => !['weak', 'reused', 'stale'].includes(issue.id))
   const totalIssues = issueCount(issues) + visibleDuplicates.length
 
   return (
@@ -262,14 +248,15 @@ export function HealthView({ entries, onAction }) {
         <span className="health-hero-icon"><ShieldCheck size={24} /></span>
         <div>
           <p className="section-label">Santé du coffre</p>
-          <h2><CountUp to={audit.score} duration={0.9} />/100</h2>
-          <span>{audit.label} · {totalIssues ? `${totalIssues} point${totalIssues > 1 ? 's' : ''} à vérifier` : 'Aucune action urgente'}</span>
+          <h2>{report?.score != null ? <><CountUp to={report.score} duration={0.9} />/100</> : '—'}</h2>
+          <span>{report?.error ? 'Analyse indisponible' : !report ? 'Analyse en cours' : <>{report.label} · {totalIssues ? `${totalIssues} point${totalIssues > 1 ? 's' : ''} à vérifier` : 'Aucune action urgente'}</>}</span>
+          {report?.truncated && <p>Seuls les 10 000 premiers doublons sont affichés.</p>}
         </div>
       </Card>
 
       <div className="health-grid">
-        <DuplicateCard pairs={visibleDuplicates} onAction={onAction} onDismiss={dismissDuplicate} />
-        {issues.map((issue) => (
+        {analyzed && <DuplicateCard pairs={visibleDuplicates} onAction={onAction} onDismiss={dismissDuplicate} />}
+        {visibleIssues.map((issue) => (
           <Card className="health-card" key={issue.id}>
             <header>
               <span>{issue.icon}</span>

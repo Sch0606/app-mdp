@@ -46,7 +46,7 @@ pub fn install() {
 /// Client HTTP bloquant du backend, avec l’échange de clés post-quantique.
 pub fn client_builder() -> reqwest::blocking::ClientBuilder {
     install();
-    reqwest::blocking::Client::builder()
+    reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none())
 }
 
 #[cfg(test)]

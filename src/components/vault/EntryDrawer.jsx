@@ -1,8 +1,9 @@
+import { useSecretField } from '../../hooks/useSecretField.js'
 import { motion, useReducedMotion } from 'motion/react'
 import { Eye, EyeOff, Hash, KeyRound, Sparkles, X } from '../ui/icons.js'
 import { useEffect, useRef, useState } from 'react'
-import { normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
-import { tauri } from '../../lib/tauri.js'
+import { embeddedIcon, normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
+import { resolveSiteIcon } from '../../lib/siteIcon.js'
 import { Slider, Switch } from '../ui/index.js'
 import { TagChip } from './TagChip.jsx'
 
@@ -24,27 +25,36 @@ const generatorToggles = [
 ]
 const pendingStrength = { level: 'medium', label: 'Analyse', score: 0, suggestions: [] }
 
-export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGenerate }) {
+export function EntryDrawer({ indicator, open, entry, knownTags = [], onClose, onSave, onGenerate }) {
   const reduced = useReducedMotion()
   const [form, setForm] = useState(blankEntry)
-  const [visible, setVisible] = useState(false)
+  const [showDraft, setVisible] = useState(false)
   const [saving, setSaving] = useState(false)
   const [generator, setGenerator] = useState(defaultGenerator)
   const [iconPreview, setIconPreview] = useState(siteIconFallback('', ''))
-  const [strength, setStrength] = useState(pendingStrength)
+  const [draftStrength, setStrength] = useState(pendingStrength)
   const [tagDraft, setTagDraft] = useState('')
   const [iconLoading, setIconLoading] = useState(false)
   const iconRequest = useRef(0)
-  const lastGenerated = useRef('')
+  const password = useSecretField('consulter_mot_de_passe', entry)
+  const notes = useSecretField('consulter_notes', entry)
+  const seed = useSecretField('consulter_cle_totp', entry)
+  const changed = useRef(new Set())
+  const untouched = field => Boolean(entry?.reference) && !changed.current.has(field)
+  const storedPassword = untouched('mdp') && entry.has_password
+  const visible = storedPassword ? password.value !== null : showDraft
+  const strength = storedPassword ? (indicator || pendingStrength) : draftStrength
+  const generated = useRef(false)
 
   useEffect(() => {
+    changed.current.clear()
     setForm(entry ? { ...blankEntry, ...entry, tags: entry.tags || [] } : blankEntry)
     setVisible(false)
     setTagDraft('')
   }, [entry, open])
 
   useEffect(() => {
-    setIconPreview(form.icon_url
+    setIconPreview(embeddedIcon(form.icon_url)
       ? { iconUrl: form.icon_url, source: 'stored', fallbackLabel: siteIconFallback(form.site, form.plateforme).fallbackLabel }
       : siteIconFallback(form.site, form.plateforme))
   }, [form.icon_url, form.plateforme, form.site])
@@ -60,15 +70,15 @@ export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGe
       return undefined
     }
     // L’icône enregistrée reste valable tant que le site n’a pas changé.
-    if (entry?.icon_url && normalizeSiteUrl(entry.site) === normalizedSite) {
+    if (embeddedIcon(entry?.icon_url) && normalizeSiteUrl(entry.site) === normalizedSite) {
       setIconLoading(false)
       return undefined
     }
     setIconLoading(true)
     const timer = setTimeout(async () => {
       try {
-        const result = await tauri.invoke('resoudre_icone_site', { site: normalizedSite, service: form.plateforme })
-        if (iconRequest.current === requestId) update('icon_url', result?.iconUrl || '')
+        const icon = await resolveSiteIcon(normalizedSite)
+        if (iconRequest.current === requestId) update('icon_url', icon)
       } catch (_) {
         if (iconRequest.current === requestId) update('icon_url', '')
       } finally {
@@ -83,8 +93,19 @@ export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGe
     setIconPreview(siteIconFallback(form.site, form.plateforme))
   }
 
-  function update(field, value) {
-    setForm((current) => ({ ...current, [field]: value }))
+  function update(field, value, fromGenerator = false) {
+    changed.current.add(field)
+    if (field === 'mdp') {
+      generated.current = fromGenerator
+      password.hide()
+    }
+    if (field === 'notes') notes.hide()
+    if (field === 'totp_secret') seed.hide()
+    setForm((current) => {
+      if (field !== 'site') return { ...current, [field]: value }
+      const original = entry && normalizeSiteUrl(entry.site) === normalizeSiteUrl(value)
+      return { ...current, site: value, icon_url: original ? embeddedIcon(entry.icon_url) : '' }
+    })
   }
 
   function commitTagDraft(value = tagDraft) {
@@ -108,10 +129,15 @@ export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGe
 
   async function submit(event) {
     event.preventDefault()
-    if (!form.plateforme.trim() || !form.mdp || saving) return
+    if (!form.plateforme.trim() || (!form.mdp && !storedPassword) || saving) return
     setSaving(true)
     try {
-      await onSave({ ...form, tags: normalizeTags([...form.tags, ...tagDraft.split(/[,;]/)]), totp_secret: normalizeTotpSecret(form.totp_secret) })
+      await onSave({
+        ...form, tags: normalizeTags([...form.tags, ...tagDraft.split(/[,;]/)]),
+        mdp: untouched('mdp') ? null : form.mdp,
+        notes: untouched('notes') ? null : form.notes,
+        totp_secret: untouched('totp_secret') ? null : normalizeTotpSecret(form.totp_secret),
+      })
     } finally {
       setSaving(false)
     }
@@ -125,19 +151,18 @@ export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGe
   async function generate(options = generator) {
     const password = await onGenerate(options)
     if (password) {
-      lastGenerated.current = password
-      update('mdp', password)
+      update('mdp', password, true)
     }
   }
 
   const lengthTone = lengthToneFor(generator.length)
   // Tant que le champ contient le dernier mot de passe généré, changer une
   // option le régénère : l’utilisateur voit l’effet sans recliquer.
-  const autoRegen = Boolean(form.mdp) && form.mdp === lastGenerated.current
+  const autoRegen = Boolean(form.mdp) && generated.current
 
   useEffect(() => {
     if (!open || !autoRegen) return undefined
-    const timer = setTimeout(() => { generate(generator) }, 120)
+    const timer = setTimeout(() => { if (generated.current) generate(generator) }, 120)
     return () => clearTimeout(timer)
   }, [generator])
 
@@ -158,13 +183,13 @@ export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGe
   return (
           <motion.section
             className="entry-panel entry-drawer"
-            aria-label={entry?.plateforme ? 'Modifier l’accès' : 'Nouvel accès'}
+            aria-label={entry?.plateforme ? 'Modifier l’accès' : 'Ajouter un identifiant'}
             initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={reduced ? { duration: 0.01 } : { duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
           >
             <header className="drawer-heading">
-              <h2>{entry?.plateforme ? 'Modifier l’accès' : 'Nouvel accès'}</h2>
+              <h2>{entry?.plateforme ? 'Modifier l’accès' : 'Ajouter un identifiant'}</h2>
               <button className="icon-button" id="close-entry-drawer" type="button" onClick={onClose} aria-label="Fermer" title="Fermer">
                 <X size={19} />
               </button>
@@ -177,8 +202,8 @@ export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGe
                 <span>Mot de passe</span>
                 <div className="drawer-secret">
                   <KeyRound size={17} />
-                  <input id="mdp" type={visible ? 'text' : 'password'} value={form.mdp} onChange={(event) => update('mdp', event.target.value)} placeholder="Mot de passe" />
-                  <button type="button" className="icon-button" onClick={() => setVisible((value) => !value)} aria-label={visible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}>
+                  <input id="mdp" type={visible ? 'text' : 'password'} value={storedPassword ? password.value ?? '' : form.mdp} onChange={(event) => update('mdp', event.target.value)} placeholder={storedPassword ? 'Inchangé' : 'Mot de passe'} />
+                  <button type="button" className="icon-button" onClick={storedPassword ? password.toggle : () => setVisible((value) => !value)} aria-label={visible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}>
                     {visible ? <EyeOff size={17} /> : <Eye size={17} />}
                   </button>
                 </div>
@@ -220,14 +245,16 @@ export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGe
                 </div>
                 {autoRegen && <p className="generator-note">Le mot de passe se met à jour avec les options.</p>}
               </fieldset>
+              {(password.error || notes.error || seed.error) && <p role="alert">{password.error || notes.error || seed.error}</p>}
               <div className="strength-line"><span>Force : {strength.label}</span><span className={`strength-dot ${strength.level}`} style={{ '--strength-score': `${strength.score}%` }} /></div>
-              {strength.suggestions.length > 0 && <p className="strength-advice">{strength.suggestions[0]}</p>}
+              {strength.suggestions?.length > 0 && <p className="strength-advice">{strength.suggestions[0]}</p>}
               <label><span>Adresse du site</span><input id="entry-site" type="text" inputMode="url" value={form.site} onChange={(event) => update('site', event.target.value)} placeholder="exemple.com ou https://exemple.com" /></label>
               <div className="site-icon-preview" aria-live="polite">
                 {iconPreview.iconUrl ? <img src={iconPreview.iconUrl} alt="" onError={onIconError} /> : <span className={iconLoading ? 'is-loading' : undefined}>{iconPreview.fallbackLabel}</span>}
                 <small>{iconLoading ? 'Recherche de l’icône…' : iconPreview.iconUrl ? 'Icône du site détectée' : form.site.trim() ? 'Aucune icône trouvée : les initiales seront affichées' : 'Icône par défaut'}</small>
               </div>
-              <label><span>Code de double vérification (facultatif)</span><input id="entry-totp" value={form.totp_secret} onChange={(event) => update('totp_secret', event.target.value)} placeholder="Clé secrète donnée par le site" /></label>
+              {untouched('totp_secret') && entry.has_totp && <button className="secondary-button" type="button" onClick={seed.toggle}>{seed.value === null ? 'Afficher' : 'Masquer'} la clé 2FA</button>}
+              <label><span>Code de double vérification (facultatif)</span><input id="entry-totp" placeholder={untouched('totp_secret') && entry.has_totp ? 'Inchangé' : 'Clé secrète donnée par le site'} value={seed.value ?? form.totp_secret} onChange={(event) => update('totp_secret', event.target.value)} /></label>
               <div className="tag-field">
                 <label htmlFor="entry-tags">Étiquettes</label>
                 <div className="tag-input">
@@ -247,10 +274,11 @@ export function EntryDrawer({ open, entry, knownTags = [], onClose, onSave, onGe
                   </div>
                 )}
               </div>
-              <label><span>Notes</span><textarea id="entry-notes" rows="4" value={form.notes} onChange={(event) => update('notes', event.target.value)} /></label>
+              {untouched('notes') && entry.has_notes && <button className="secondary-button" type="button" onClick={notes.toggle}>{notes.value === null ? 'Afficher' : 'Masquer'} les notes</button>}
+              <label><span>Notes</span><textarea id="entry-notes" rows="4" placeholder={untouched('notes') && entry.has_notes ? 'Inchangé' : ''} value={notes.value ?? form.notes} onChange={(event) => update('notes', event.target.value)} /></label>
               <div className="drawer-actions">
                 <button type="button" className="secondary-button" onClick={onClose}>Annuler</button>
-                <button type="submit" className="primary-button btn-ajouter" disabled={!form.plateforme.trim() || !form.mdp || saving}>{saving ? 'Enregistrement…' : 'Enregistrer'}</button>
+                <button type="submit" className="primary-button btn-ajouter" disabled={!form.plateforme.trim() || (!form.mdp && !storedPassword) || saving}>{saving ? 'Enregistrement…' : 'Enregistrer'}</button>
               </div>
             </form>
           </motion.section>

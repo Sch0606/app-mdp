@@ -86,8 +86,7 @@ export function ShareDialog({ target, server, official = false, onShare, onCopy,
   }
 
   async function copy() {
-    await onCopy(link.url)
-    setCopied(true)
+    setCopied(await onCopy(link.url))
   }
 
   const configured = Boolean(server.trim())
@@ -140,7 +139,7 @@ export function ShareDialog({ target, server, official = false, onShare, onCopy,
           <ShareField icon={<KeyRound size={15} />} label="Mot de passe" checked locked />
           <ShareField id="share-include-username" icon={<UserRound size={15} />} label="Identifiant" value={target?.email?.trim()} checked={options.includeUsername} onChange={toggle('includeUsername')} />
           <ShareField id="share-include-url" icon={<Globe size={15} />} label="Site" value={target?.site?.trim()} checked={options.includeUrl} onChange={toggle('includeUrl')} />
-          <ShareField id="share-include-notes" icon={<NotebookText size={15} />} label="Notes" value={target?.notes?.trim()} checked={options.includeNotes} onChange={toggle('includeNotes')} />
+          <ShareField id="share-include-notes" icon={<NotebookText size={15} />} label="Notes" value={target?.has_notes ? 'Notes privées' : ''} checked={options.includeNotes} onChange={toggle('includeNotes')} />
         </fieldset>
         <div className="dialog-field">
           <span>Expire après</span>

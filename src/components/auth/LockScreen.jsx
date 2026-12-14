@@ -1,3 +1,4 @@
+import { MIN_NEW_PASSWORD_LENGTH, validNewPassword } from '../../lib/security.js'
 import { motion, useReducedMotion } from 'motion/react'
 import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy, ShieldCheck } from '../ui/icons.js'
 import { useState } from 'react'
@@ -34,20 +35,25 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
   const authMethod = biometryMethodLabel(biometry?.biometryType) || 'la biométrie'
   const verifying = busy || biometricState === 'scanning'
 
+  const passwordValid = configured ? password.length > 0 : validNewPassword(password)
+
   function submit(event) {
     event.preventDefault()
-    if (!password || busy) return
+    if (!passwordValid || busy) return
+    setVisible(false)
+    setPassword('')
     onPassword(password)
   }
 
   function submitRecovery(event) {
     event.preventDefault()
-    if (busy) return
+    if (busy || !validNewPassword(recovery.next)) return
     if (recovery.next !== recovery.confirm) {
       setRecoveryError('Les deux mots de passe ne correspondent pas.')
       return
     }
     setRecoveryError('')
+    setRecovery({ key: '', next: '', confirm: '' })
     onRecover(recovery.key, recovery.next)
   }
 
@@ -60,29 +66,29 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
           <div className="auth-heading">
             <p>Kit de secours</p>
             <h1>Récupérer le coffre</h1>
-            <span>Saisissez la clé de récupération de votre kit de secours (imprimé à la création du coffre), puis choisissez un nouveau mot de passe maître.</span>
+            <span>Saisissez la clé de récupération de votre kit de secours (imprimé à la création du coffre), puis choisissez un mot de passe maître de {MIN_NEW_PASSWORD_LENGTH} caractères minimum.</span>
           </div>
           <form className="auth-form" id="recovery-form" onSubmit={submitRecovery}>
             <label htmlFor="recovery-key">Clé de récupération</label>
             <div className="input-with-action">
               <LifeBuoy size={18} aria-hidden="true" />
-              <input id="recovery-key" className="recovery-key-input" value={recovery.key} onChange={(event) => setRecovery((current) => ({ ...current, key: event.target.value }))} placeholder="XXXX-XXXX-XXXX-XXXX-…" autoComplete="off" spellCheck="false" autoFocus />
+              <input id="recovery-key" type="password" className="recovery-key-input" value={recovery.key} onChange={(event) => setRecovery((current) => ({ ...current, key: event.target.value }))} placeholder="XXXX-XXXX-XXXX-XXXX-…" autoComplete="off" spellCheck="false" autoFocus />
             </div>
             <label htmlFor="recovery-new-password">Nouveau mot de passe maître</label>
             <div className="input-with-action">
               <KeyRound size={18} aria-hidden="true" />
-              <input id="recovery-new-password" type="password" value={recovery.next} onChange={(event) => setRecovery((current) => ({ ...current, next: event.target.value }))} minLength={8} autoComplete="new-password" />
+              <input id="recovery-new-password" type="password" value={recovery.next} onChange={(event) => setRecovery((current) => ({ ...current, next: event.target.value }))} minLength={MIN_NEW_PASSWORD_LENGTH} autoComplete="new-password" />
             </div>
             <label htmlFor="recovery-confirm-password">Confirmer</label>
             <div className="input-with-action">
               <KeyRound size={18} aria-hidden="true" />
-              <input id="recovery-confirm-password" type="password" value={recovery.confirm} onChange={(event) => setRecovery((current) => ({ ...current, confirm: event.target.value }))} minLength={8} autoComplete="new-password" />
+              <input id="recovery-confirm-password" type="password" value={recovery.confirm} onChange={(event) => setRecovery((current) => ({ ...current, confirm: event.target.value }))} minLength={MIN_NEW_PASSWORD_LENGTH} autoComplete="new-password" />
             </div>
             {(recoveryError || error) && <p className="auth-error" role="alert">{recoveryError || error}</p>}
-            <button className="primary-button auth-submit" type="submit" disabled={busy || recovery.key.trim().length < 16 || recovery.next.length < 8}>
+            <button className="primary-button auth-submit" type="submit" disabled={busy || recovery.key.trim().length < 16 || !validNewPassword(recovery.next)}>
               {busy ? 'Vérification...' : 'Récupérer le coffre'}
             </button>
-            <button className="text-button auth-link" id="cancel-recovery" type="button" onClick={() => { setRecovering(false); setRecoveryError('') }}><ArrowLeft size={15} /> Retour au mot de passe</button>
+            <button className="text-button auth-link" id="cancel-recovery" type="button" onClick={() => { setRecovering(false); setRecoveryError(''); setRecovery({ key: '', next: '', confirm: '' }) }}><ArrowLeft size={15} /> Retour au mot de passe</button>
           </form>
         </motion.section></Beam>
         <p className="auth-footnote">Votre clé de récupération restera valable ensuite.</p>
@@ -97,7 +103,7 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
         <AuthBrand />
         <div className="auth-heading">
           <h1>{configured ? 'Déverrouiller Clave' : 'Créer votre coffre'}</h1>
-          <span>{configured ? 'Saisissez votre mot de passe maître pour retrouver vos accès.' : 'Choisissez un mot de passe maître : c’est le seul que vous aurez à retenir.'}</span>
+          <span>{configured ? 'Saisissez votre mot de passe maître pour retrouver vos accès.' : `Choisissez un mot de passe maître unique d’au moins ${MIN_NEW_PASSWORD_LENGTH} caractères.`}</span>
         </div>
 
         {canUseBiometry && (
@@ -115,8 +121,8 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
               type={visible ? 'text' : 'password'}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
-              autoComplete="current-password"
-              minLength={8}
+              autoComplete={configured ? 'current-password' : 'new-password'}
+              minLength={configured ? 1 : MIN_NEW_PASSWORD_LENGTH}
               autoFocus={!canUseBiometry}
             />
             <button
@@ -130,11 +136,11 @@ export function LockScreen({ configured, recoveryAvailable, biometry, biometricS
             </button>
           </div>
           {error && <p className="auth-error" role="alert">{error}</p>}
-          <button className="primary-button auth-submit" type="submit" disabled={busy || password.length < 8}>
+          <button className="primary-button auth-submit" type="submit" disabled={busy || !passwordValid}>
             {busy ? 'Vérification...' : configured ? 'Déverrouiller' : 'Créer le coffre'}
           </button>
           {configured && recoveryAvailable && (
-            <button className="text-button auth-link" id="forgot-password" type="button" onClick={() => setRecovering(true)}>Mot de passe oublié ?</button>
+            <button className="text-button auth-link" id="forgot-password" type="button" onClick={() => { setPassword(''); setVisible(false); setRecovering(true) }}>Mot de passe oublié ?</button>
           )}
         </form>
       </motion.section></Beam>

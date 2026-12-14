@@ -1,3 +1,4 @@
+import { demoVault } from './demoVault.js'
 // Pont Tauri simulé pour travailler l'interface dans un navigateur (`pnpm web:dev`, puis
 // ouvrir /?demo ou /?demo=locked). Jamais inclus dans un build de production : main.jsx ne
 // l'importe que sous `import.meta.env.DEV`.
@@ -24,6 +25,7 @@ export function installDemoTauri({ locked = false } = {}) {
 
   const invoke = async (command, args = {}) => {
     switch (command) {
+      case 'signaler_activite': return undefined
       case 'auth_status': return structuredClone(auth)
       case 'biometrie_status': return { isAvailable: true, isEnabled: true, biometryType: 'WindowsHello', error: null }
       case 'charger': return structuredClone(vault)
@@ -53,7 +55,7 @@ export function installDemoTauri({ locked = false } = {}) {
   }
 
   window.__TAURI__ = {
-    core: { invoke },
+    core: { invoke: demoVault(invoke) },
     clipboardManager: { writeText: async () => {}, readText: async () => '', clear: async () => {} },
     updater: { check: async () => null },
     process: { relaunch: async () => {} },

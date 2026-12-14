@@ -23,7 +23,7 @@ function DetailPlaceholder({ count }) {
   )
 }
 
-export const VaultWorkspace = memo(function VaultWorkspace({ state, activityItems, showToolbarLock, detail, onAction }) {
+export const VaultWorkspace = memo(function VaultWorkspace({ report, state, activityItems, showToolbarLock, detail, onAction }) {
   const source = state.categories[state.activeCategory] || []
   const indexed = useMemo(
     () => source.map((entry, index) => ({ ...entry, category: state.activeCategory, index })),
@@ -49,7 +49,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ state, activityItem
   const lock = useCallback(() => onAction('lock'), [onAction])
   const openHealth = useCallback(() => onAction('view', 'health'), [onAction])
   const editEntry = useCallback((entry) => onAction('edit-entry', entry), [onAction])
-  const copyEntry = useCallback((value, message) => onAction('copy', { value, message }), [onAction])
+  const copyEntry = useCallback(entry => onAction('copy-password', entry), [onAction])
   const favoriteEntry = useCallback((entry) => onAction('favorite', entry), [onAction])
   const copyTotp = useCallback((entry) => onAction('totp', entry), [onAction])
   const openEntryMenu = useCallback((event, entry) => onAction('entry-menu', { event, entry }), [onAction])
@@ -76,9 +76,9 @@ export const VaultWorkspace = memo(function VaultWorkspace({ state, activityItem
           </div>
           <VaultTabs view={state.view} onChange={(view) => onAction('view', view)} />
           <div className="vault-header-actions">
-            <SecurityTools entries={securityEntries} onOpen={openHealth} />
+            <SecurityTools report={report} onOpen={openHealth} />
             {showToolbarLock && <button className="secondary-button toolbar-lock" id="lock-now" type="button" onClick={() => onAction('lock')} aria-label="Verrouiller le coffre" title="Verrouiller"><LockKeyhole size={16} /></button>}
-            <button className="primary-button" id="new-access" type="button" aria-label="Nouvel accès" onClick={() => onAction('new-entry')}><Plus size={17} /> Nouvel accès</button>
+            <button className="primary-button" id="new-access" type="button" aria-label="Ajouter un identifiant" title="Ajouter un identifiant" onClick={() => onAction('new-entry')}><Plus size={17} /> Ajouter un identifiant</button>
           </div>
         </header>
 
@@ -105,7 +105,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ state, activityItem
               </div>
               <EntryList
                 entries={visible}
-                strengthEntries={indexed}
+                report={report}
                 selected={state.selected}
                 onSelect={selectEntry}
                 onEdit={editEntry}
@@ -125,7 +125,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ state, activityItem
           <section className="vault-content vault-wide">
             <div id="task-slot" className="task-slot" />
             {state.view === 'health'
-              ? <HealthView entries={securityEntries} onAction={onAction} />
+              ? <HealthView report={report} entries={securityEntries} onAction={onAction} />
               : <ActivityList mode={state.view} items={activityItems} onAction={onAction} />}
           </section>
         )}

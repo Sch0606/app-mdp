@@ -1,23 +1,33 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto'
+import { openResponse } from '../../browser-extension/channel.js'
 
-const session = {}
+const session = { 'clavePending:42': { password: 'ancienne-proposition' } }
+let onRemoved
+const restricted = []
 let listener
+let pairingToken = 'paired-token'
+let status = { enabled: true, unlocked: true, session: 'session' }
 let apiAction = 'save'
 
 globalThis.chrome = {
+  tabs: { onRemoved: { addListener(callback) { onRemoved = callback } } },
   storage: {
     local: {
-      async get() { return { pairingToken: 'paired-token' } },
+      async setAccessLevel({ accessLevel }) { restricted.push(accessLevel) },
+      async get() { return { pairingToken } },
     },
     session: {
       async setAccessLevel() {},
       async set(values) { Object.assign(session, values) },
+      async getKeys() { return Object.keys(session) },
       async get(key) { return { [key]: session[key] } },
-      async remove(key) { delete session[key] },
+      async remove(key) { for (const id of [key].flat()) delete session[id] },
     },
   },
   runtime: {
+    getURL(path) { return 'chrome-extension://test/' + path },
     onMessage: {
       addListener(callback) { listener = callback },
     },
@@ -39,25 +49,43 @@ function fakeClave(handler, { secret = TOKEN } = {}) {
   const issued = new Set()
   let counter = 0
   return async (url, init) => {
+    assert.equal(init.redirect, 'error')
+    assert.equal(init.credentials, 'omit')
     if (url.endsWith('/hello')) {
       const { clientNonce } = JSON.parse(init.body)
-      const serverNonce = `nonce-${(counter += 1)}`
+      const serverNonce = String(++counter).padStart(48, 'N')
       issued.add(serverNonce)
-      const proof = await hmac(`clave-server-v1|${clientNonce}|${serverNonce}`, secret)
+      const proof = await hmac(`clave-server-v2|${clientNonce}|${serverNonce}`, secret)
       return { ok: true, async json() { return { serverNonce, proof } } }
     }
     const nonce = init.headers['X-Clave-Nonce']
     const route = new URL(url).pathname
-    const expected = await hmac(`clave-client-v1|${nonce}|${route}|${init.body}`, secret)
+    assert.match(route, /^\/v2\//)
+    const expected = await hmac(`clave-client-v2|${nonce}|${route}|${init.body}`, secret)
     assert.equal(issued.delete(nonce), true, 'défi inconnu ou réutilisé')
     assert.equal(init.headers['X-Clave-Auth'], expected)
     assert.equal(JSON.stringify(init.headers).includes(TOKEN), false, 'le jeton ne doit jamais être envoyé')
-    return handler(url, init)
+    const key = (direction) => hkdfSync('sha256', secret, nonce, 'clave-autofill-v2|' + direction, 32)
+    assert.deepEqual(Object.keys(JSON.parse(init.body)), ['sealed'])
+    const data = Buffer.from(JSON.parse(init.body).sealed, 'base64')
+    const decrypt = createDecipheriv('aes-256-gcm', key('request'), data.subarray(0, 12))
+    decrypt.setAAD(Buffer.from(route))
+    decrypt.setAuthTag(data.subarray(-16))
+    const body = Buffer.concat([decrypt.update(data.subarray(12, -16)), decrypt.final()]).toString()
+    const response = await handler(url, { ...init, body })
+    if (!response.ok) return response
+    const iv = randomBytes(12)
+    const encrypt = createCipheriv('aes-256-gcm', key('response'), iv)
+    encrypt.setAAD(Buffer.from(route))
+    const ciphertext = encrypt.update(JSON.stringify(await response.json()))
+    const sealed = Buffer.concat([iv, ciphertext, encrypt.final(), encrypt.getAuthTag()]).toString('base64')
+    return { ok: true, async json() { return { sealed } } }
   }
 }
 
 globalThis.fetch = fakeClave(async (url, init) => {
   apiCalls.push({ url, body: JSON.parse(init.body) })
+  if (url.endsWith('/status')) return { ok: true, async json() { return status } }
   if (apiFailure) return { ok: false, async json() { return apiFailure } }
   return {
     ok: true,
@@ -69,11 +97,22 @@ globalThis.fetch = fakeClave(async (url, init) => {
   }
 })
 
-await import('../../browser-extension/service-worker.js')
+const { checkProposals } = await import('../../browser-extension/service-worker.js')
+
+test('le canal v2 accepte la réponse de référence Rust et refuse les autres contextes', async () => {
+  const token = 'T'.repeat(48)
+  const nonce = 'N'.repeat(48)
+  const sealed = 'CQkJCQkJCQkJCQkJpcB3cMQ0h7QXlTJq5BjjXf+1rGGbRVWKjrPpvCbNlgBWrQ=='
+  const read = (envelope, route = '/v2/status') => openResponse(token, nonce, route, envelope)
+  assert.deepEqual(await read({ sealed }), { exemple: 'clé' })
+  await assert.rejects(read({ sealed }, '/v2/credential'), { code: 'untrusted_server' })
+  await assert.rejects(read({ sealed: sealed.replace('pcB3', 'qcB3') }), { code: 'untrusted_server' })
+  await assert.rejects(read({ password: 'texte en clair' }), { code: 'untrusted_server' })
+})
 
 function send(message, url = message.payload?.origin || 'https://example.com/login') {
   return new Promise((resolve, reject) => {
-    const keptOpen = listener(message, { tab: { id: 42 }, url }, resolve)
+    const keptOpen = listener({ session: 'session', ...message }, { tab: { id: 42 }, url }, resolve)
     if (!keptOpen) reject(new Error('Le canal de réponse a été fermé.'))
   })
 }
@@ -87,12 +126,14 @@ test('le service worker garde le secret en session mais ne le renvoie jamais à 
   }
 
   assert.equal((await send({ type: 'stage-candidate', payload: candidate })).ok, true)
+  assert.deepEqual(session, {})
   const pending = await send({ type: 'pending-candidate' })
 
   assert.deepEqual(pending, {
     ok: true,
     data: {
       pending: true,
+      id: pending.data.id,
       candidate: {
         origin: 'https://example.com',
         username: 'lea@example.fr',
@@ -102,7 +143,7 @@ test('le service worker garde le secret en session mais ne le renvoie jamais à 
   })
   assert.equal(JSON.stringify(pending).includes('Secret-123!'), false)
 
-  assert.equal((await send({ type: 'save-pending-candidate' })).ok, true)
+  assert.equal((await send({ type: 'save-pending-candidate', id: pending.data.id })).ok, true)
   assert.deepEqual(await send({ type: 'pending-candidate' }), { ok: true, data: { pending: false } })
 })
 
@@ -135,7 +176,7 @@ test('une connexion en plusieurs écrans réunit l’identifiant puis le mot de 
     payload: { origin: 'https://www.epicgames.com', username: '', password: 'Secret-123!', createdAt },
   })).ok, true)
 
-  const pending = await send({ type: 'pending-candidate' })
+  const pending = await send({ type: 'pending-candidate' }, 'https://www.epicgames.com/account')
   assert.deepEqual(pending.data.candidate, {
     origin: 'https://www.epicgames.com',
     username: 'lea@example.fr',
@@ -185,7 +226,7 @@ test('un changement de mot de passe transmet l’ancien à Clave et propose la m
   })
   assert.equal(JSON.stringify(pending).includes('Ancien-1'), false)
   assert.equal(apiCalls.at(-1).body.previousPassword, 'Ancien-1')
-  await send({ type: 'dismiss-pending-candidate' })
+  await send({ type: 'dismiss-pending-candidate', id: pending.data.id })
 })
 
 test('un compte introuvable ou ambigu n’affiche aucune proposition', async () => {
@@ -242,4 +283,74 @@ test('une iframe d’une autre origine que la page ne reçoit aucun identifiant'
     resolve,
   ))
   assert.equal(allowed.ok, true)
+})
+
+test('les propositions sont limitées à leur origine et effacées à la fermeture de l’onglet', async () => {
+  assert.deepEqual(restricted, ['TRUSTED_CONTEXTS'])
+  apiAction = 'save'
+  const payload = { username: 'test', password: 'secret', createdAt: Date.now() }
+  await send({ type: 'stage-candidate', payload })
+  apiCalls.length = 0
+  const other = 'https://other.example.org'
+  assert.equal((await send({ type: 'pending-candidate' }, other)).data.pending, false)
+  assert.equal((await send({ type: 'save-pending-candidate' }, other)).ok, false)
+  await send({ type: 'dismiss-pending-candidate' }, other)
+  assert.equal(apiCalls.length, 0)
+  assert.equal((await send({ type: 'pending-candidate' })).data.pending, true)
+  onRemoved(42)
+  assert.equal((await send({ type: 'pending-candidate' })).data.pending, false)
+})
+
+test('les cadres tiers ne peuvent pas préparer un enregistrement', async () => {
+  const reply = await new Promise((resolve) => listener(
+    { type: 'stage-username', payload: { username: 'test', createdAt: Date.now() } },
+    { tab: { id: 7, url: 'https://example.com' }, frameId: 1, url: 'https://other.example.org' },
+    resolve,
+  ))
+  assert.equal(reply.error.code, 'cross_origin_frame')
+})
+
+function stage(username) {
+  return send({ type: 'stage-candidate', payload: { username, password: 'Test-seulement', createdAt: Date.now() } })
+}
+
+test('la confirmation est liée à la proposition affichée et ne sert qu’une fois', async () => {
+  apiAction = 'save'
+  await stage('A')
+  const a = (await send({ type: 'pending-candidate' })).data
+  await stage('B')
+  const b = (await send({ type: 'pending-candidate' })).data
+  assert.ok(a.id && b.id && a.id !== b.id)
+  apiCalls.length = 0
+  for (const id of [undefined, a.id]) {
+    assert.equal((await send({ type: 'save-pending-candidate', id })).ok, false)
+  }
+  await send({ type: 'dismiss-pending-candidate', id: a.id })
+  const results = await Promise.all([1, 2].map(() => send({ type: 'save-pending-candidate', id: b.id })))
+  assert.equal(results.filter(r => r.ok).length, 1)
+  assert.deepEqual(apiCalls.filter(c => c.url.endsWith('/save-candidate')).map(c => c.body.username), ['B'])
+})
+
+test('aucune proposition sans appairage, après verrouillage, changement de session ou désactivation', async () => {
+  pairingToken = ''
+  assert.equal((await stage('A')).ok, false)
+  pairingToken = TOKEN
+  assert.equal((await send({ type: 'pending-candidate' })).data.pending, false)
+  const open = status
+  for (const change of [{ unlocked: false }, { enabled: false }, { session: 'nouvelle' }]) {
+    assert.equal((await stage('A')).ok, true)
+    assert.equal(JSON.stringify(session).includes('Test-seulement'), false)
+    status = { ...open, ...change }
+    await checkProposals()
+    assert.equal((await stage('B')).ok, false)
+    status = open
+    assert.equal((await send({ type: 'pending-candidate' })).data.pending, false)
+  }
+})
+
+test('expiration active même sans consultation de la proposition', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await stage('A')
+  t.mock.timers.tick(120001)
+  assert.equal((await send({ type: 'pending-candidate' })).data.pending, false)
 })

@@ -13,22 +13,27 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+argon2 = { version = "0.6", default-features = false, features = ["zeroize"] }
+zeroize = "1.9"
+subtle = "2"
+tempfile = "3"
 base64 = "0.22"
 pbkdf2 = "0.12"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = "0.10"
 sha1 = "0.10"
 hmac = "0.12"
+hkdf = "0.12"
 data-encoding = "2"
 csv = "1"
-quick-xml = "0.39"
-url = "2"
+quick-xml = "0.42"
+url = "2.5.9"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-webpki-roots-no-provider"] }
 # TLS post-quantique (X25519MLKEM768) : voir src/pq_tls.rs.
-rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
+rustls = { version = "0.23.46", default-features = false, features = ["std", "tls12", "aws_lc_rs", "prefer-post-quantum"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tauri-plugin-biometry = "0.2"
 tauri-plugin-clipboard-manager = "2"
@@ -37,20 +42,31 @@ thiserror = "2"
 tiny_http = "0.12"
 tauri-plugin-opener = "2"
 psl = "2"
+zxcvbn = { version = "3", default-features = false }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_StationsAndDesktops", "Win32_System_DataExchange"] }
 
 [dev-dependencies]
-tempfile = "3"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+
+# Même profil cryptographique en test et en production.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-single-instance = "2"
-tauri-plugin-updater = "2"
+tauri-plugin-updater = "2.14.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.2"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFData", "CFDictionary", "CFError", "CFNumber", "CFString"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSError", "NSNotification", "NSOperation", "NSString"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSWorkspace", "libc", "NSRunningApplication", "NSEvent", "NSCursor", "NSImage", "NSPanel", "NSWindow", "NSView", "NSResponder", "NSGraphics", "NSScreen", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGRemoteOperation", "libc", "objc2"] }
 block2 = "0.6.2"
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LABiometryType", "LAContext", "LAError"] }
 objc2-security = { version = "0.3.2", default-features = false, features = ["std", "SecAccessControl", "SecBase", "SecItem"] }
@@ -61,3 +77,4 @@ windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+gtk = "0.19"

@@ -1,9 +1,44 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { webcrypto } from 'node:crypto'
+import { createHash, webcrypto } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 
 import { createShareServer, createSecretStore, validateCreation, MAX_TTL_SECONDS } from '../../share-server/server.js'
+import { decryptPayload as decryptWorkerPayload } from '../../cloudflare-worker/src/public/viewer.js'
 import { decryptPayload } from '../../share-server/public/viewer.js'
+import { allowed, readJson } from '../../cloudflare-worker/src/request.js'
+
+test('le Worker limite les octets reçus même sans taille annoncée', async () => {
+  const request = (value) => new Request('https://example.test/', { method: 'POST', body: JSON.stringify(value) })
+  const exact = 'é'.repeat(8191)
+  assert.equal(await readJson(request(exact)), exact)
+  const large = request(exact + 'a')
+  assert.equal(large.headers.has('content-length'), false)
+  await assert.rejects(readJson(large), { status: 413 })
+  const invalid = new Request('https://example.test/', { method: 'POST', body: '{' })
+  await assert.rejects(readJson(invalid), { status: 400 })
+})
+
+test('le Worker suspend le partage si la limitation de débit est indisponible', async () => {
+  const request = new Request('https://example.test/')
+  await assert.rejects(allowed(undefined, request), { status: 503 })
+  await assert.rejects(allowed({ limit: async () => { throw new Error() } }, request), { status: 503 })
+  assert.equal(await allowed({ limit: async () => ({ success: false }) }, request), false)
+  assert.equal(await allowed({ limit: async () => ({ success: true }) }, request), true)
+})
+
+test('le déchiffreur hors ligne correspond aux empreintes publiées et à sa politique de sécurité', async () => {
+  const dir = new URL('../../share-server/', import.meta.url)
+  const html = await readFile(new URL('offline/dechiffreur-clave.html', dir), 'utf8')
+  const doc = await readFile(new URL('README.md', dir), 'utf8')
+  assert.ok(doc.includes(createHash('sha256').update(html).digest('hex')))
+  assert.ok(!html.includes("'unsafe-inline'"))
+  for (const tag of ['script', 'style']) {
+    const body = html.split(`<${tag}>`)[1].split(`</${tag}>`)[0]
+    const hash = createHash('sha256').update(body).digest('base64')
+    assert.ok(html.includes(`${tag}-src 'sha256-${hash}'`))
+  }
+})
 
 async function withServer(options, run) {
   const { server } = createShareServer(options)
@@ -82,6 +117,26 @@ test('la page de consultation déchiffre le format produit par Clave', async () 
   const blob = new Uint8Array([...nonce, ...encrypted])
 
   assert.deepEqual(await decryptPayload(toB64Url(blob), toB64Url(key)), payload)
+  assert.deepEqual(await decryptWorkerPayload(toB64Url(blob), toB64Url(key)), payload)
+  for (const decrypt of [decryptPayload, decryptWorkerPayload]) {
+    const corrupted = blob.slice()
+    corrupted[13] ^= 1
+    await assert.rejects(decrypt(toB64Url(corrupted), toB64Url(key)))
+    await assert.rejects(decrypt('a'.repeat(50_000), toB64Url(key)), /Contenu invalide/)
+    await assert.rejects(decrypt(toB64Url(blob), 'invalide'), /Clé invalide/)
+  }
   const wrongKey = toB64Url(webcrypto.getRandomValues(new Uint8Array(32)))
   await assert.rejects(decryptPayload(toB64Url(blob), wrongKey))
+})
+
+test('le serveur borne le stockage et libère la place dès la lecture', async () => {
+  await withServer({ maxSecrets: 1 }, async (base) => {
+    const create = () => post(`${base}/api/secrets`, { ciphertext: 'abc', ttl: 300 })
+    const { id } = await (await create()).json()
+    assert.equal((await create()).status, 503)
+    const reveal = () => fetch(`${base}/api/secrets/${id}/reveal`, { method: 'POST' })
+    const results = await Promise.all([reveal(), reveal()])
+    assert.deepEqual(results.map(({ status }) => status).sort(), [200, 404])
+    assert.equal((await create()).status, 201)
+  })
 })
