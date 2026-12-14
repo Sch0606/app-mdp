@@ -383,7 +383,9 @@ fn interrupted_process_keeps_one_authoritative_kit() {
     const CHILD: &str = "CLAVE_SYNTHETIC_KIT_EXIT";
     if let Ok(phase) = std::env::var(CHILD) {
         let path = std::env::current_dir().unwrap();
-        assert!(path.starts_with(std::env::temp_dir()));
+        // Sous macOS, /var est un lien vers /private/var : comparer les chemins résolus.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        assert!(path.canonicalize().unwrap().starts_with(temp));
         assert!(path
             .file_name()
             .unwrap()
