@@ -1,10 +1,11 @@
-import { AlertTriangle, CalendarClock, Copy, ExternalLink, Globe2, KeyRound, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion } from '../ui/icons.js'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { errorMessage, tauri } from '../../lib/tauri.js'
+import { AlertTriangle, CalendarClock, Copy, ExternalLink, Globe2, KeyRound, ShieldAlert, ShieldCheck, ShieldQuestion } from '../ui/icons.js'
+import { useEffect, useMemo, useState } from 'react'
+import { tauri } from '../../lib/tauri.js'
+import { useBreachCheck } from '../../hooks/useBreachCheck.js'
+import { BreachCheck } from './BreachCheck.jsx'
 import { Card, CountUp } from '../ui/index.js'
 
 const CHANGE_ON_SITE_ISSUES = new Set(['breached', 'weak', 'reused', 'stale'])
-const idleBreach = { status: 'idle', counts: new Map(), checked: 0, error: '' }
 const loadingTwoFactor = { status: 'loading', domains: new Set() }
 
 const DISMISSED_DUPLICATES_KEY = 'clave-dismissed-duplicates'
@@ -114,12 +115,11 @@ function issueCount(issues) {
 }
 
 export function HealthView({ report, entries, onAction }) {
-  const [breach, setBreach] = useState(idleBreach)
+  const breach = useBreachCheck(entries)
   const [duplicates, setDuplicates] = useState([])
   const [dismissed, setDismissed] = useState(readDismissedDuplicates)
   const [twoFactor, setTwoFactor] = useState(loadingTwoFactor)
   const [supportsTwoFactor, setSupportsTwoFactor] = useState(null)
-  const breachRequest = useRef(0)
   useEffect(() => {
     let active = true
     setDuplicates([])
@@ -163,38 +163,14 @@ export function HealthView({ report, entries, onAction }) {
 
   const visibleDuplicates = useMemo(() => duplicates.filter((pair) => !dismissed.has(pair.key)), [dismissed, duplicates])
 
-  async function checkBreaches() {
-    const request = breachRequest.current + 1
-    breachRequest.current = request
-    setBreach((current) => ({ ...current, status: 'checking', error: '' }))
-    try {
-      const report = await tauri.invoke('verifier_fuites')
-      if (breachRequest.current !== request) return
-      const counts = new Map((report?.compromised || []).map((item) => [`${item.categorie}-${item.index}`, item.count]))
-      setBreach({ status: 'done', counts, checked: report?.checked || 0, error: '' })
-    } catch (cause) {
-      if (breachRequest.current === request) {
-        setBreach({ ...idleBreach, status: 'error', error: errorMessage(cause, 'La vérification des fuites a échoué.') })
-      }
-    }
-  }
-
-  // Après une correction, relance la vérification si elle avait déjà été faite.
-  const checkedOnce = breach.status === 'done'
-  useEffect(() => {
-    if (checkedOnce) checkBreaches()
-  }, [entries])
-
-  useEffect(() => () => { breachRequest.current += 1 }, [])
-
   const issues = useMemo(() => [
     {
       id: 'breached',
       title: 'Mots de passe divulgués',
       icon: <ShieldAlert size={18} />,
-      advice: 'Ils ont été trouvés dans des piratages connus : changez-les en priorité.',
+      advice: 'Changez en priorité les mots de passe trouvés dans des fuites connues.',
       breach: true,
-      entries: entries.filter((entry) => breach.counts.has(`${entry.category}-${entry.index}`)),
+      entries: entries.filter((entry) => breach.counts.has(entry.reference)),
     },
     {
       id: 'weak',
@@ -264,25 +240,15 @@ export function HealthView({ report, entries, onAction }) {
                 <h3>{issue.title}</h3>
                 <p>{issue.advice}</p>
               </div>
-              <strong>{(issue.breach && breach.status !== 'done') || issue.pending ? '–' : issue.entries.length}</strong>
+              <strong>{(issue.breach && !breach.complete && !issue.entries.length) || issue.pending ? '–' : issue.entries.length}</strong>
             </header>
-            {issue.breach && breach.status !== 'done' ? (
-              <div className="breach-check" id="breach-check">
-                <p>
-                  {breach.status === 'error'
-                    ? breach.error
-                    : 'Clave vérifie si vos mots de passe figurent dans des piratages connus (base Have I Been Pwned). Vos mots de passe ne quittent jamais cet ordinateur : seul un court fragment codé, impossible à retourner, est envoyé.'}
-                </p>
-                <button className="secondary-button" id="check-breaches" type="button" disabled={breach.status === 'checking'} onClick={checkBreaches}>
-                  <RefreshCw size={15} className={breach.status === 'checking' ? 'spin' : ''} /> {breach.status === 'checking' ? 'Vérification…' : breach.status === 'error' ? 'Réessayer' : 'Vérifier les fuites'}
-                </button>
-              </div>
-            ) : issue.entries.length ? (
+            {issue.breach && <BreachCheck breach={breach} />}
+            {issue.entries.length ? (
               <div className="health-entry-list">
                 {issue.entries.slice(0, 5).map((entry) => (
                   <div className="health-entry" key={`${issue.id}-${entry.category}-${entry.index}`}>
                     <button type="button" onClick={() => onAction('edit-entry', entry)}>
-                      <span><strong>{entry.plateforme || 'Accès sans nom'}</strong><small>{issue.breach ? `Vu ${formatCount(breach.counts.get(`${entry.category}-${entry.index}`))} fois dans des fuites` : entry.email || entry.category}</small></span>
+                      <span><strong>{entry.plateforme || 'Accès sans nom'}</strong><small>{issue.breach ? `Vu ${formatCount(breach.counts.get(entry.reference))} fois` : entry.email || entry.category}</small></span>
                       <em>Corriger</em>
                     </button>
                     {CHANGE_ON_SITE_ISSUES.has(issue.id) && entry.site && (
@@ -294,8 +260,8 @@ export function HealthView({ report, entries, onAction }) {
                 ))}
                 {issue.entries.length > 5 && <small>{issue.entries.length - 5} autre{issue.entries.length - 5 > 1 ? 's' : ''} entrée{issue.entries.length - 5 > 1 ? 's' : ''}</small>}
               </div>
-            ) : (
-              <p className="health-empty">{issue.pending ? 'Vérification des sites compatibles…' : issue.id === 'totp' && twoFactor.status === 'error' ? 'Aucune recommandation sans l’annuaire 2FA.' : issue.breach ? `Aucune fuite connue parmi ${breach.checked} mot${breach.checked > 1 ? 's' : ''} de passe vérifié${breach.checked > 1 ? 's' : ''}.` : 'Aucun problème détecté.'}</p>
+            ) : (!issue.breach || (breach.complete && !breach.error && !breach.busy)) && (
+              <p className="health-empty">{issue.pending ? 'Vérification des sites compatibles…' : issue.id === 'totp' && twoFactor.status === 'error' ? 'Aucune recommandation sans l’annuaire 2FA.' : issue.breach ? 'Aucune fuite connue pour ces mots de passe.' : 'Aucun problème détecté.'}</p>
             )}
           </Card>
         ))}

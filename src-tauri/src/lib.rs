@@ -738,20 +738,17 @@ async fn recuperer_coffre(
 }
 
 #[tauri::command]
-async fn verifier_fuites(state: State<'_, AppState>) -> Result<breach::BreachReport, String> {
+async fn verifier_fuites(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    mode: Option<breach::Mode>,
+) -> Result<breach::BreachReport, String> {
+    main_only(window.label())?;
     let epoch = state.epoch()?;
+    drop(state.active_session(epoch)?);
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let categories = state
-            .active_session(epoch)?
-            .load()
-            .map_err(|error| error.to_string())?;
-        let report = breach::check_categories(categories, |prefix| {
-            drop(state.active_session(epoch)?);
-            breach::fetch_range(prefix)
-        })?;
-        drop(state.active_session(epoch)?);
-        Ok(report)
+        breach::check(&state, epoch, mode.unwrap_or(breach::Mode::Check))
     })
     .await
     .map_err(|_| "La vérification a été interrompue.".to_string())?

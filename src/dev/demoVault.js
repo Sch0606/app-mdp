@@ -3,6 +3,19 @@ export function demoVault(invoke) {
   let records = new Map()
   let pairing = ''
   let batch = []
+  let checkedAt = 0
+  function breachReport(mode) {
+    const now = Math.floor(Date.now() / 1000)
+    if (mode !== 'cache') checkedAt = now
+    const valid = checkedAt > 0 && now - checkedAt < 86400
+    const passwords = new Set([...records.values()].map(entry => entry.mdp).filter(Boolean))
+    const compromised = [...records].filter(([, entry]) => entry.mdp === 'password')
+      .map(([reference]) => ({ reference, count: 9_659_365 }))
+    return {
+      compromised: valid ? compromised : [], checked: valid ? passwords.size : 0,
+      missing: valid ? 0 : passwords.size, checkedAt, expiresAt: valid ? checkedAt + 86400 : null,
+    }
+  }
   const summary = ({ mdp, notes, totp_secret, ...meta }, reference) => ({
     ...meta, reference, has_password: !!mdp, has_notes: !!notes, has_totp: !!totp_secret,
   })
@@ -67,6 +80,7 @@ export function demoVault(invoke) {
         batch = result
         return { lot: 'demo', ignored: 0, entries: result.map(({ categorie, plateforme, email, site }, index) => ({ categorie, plateforme, email, site, lot: 'demo', index })) }
       case 'analyser_coffre': return analysis()
+      case 'verifier_fuites': return result ?? breachReport(args.mode)
       case 'consulter_mot_de_passe': return entry.mdp
       case 'consulter_cle_totp': return entry.totp_secret
       case 'consulter_notes': return entry.notes

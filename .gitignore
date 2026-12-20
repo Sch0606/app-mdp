@@ -22,6 +22,7 @@ auth.pending
 autofill.json
 clave-backup-*.json
 *.vault
+*.breaches
 *.clave
 *.clave-backup
 vault*.json

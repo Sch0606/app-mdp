@@ -55,7 +55,13 @@ async function installTauri(page, options = {}) {
           auth = { ...auth, unlocked: false }
           options.biometry = false
           return !options.cleanupFailure
-        case 'verifier_fuites': return { compromised: [{ categorie: 'Perso', index: 0, count: 9_659_365 }], checked: 2, requests: 2 }
+        case 'verifier_fuites':
+          if (options.partial && args.mode === 'cache') {
+            const checkedAt = Math.floor(Date.now() / 1000)
+            return { compromised: [], checked: 1, missing: 1, checkedAt, expiresAt: checkedAt + 86400 }
+          }
+          if (options.failRefresh && args.mode === 'refresh') throw new Error('Connexion interrompue.')
+          return undefined
         case 'verrouillage_systeme_status': return structuredClone(systemLock)
         case 'definir_verrouillage_systeme':
           systemLock = { ...systemLock, onSessionLock: args.onSessionLock, onSleep: args.onSleep }
@@ -122,15 +128,49 @@ test('ajoute des étiquettes, les affiche et filtre par étiquette', async ({ pa
   await expect(page.locator('.entry-summary strong')).toHaveText(['GitLab'])
 })
 
-test('vérifie les fuites depuis la santé du coffre', async ({ page }) => {
+test('réutilise les résultats de fuite en revenant dans Santé, sans requête réseau automatique', async ({ page }) => {
   await installTauri(page)
   await page.getByRole('tab', { name: 'Santé' }).click()
   const card = page.locator('.health-card').filter({ hasText: 'Mots de passe divulgués' })
-  await expect(card).toContainText('impossible à retourner')
+  const modes = () => page.evaluate(() => window.__calls.filter(item => item.command === 'verifier_fuites').map(item => item.args.mode))
+  await expect(card).toContainText('cinq premiers caractères')
+  await expect(card.locator('#check-breaches')).toBeEnabled()
+  expect(await modes()).toEqual(['cache'])
   await card.locator('#check-breaches').click()
   await expect(card.locator('header strong')).toHaveText('1')
   await expect(card).toContainText('Banque')
   await expect(card).toContainText('9 659 365 fois')
+  await page.getByRole('tab', { name: 'Accès' }).click()
+  await expect(card).toHaveCount(0)
+  await page.getByRole('tab', { name: 'Santé' }).click()
+  await expect(card).toContainText('Banque')
+  await expect(card).toContainText('24 h')
+  expect(await modes()).toEqual(['cache', 'check', 'cache'])
+  await card.getByRole('button', { name: 'Tout revérifier' }).click()
+  await expect.poll(modes).toEqual(['cache', 'check', 'cache', 'refresh'])
+})
+
+test('un cache partiel ne donne pas de faux feu vert et propose de vérifier les mots de passe restants', async ({ page }) => {
+  await installTauri(page, { partial: true })
+  await page.getByRole('tab', { name: 'Santé' }).click()
+  const card = page.locator('.health-card').filter({ hasText: 'Mots de passe divulgués' })
+  await expect(card).toContainText('Il reste 1 mot de passe à vérifier.')
+  await expect(card).not.toContainText('Aucune fuite connue')
+  await card.getByRole('button', { name: 'Terminer la vérification' }).click()
+  await expect(card).toContainText('Banque')
+  const modes = await page.evaluate(() => window.__calls.filter(item => item.command === 'verifier_fuites').map(item => item.args.mode))
+  expect(modes).toEqual(['cache', 'check'])
+})
+
+test('une actualisation en échec conserve les alertes encore valables', async ({ page }) => {
+  await installTauri(page, { failRefresh: true })
+  await page.getByRole('tab', { name: 'Santé' }).click()
+  const card = page.locator('.health-card').filter({ hasText: 'Mots de passe divulgués' })
+  await card.locator('#check-breaches').click()
+  await card.getByRole('button', { name: 'Tout revérifier' }).click()
+  await expect(card.getByRole('alert')).toHaveText('Connexion interrompue.')
+  await expect(card).toContainText('Banque')
+  await expect(card).not.toContainText('Aucune fuite connue')
 })
 
 test('compare, écarte puis fusionne les doublons dans la santé du coffre', async ({ page }) => {

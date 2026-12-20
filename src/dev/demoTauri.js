@@ -53,7 +53,6 @@ export function installDemoTauri({ locked = false } = {}) {
       case 'autofill_status': return structuredClone(autofill)
       case 'set_autofill_enabled': autofill = { ...autofill, enabled: args.enabled }; return structuredClone(autofill)
       case 'set_desktop_autofill_enabled': autofill = { ...autofill, desktopEnabled: args.enabled }; return structuredClone(autofill)
-      case 'verifier_fuites': return { compromised: [{ categorie: 'Perso', index: 1, count: 9_659_365 }], checked: 6, requests: 6 }
       case 'generer_totp': {
         const step = Math.floor(Date.now() / 30_000)
         return { code: String((step * 7919) % 1_000_000).padStart(6, '0'), remaining: 30 - Math.floor(Date.now() / 1000) % 30 }
