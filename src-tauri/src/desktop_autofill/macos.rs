@@ -75,6 +75,7 @@ extern "C" {
     ) -> AXError;
     fn AXValueGetTypeID() -> usize;
     fn AXValueGetValue(value: CFTypeRef, value_type: u32, out: *mut c_void) -> u8;
+    fn AXIsProcessTrusted() -> u8;
     fn AXIsProcessTrustedWithOptions(options: CFTypeRef) -> u8;
     static kAXTrustedCheckOptionPrompt: CFStringRef;
 }
@@ -210,25 +211,22 @@ fn program_of(pid: i32) -> String {
 
 pub fn needs_permission(prompt: bool) -> bool {
     unsafe {
-        let options = if prompt {
-            let keys = [kAXTrustedCheckOptionPrompt];
-            let values = [kCFBooleanTrue];
-            CFDictionaryCreate(
-                std::ptr::null(),
-                keys.as_ptr(),
-                values.as_ptr(),
-                1,
-                &kCFTypeDictionaryKeyCallBacks as *const c_void,
-                &kCFTypeDictionaryValueCallBacks as *const c_void,
-            )
-        } else {
-            std::ptr::null()
-        };
-        let trusted = AXIsProcessTrustedWithOptions(options) != 0;
-        if !options.is_null() {
-            CFRelease(options);
+        // La surveillance, le remplissage et la lecture du statut restent silencieux.
+        let missing = AXIsProcessTrusted() == 0;
+        if !missing || !prompt {
+            return missing;
         }
-        !trusted
+        let keys = [kAXTrustedCheckOptionPrompt];
+        let values = [kCFBooleanTrue];
+        let options = Owned::new(CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            1,
+            &kCFTypeDictionaryKeyCallBacks as *const c_void,
+            &kCFTypeDictionaryValueCallBacks as *const c_void,
+        ));
+        options.is_none_or(|options| AXIsProcessTrustedWithOptions(options.0) == 0)
     }
 }
 
@@ -427,9 +425,7 @@ pub fn watch(
     on_change: Box<dyn Fn(FocusChange) + Send + Sync>,
 ) {
     thread::spawn(move || {
-        let Some(system) = Owned::new(unsafe { AXUIElementCreateSystemWide() }) else {
-            return;
-        };
+        let mut system = None;
         let (send, events) = mpsc::channel();
         let mut monitoring = false;
         let mut previous = None;
@@ -447,6 +443,7 @@ pub fn watch(
                 monitoring = enabled;
             }
             if !enabled {
+                system = None;
                 if previous.take().is_some() {
                     on_change(FocusChange::Elsewhere);
                 }
@@ -456,6 +453,13 @@ pub fn watch(
                 continue;
             }
 
+            if system.is_none() {
+                system = Owned::new(unsafe { AXUIElementCreateSystemWide() });
+            }
+            let Some(system) = system.as_ref() else {
+                thread::sleep(Duration::from_secs(1));
+                continue;
+            };
             let event = events.recv_timeout(Duration::from_millis(300)).ok();
             let latest = events.try_iter().last().or(event);
             if let Some(new_click) = latest {

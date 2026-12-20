@@ -55,6 +55,7 @@ export function App() {
   const biometricResetTimer = useRef()
   const sessionGeneration = useRef(0)
   const activityRequestGeneration = useRef({ history: 0, trash: 0 })
+  const permissionRequest = useRef(0)
   const lastHeartbeat = useRef(Date.now())
   const [phase, setPhase] = useState('loading')
   const [screen, setScreen] = useState('vault')
@@ -858,20 +859,23 @@ export function App() {
           break
         }
         case 'refresh-desktop-permission': {
-          const status = await tauri.invoke('autofill_status')
-          if (!isCurrentSession(session)) return
-          setAutofill(status)
-          showToast(status.desktopNeedsPermission ? 'Autorisation toujours requise.' : 'Autorisation accordée.')
+          const request = ++permissionRequest.current
+          const status = await tauri.invoke('autofill_status').catch(cause => {
+            if (!payload?.silent) throw cause
+          })
+          if (!status || !isCurrentSession(session) || request !== permissionRequest.current) return
+          setAutofill(current => current.desktopEnabled && current.desktopNeedsPermission !== status.desktopNeedsPermission
+            ? { ...current, desktopNeedsPermission: status.desktopNeedsPermission }
+            : current)
+          if (!payload?.silent) showToast(status.desktopNeedsPermission ? 'Autorisation toujours requise.' : 'Autorisation accordée.')
           break
         }
         case 'set-desktop-autofill-enabled': {
+          permissionRequest.current += 1
           const status = await tauri.invoke('set_desktop_autofill_enabled', { enabled: payload })
           if (!isCurrentSession(session)) return
           setAutofill(status)
-          if (payload && status.desktopNeedsPermission) {
-            showToast('Autorisez Clave dans Réglages Système › Confidentialité et sécurité › Accessibilité.')
-            break
-          }
+          if (payload && status.desktopNeedsPermission) break
           showToast(payload ? 'Suggestions activées dans les applications de bureau.' : 'Suggestions désactivées dans les applications de bureau.')
           break
         }

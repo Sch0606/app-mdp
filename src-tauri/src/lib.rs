@@ -244,6 +244,12 @@ async fn set_autofill_enabled(
     state: State<'_, AutofillRuntime>,
     enabled: bool,
 ) -> Result<AutofillStatus, String> {
+    main_only(window.label())?;
+    session.require_open()?;
+    let status = state.status()?;
+    if status.enabled == enabled {
+        return Ok(status);
+    }
     let stamp = session.approve(&window, Action::Extension(enabled)).await?;
     state.set_enabled_checked(enabled, |store| stamp.check(&session, store))
 }
@@ -281,6 +287,15 @@ async fn set_desktop_autofill_enabled(
     state: State<'_, AutofillRuntime>,
     enabled: bool,
 ) -> Result<AutofillStatus, String> {
+    main_only(window.label())?;
+    session.require_open()?;
+    let status = state.status()?;
+    if enabled && !status.desktop_supported {
+        return Err("Le remplissage des applications est indisponible sur ce système.".into());
+    }
+    if status.desktop_enabled == enabled {
+        return Ok(status);
+    }
     let stamp = session.approve(&window, Action::Desktop(enabled)).await?;
     let session = session.inner().clone();
     if enabled && desktop_autofill::SUPPORTED && desktop_autofill::prepare_popup(&app).is_none() {

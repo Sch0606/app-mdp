@@ -217,6 +217,24 @@ test('vérifie l’autorisation macOS même quand le service du navigateur est i
   await expect(desktop.getByText(/Option \(⌥\).*« Identifiant » ou « Mot de passe »/)).toBeVisible()
 })
 
+test('relit silencieusement le droit macOS au retour des réglages, y compris après révocation', async ({ page }) => {
+  await page.evaluate(() => window.__setAutofill({ desktopPlatform: 'macos', desktopEnabled: true, desktopNeedsPermission: true }))
+  await page.locator('#settings-button').click()
+  await page.getByRole('button', { name: 'Remplissage' }).click()
+  const desktop = page.getByRole('article', { name: /Applications de bureau/ })
+  await expect(desktop.getByRole('status')).toHaveText('Autorisation requise')
+  for (const missing of [false, true, false]) {
+    await page.evaluate(desktopNeedsPermission => {
+      window.__setAutofill({ desktopNeedsPermission })
+      window.dispatchEvent(new Event('focus'))
+    }, missing)
+    await expect(desktop.getByRole('status')).toHaveText(missing ? 'Autorisation requise' : 'Activé')
+  }
+  await expect(desktop.getByRole('button', { name: 'Vérifier l’autorisation' })).toHaveCount(0)
+  await expect(page.locator('#toast')).toBeEmpty()
+  expect(await page.evaluate(() => window.__calls.filter(c => c.command === 'set_desktop_autofill_enabled'))).toHaveLength(0)
+})
+
 test('garde chaque activite dans le bon onglet pendant une navigation rapide', async ({ page }) => {
   await page.evaluate(() => {
     window.__historyDelay = 300

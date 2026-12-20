@@ -736,7 +736,7 @@ impl AutofillRuntime {
                 && crate::desktop_autofill::SUPPORTED,
             desktop_supported: crate::desktop_autofill::SUPPORTED,
             desktop_needs_permission: config.desktop_enabled
-                && crate::desktop_autofill::needs_permission(false),
+                && crate::desktop_autofill::needs_permission(),
             desktop_platform: std::env::consts::OS,
         })
     }
@@ -775,8 +775,7 @@ impl AutofillRuntime {
             *config = next;
         }
         if enabled {
-            // macOS : affiche la demande d’accès à l’accessibilité si besoin.
-            crate::desktop_autofill::needs_permission(true);
+            crate::desktop_autofill::request_permission_on_activation();
         }
         self.status()
     }

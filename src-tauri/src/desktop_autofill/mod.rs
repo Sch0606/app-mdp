@@ -335,9 +335,21 @@ fn prefer_last_choice(accounts: &mut [AutofillAccount], choice: &AutofillAccount
 
 /// Vrai si Clave attend encore une autorisation du système (macOS :
 /// Réglages Système › Confidentialité et sécurité › Accessibilité).
-/// `prompt` affiche la demande du système.
-pub fn needs_permission(prompt: bool) -> bool {
-    os::needs_permission(prompt)
+pub fn needs_permission() -> bool {
+    os::needs_permission(false)
+}
+
+// La réponse à la demande système est asynchrone. Ne mémoriser que la demande,
+// jamais l’autorisation, qui peut être accordée ou révoquée à tout moment.
+fn request_once(requested: &OnceLock<()>, check: impl Fn(bool) -> bool) {
+    if check(false) && requested.set(()).is_ok() {
+        check(true);
+    }
+}
+
+pub fn request_permission_on_activation() {
+    static REQUESTED: OnceLock<()> = OnceLock::new();
+    request_once(&REQUESTED, os::needs_permission);
 }
 
 /// N’installe l’observateur qu’à la première activation, y compris si le
@@ -737,6 +749,29 @@ pub fn fill(
 mod tests {
     use super::*;
     use crate::store::PasswordEntry;
+
+    #[test]
+    fn accessibility_checks_never_prompt_when_granted_or_repeat_pending_requests() {
+        use std::cell::Cell;
+        let requested = OnceLock::new();
+        let missing = Cell::new(false);
+        let prompts = Cell::new(0);
+        let check = |prompt| {
+            if prompt {
+                prompts.set(prompts.get() + 1);
+            }
+            missing.get()
+        };
+        request_once(&requested, check);
+        assert_eq!(prompts.get(), 0);
+        missing.set(true);
+        request_once(&requested, check);
+        request_once(&requested, check);
+        assert_eq!(prompts.get(), 1);
+        missing.set(false);
+        request_once(&requested, check);
+        assert_eq!(prompts.get(), 1);
+    }
 
     fn entry(plateforme: &str, site: &str, email: &str, mdp: &str) -> PasswordEntry {
         PasswordEntry {
