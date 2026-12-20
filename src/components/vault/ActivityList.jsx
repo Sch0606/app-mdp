@@ -8,7 +8,14 @@ function formatDate(timestamp) {
   return dateFormatter.format(new Date(timestamp * 1000))
 }
 
-export function ActivityList({ mode, items, onAction }) {
+export function ActivityList({ mode, items = [], onAction }) {
+  if (items === null) {
+    return (
+      <div id="liste-mdp" className="empty-vault" role="status" aria-busy="true">
+        <p>{mode === 'history' ? 'Chargement de l’historique…' : 'Chargement de la corbeille…'}</p>
+      </div>
+    )
+  }
   if (!items.length) {
     return (
       <div id="liste-mdp" className="entry-list">

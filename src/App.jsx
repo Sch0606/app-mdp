@@ -33,7 +33,6 @@ const SITE_URL = 'https://clave-site.clave-share.workers.dev'
 const emptyBiometry ={ isAvailable: false, isEnabled: false, biometryType: 'None', error: null }
 const defaultSystemLock = { supported: false, onSessionLock: true, onSleep: true }
 const defaultScreenProtection = { supported: false, enabled: true }
-const emptyActivityItems = []
 const SLEEP_GAP_THRESHOLD_MS = 5000
 // Serveur de partage officiel (cloudflare-worker/) : le partage marche sans configuration.
 const DEFAULT_SHARE_SERVER = 'https://clave-share.clave-share.workers.dev'
@@ -1006,6 +1005,7 @@ export function App() {
         dispatch({ type: 'set-view', view: payload })
         if (payload === 'history' || payload === 'trash') {
           const request = ++activityRequestGeneration.current[payload]
+          setActivityItems(previous => ({ ...previous, [payload]: null }))
           try {
             const command = payload === 'history' ? 'charger_historique' : 'charger_corbeille'
             const items = await tauri.invoke(command)
@@ -1253,7 +1253,7 @@ export function App() {
               {screen === 'vault' ? (
                 <motion.div key="vault-screen" {...motionProps(reduced)}>
                   <Suspense fallback={null}>
-                    <VaultWorkspace report={report} state={vault} activityItems={activityItems[vault.view] || emptyActivityItems} showToolbarLock={preferences.showToolbarLock} detail={detailPane} onAction={stableVaultAction} />
+                    <VaultWorkspace report={report} state={vault} activityItems={activityItems[vault.view]} showToolbarLock={preferences.showToolbarLock} detail={detailPane} onAction={stableVaultAction} />
                   </Suspense>
                 </motion.div>
               ) : (

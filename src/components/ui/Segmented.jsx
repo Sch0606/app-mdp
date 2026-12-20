@@ -19,8 +19,8 @@ export function Segmented({ items, value, onChange, semantics = 'radio', size = 
       activeTextColor="var(--text)"
       radius={12}
       inset={3}
-      stretch={60}
-      squash={2}
+      stretch={semantics === 'tabs' ? 0 : 60}
+      squash={semantics === 'tabs' ? 0 : 2}
     />
   )
 }

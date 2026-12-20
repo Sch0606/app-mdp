@@ -233,6 +233,39 @@ test('garde chaque activite dans le bon onglet pendant une navigation rapide', a
   await expect(page.locator('.activity-row')).not.toContainText('Google ancien')
 })
 
+test('le passage d’Accès à Corbeille conserve la largeur de l’indicateur et attend les résultats', async ({ page }) => {
+  const trash = page.getByRole('tab', { name: 'Corbeille' })
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = async (command, args) => {
+      if (command === 'charger_corbeille') await new Promise(resolve => { window.finishTrash = resolve })
+      return invoke(command, args)
+    }
+    const thumb = document.querySelector('.vault-tabs .rubber-segment__thumb')
+    window.widths = []
+    window.measureTab = () => {
+      // Près du bord, le navigateur peut écrire une distance en notation scientifique.
+      const [, right, , left = right] = thumb.style.clipPath.slice(6).split(' round')[0].split(/\s+/).map(parseFloat)
+      const rect = thumb.getBoundingClientRect()
+      window.widths.push(rect.width - left - right)
+      return rect.left + left
+    }
+    new MutationObserver(window.measureTab).observe(thumb, { attributes: true, attributeFilter: ['style'] })
+  })
+  await trash.click()
+  await page.waitForFunction(() => !!window.finishTrash)
+  await expect(page.getByText('Corbeille vide')).toHaveCount(0)
+  await trash.click()
+  await page.evaluate(() => window.finishTrash())
+  await expect(page.locator('.activity-row')).toContainText('Compte supprimé')
+  const target = await trash.boundingBox()
+  await expect.poll(() => page.evaluate(() => window.measureTab())).toBeCloseTo(target.x, 0)
+  const widths = await page.evaluate(() => window.widths)
+  expect(Math.max(...widths)).toBeLessThan(target.width + 2)
+  expect(Math.min(...widths)).toBeGreaterThan(target.width - 2)
+})
+
 test('l indicateur d onglet rejoint l onglet actif', async ({ page }) => {
   await page.getByRole('tab', { name: 'Corbeille' }).click()
   await page.getByRole('tab', { name: 'Historique' }).click()

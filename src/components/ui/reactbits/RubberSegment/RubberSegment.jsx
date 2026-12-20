@@ -191,6 +191,8 @@ export default function RubberSegment({
     const tween = { duration: t(DILATE), ease: EASE_OUT };
     animate(edgeL, b.l + (Math.min(a.l, b.l) - b.l) * u, tween);
     animate(edgeR, b.r + (Math.max(a.r, b.r) - b.r) * u, tween);
+    // Adaptation Clave : sans déformation, les deux bords visent déjà leur position finale.
+    if (!stretch && !squash) return;
     handoff.current = setTimeout(() => land(to, null, false, true), t(HANDOFF) * 1000);
   };
 
@@ -205,12 +207,7 @@ export default function RubberSegment({
     const x = localX(e);
     const onThumb = draggable && x >= edgeL.get() && x <= edgeR.get();
     drag.current = { id: e.pointerId, x0: x, slot: i, onThumb, live: false, offset: 0, w: 0, hist: [[e.timeStamp, x]] };
-    if (onThumb) {
-      clearTimeout(handoff.current);
-      gen.current += 1;
-      edgeL.stop();
-      edgeR.stop();
-    } else if (!reduce) {
+    if (!onThumb && !reduce) {
       e.currentTarget.dataset.pressed = '';
     }
   };
@@ -223,6 +220,11 @@ export default function RubberSegment({
     if (d.hist.length > 8) d.hist.shift();
     if (!d.live) {
       if (Math.abs(x - d.x0) < DEADZONE) return;
+      // Adaptation Clave : seul un glissement réel interrompt le trajet, jamais un second clic.
+      clearTimeout(handoff.current);
+      gen.current += 1;
+      edgeL.stop();
+      edgeR.stop();
       d.live = true;
       d.offset = x - edgeL.get();
       d.w = edgeR.get() - edgeL.get();
