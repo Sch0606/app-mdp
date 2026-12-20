@@ -62,6 +62,8 @@ const readColor = text => {
 };
 
 function ElasticSlider({
+  // Adaptation Clave : relier le curseur aux boutons de réglage.
+  id,
   value,
   defaultValue = 50,
   startingValue = 0,
@@ -409,7 +411,11 @@ function ElasticSlider({
 
   useEffect(() => {
     const m = motion.current;
-    return () => cancelAnimationFrame(m.raf);
+    return () => {
+      // Adaptation Clave : autoriser une nouvelle frame après remontage en StrictMode.
+      cancelAnimationFrame(m.raf);
+      m.raf = 0;
+    };
   }, []);
 
   const along = event => {
@@ -572,13 +578,15 @@ function ElasticSlider({
         </span>
       )}
       <div className={BODY} ref={bodyRef}>
+        {/* Adaptation Clave : les deux icônes accueillent des boutons accessibles. */}
         {!inside && leftIcon && (
-          <span className={ICON} ref={startIconRef} aria-hidden="true">
+          <span className={ICON} ref={startIconRef}>
             <span className={ICON_INNER}>{leftIcon}</span>
           </span>
         )}
         <div
           ref={hitRef}
+          id={id}
           className={HIT}
           role="slider"
           tabIndex={disabled ? -1 : 0}
@@ -620,7 +628,7 @@ function ElasticSlider({
           )}
         </div>
         {!inside && rightIcon && (
-          <span className={ICON} ref={endIconRef} aria-hidden="true">
+          <span className={ICON} ref={endIconRef}>
             <span className={ICON_INNER}>{rightIcon}</span>
           </span>
         )}

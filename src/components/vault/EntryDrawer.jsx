@@ -165,7 +165,13 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
 
   function setLength(value) {
     const length = Math.min(GENERATOR_MAX, Math.max(GENERATOR_MIN, Number(value) || GENERATOR_MIN))
-    setGenerator((current) => ({ ...current, length }))
+    if (length !== generator.length) configureGenerator({ ...generator, length })
+  }
+
+  function configureGenerator(options) {
+    setGenerator(options)
+    // Le mot de passe doit déjà correspondre à la longueur si l’on enregistre aussitôt.
+    if (generated.current) generate(options)
   }
 
   function generate(options = generator) {
@@ -176,24 +182,21 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
   }
 
   const lengthTone = lengthToneFor(generator.length)
-  // Tant que le champ contient le dernier mot de passe généré, changer une
-  // option le régénère : l’utilisateur voit l’effet sans recliquer.
   const autoRegen = Boolean(form.mdp) && generated.current
 
   useEffect(() => {
-    if (!open || !autoRegen) return undefined
-    const timer = setTimeout(() => { if (generated.current) generate(generator) }, 120)
-    return () => clearTimeout(timer)
-  }, [generator])
-
-  useEffect(() => {
     let active = true
-    if (!open) return undefined
-    import('../../lib/passwordStrength.js').then(({ passwordStrength }) => {
+    if (!open || storedPassword) return undefined
+    // Pendant le glissement, seule l’analyse de force est différée.
+    const timer = setTimeout(async () => {
+      const { passwordStrength } = await import('../../lib/passwordStrength.js')
       if (active) setStrength(passwordStrength(form.mdp, [form.plateforme, form.email, form.site]))
-    })
-    return () => { active = false }
-  }, [form.mdp, form.plateforme, form.email, form.site, open])
+    }, autoRegen ? 120 : 0)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [form.mdp, form.plateforme, form.email, form.site, open, storedPassword, autoRegen])
 
   const suggestions = tagDraft.trim()
     ? knownTags.filter((tag) => tag.startsWith(tagDraft.trim().replace(/^#/, '').toLowerCase()) && !form.tags.includes(tag)).slice(0, 5)
@@ -257,7 +260,10 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
                 </div>
                 <div className="generator-length-control">
                   <Slider
+                    id="generator-length"
                     ariaLabel="Longueur"
+                    decreaseLabel="Diminuer la longueur"
+                    increaseLabel="Augmenter la longueur"
                     value={generator.length}
                     min={GENERATOR_MIN}
                     max={GENERATOR_MAX}
@@ -274,7 +280,7 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
                   {generatorToggles.map(({ key, id, label, hint }) => (
                     <div className="generator-switch" key={key}>
                       <label className="generator-switch-text" htmlFor={id}><span>{label}</span><small>{hint}</small></label>
-                      <Switch id={id} label={label} checked={generator[key]} onChange={(checked) => setGenerator((current) => ({ ...current, [key]: checked }))} />
+                      <Switch id={id} label={label} checked={generator[key]} onChange={(checked) => configureGenerator({ ...generator, [key]: checked })} />
                     </div>
                   ))}
                 </div>

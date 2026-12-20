@@ -89,6 +89,12 @@
 /* ---------- Curseur (ElasticSlider) ---------- */
 
 .clave-slider.elastic-slider { width: 100%; }
+.clave-slider .elastic-slider__body { gap: 6px; }
+.clave-slider .icon-button:disabled { background: transparent; opacity: .4; cursor: default; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .clave-slider .icon-button { transition: none; }
+  .clave-slider .icon-button:active { transform: none; }
+}
 .clave-slider [role='slider']:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 4px; border-radius: var(--r-pill); }
 .generator-switch .clave-switch { flex: none; }
 .clave-card.spotlight-card {
