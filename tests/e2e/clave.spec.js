@@ -16,7 +16,6 @@ test.beforeEach(async ({ page }) => {
       if (command === 'modifier') { vault[args.categorie][args.index] = { ...vault[args.categorie][args.index], plateforme: args.plateforme, email: args.email, mdp: args.mdp ?? vault[args.categorie][args.index].mdp }; return }
       if (command === 'supprimer_acces') { vault[args.categorie].splice(args.index, 1); return structuredClone(vault) }
       if (command === 'charger_historique' || command === 'charger_corbeille') return []
-      if (command === 'generer') return 'Test-Password-123!'
       return command.startsWith('supprimer_') ? structuredClone(vault) : undefined
     }
     window.__TAURI__ = {
@@ -54,43 +53,34 @@ test('ajoute, modifie et supprime un accès avec le menu', async ({ page }) => {
 
   await page.locator('.entry-more').click()
   await page.locator('#entry-menu-delete').click()
-  const confirmation = page.getByRole('dialog', { name: 'Supprimer cet accès ?' })
-  await expect(confirmation).toBeVisible()
-  await expect(confirmation).toContainText('Êtes-vous sûr de vouloir supprimer « Google Pro » ?')
-  await confirmation.getByRole('button', { name: 'Annuler' }).click()
-  await expect(confirmation).toHaveCount(0)
-  await expect(page.locator('.entry-row')).toHaveCount(1)
-
-  await page.locator('.entry-more').click()
-  await page.locator('#entry-menu-delete').click()
-  await page.locator('#confirm-delete-entry').click()
   await expect(page.locator('.entry-row')).toHaveCount(0)
+  await expect(page.locator('#toast')).toHaveText('Accès placé dans la corbeille.')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('demande une confirmation avant de supprimer depuis la fiche', async ({ page }) => {
+test('envoie directement un accès à la corbeille depuis la fiche', async ({ page }) => {
   await page.locator('#new-access').click()
   await page.locator('#plateforme').fill('Banque')
   await page.locator('#mdp').fill('Secret-123!')
   await page.locator('.entry-panel .btn-ajouter').click()
   await page.locator('.entry-row').click()
   await page.locator('#detail-delete').click()
-  const confirmation = page.getByRole('dialog', { name: 'Supprimer cet accès ?' })
-  await expect(confirmation).toBeVisible()
-  await expect(page.locator('.entry-row')).toHaveCount(1)
-  await page.keyboard.press('Escape')
-  await expect(confirmation).toHaveCount(0)
-  await expect(page.locator('.entry-row')).toHaveCount(1)
+  await expect(page.locator('.entry-row')).toHaveCount(0)
+  await expect(page.locator('#toast')).toHaveText('Accès placé dans la corbeille.')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
-test('crée une catégorie nommée depuis une fenêtre centrée', async ({ page }) => {
+test('crée une catégorie dans la fiche sans fenêtre modale', async ({ page }) => {
   await page.locator('#add-categorie').click()
-  const dialog = page.getByRole('dialog', { name: 'Nouvelle catégorie' })
+  const dialog = page.locator('#task-slot').getByRole('dialog', { name: 'Nouvelle catégorie' })
   await expect(dialog).toBeVisible()
-  const box = await dialog.locator('.popup-panel').boundingBox()
-  const viewport = page.viewportSize()
-  expect(Math.abs(box.x + box.width / 2 - viewport.width / 2)).toBeLessThanOrEqual(2)
+  await expect(page.locator('.popup-layer')).toHaveCount(0)
   await expect(page.locator('#create-category-input')).toBeFocused()
   await expect(page.locator('#confirm-create-category')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('#add-categorie')).toBeFocused()
+  await page.locator('#add-categorie').click()
   await page.locator('#create-category-input').fill('Travail')
   await page.keyboard.press('Enter')
   await expect(dialog).toHaveCount(0)

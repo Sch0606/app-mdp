@@ -18,14 +18,17 @@ function TaskSurface({ labelledBy, describedBy, className, onClose, closeOnEscap
   useEffect(() => {
     const panel = panelRef.current
     const target = panel?.querySelector('[autofocus]') || panel?.querySelector('input:not(:disabled), textarea:not(:disabled)') || panel?.querySelector(FOCUSABLE) || panel
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
       target?.focus?.({ preventScroll: true })
       panel?.scrollIntoView?.({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' })
     })
     return () => {
+      cancelAnimationFrame(frame)
       // Rend le focus à l'élément d'origine si la tâche le détenait encore (ou l'a perdu
       // en disparaissant). setTimeout plutôt que requestAnimationFrame, suspendu en arrière-plan.
       setTimeout(() => {
+        // En mode strict, React rejoue l’effet sans fermer le panneau.
+        if (panel?.isConnected) return
         const active = document.activeElement
         const lost = !active || active === document.body || !active.isConnected
         if ((lost || panel?.contains(active)) && previous?.isConnected) previous.focus?.({ preventScroll: true })

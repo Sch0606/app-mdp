@@ -82,7 +82,6 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState('security')
   const [categoryMenu, setCategoryMenu] = useState(null)
   const [categoryDialog, setCategoryDialog] = useState(null)
-  const [entryToDelete, setEntryToDelete] = useState(null)
   const [backupDialog, setBackupDialog] = useState(null)
   const importRequest = useRef(0)
   const [importPreview, setImportPreview] = useState(null)
@@ -645,7 +644,6 @@ export function App() {
     setEntryMenu(null)
     setCategoryMenu(null)
     setCategoryDialog(null)
-    setEntryToDelete(null)
     setBackupDialog(null)
     setImportPreview(null)
     setRecoveryKit(null)
@@ -1093,7 +1091,7 @@ export function App() {
         if (payload) markAccessed(payload)
         break
       case 'share-entry': setDrawer(null); setShareTarget(payload); break
-      case 'delete-entry': setEntryToDelete(payload); break
+      case 'delete-entry': await deleteEntry(payload); break
       case 'open-site': {
         // Uniquement une adresse http(s) normalisée, jamais la saisie brute.
         const site = normalizeSiteUrl(payload.site)
@@ -1349,7 +1347,7 @@ export function App() {
         onCopyPassword={() => { copyStored(menuTarget); setEntryMenu(null) }}
         onCopyEmail={() => { copySecure(menuTarget.email, 'Identifiant copié.'); setEntryMenu(null) }}
         onShare={() => { handleVaultAction('select-entry', menuTarget); setShareTarget(menuTarget); setEntryMenu(null) }}
-        onDelete={() => { setEntryToDelete(menuTarget); setEntryMenu(null) }}
+        onDelete={() => deleteEntry(menuTarget)}
       />
       <CategoryContextMenu
         target={categoryMenu?.target}
@@ -1360,16 +1358,6 @@ export function App() {
         onDelete={() => { setCategoryDialog({ type: 'delete', category: categoryMenu.target }); setCategoryMenu(null) }}
       />
       <Dialog
-        modal
-        open={Boolean(entryToDelete)}
-        title="Supprimer cet accès ?"
-        labelledBy="delete-entry-title"
-        description={`Êtes-vous sûr de vouloir supprimer « ${entryToDelete?.plateforme || 'cet accès'} » ? Il sera placé dans la corbeille.`}
-        onClose={() => setEntryToDelete(null)}
-        actions={<><button className="secondary-button" id="cancel-delete-entry" type="button" onClick={() => setEntryToDelete(null)}>Annuler</button><button className="danger-button" id="confirm-delete-entry" type="button" onClick={() => { const target = entryToDelete; setEntryToDelete(null); deleteEntry(target) }}>Supprimer</button></>}
-      />
-      <Dialog
-        modal
         open={categoryDialog?.type === 'create'}
         title="Nouvelle catégorie"
         labelledBy="create-category-title"
