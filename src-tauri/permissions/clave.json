@@ -35,7 +35,6 @@
           "ajouter_categorie",
           "renommer_categorie",
           "supprimer_categorie",
-          "generer",
           "charger_historique",
           "charger_corbeille",
           "restaurer_corbeille",

@@ -16,7 +16,7 @@ export default defineConfig({
     fs: {
       strict: true,
       allow: ['src', 'node_modules'].map((dir) => fileURLToPath(new URL(dir, import.meta.url))),
-      deny: ['.env', '.env.*', '**/.git/**', '**/*.{pem,key,p12,pfx,clave,clave-backup}', '**/{passwords,auth,autofill}.json', '**/auth.pending', '**/*kit-de-secours*.pdf', '**/clave-backup-*.json'],
+      deny: ['.env', '.env.*', '**/.git/**', '**/*.{pem,key,p12,pfx,clave,clave-backup,breaches}', '**/{passwords,auth,autofill}.json', '**/auth.pending', '**/*kit-de-secours*.pdf', '**/clave-backup-*.json'],
     },
   },
 })

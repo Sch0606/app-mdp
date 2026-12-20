@@ -1161,11 +1161,6 @@ fn supprimer_categorie(state: State<AppState>, categorie: String) -> Result<View
 }
 
 #[tauri::command]
-fn generer() -> String {
-    PasswordStore::generate_password()
-}
-
-#[tauri::command]
 fn charger_historique(state: State<AppState>) -> Result<Vec<Activity>, String> {
     state
         .store
@@ -2529,7 +2524,6 @@ pub fn run() {
             ajouter_categorie,
             renommer_categorie,
             supprimer_categorie,
-            generer,
             charger_historique,
             charger_corbeille,
             restaurer_corbeille,

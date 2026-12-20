@@ -90,6 +90,9 @@ export function App() {
   const [version, setVersion] = useState('')
   const [updateStatus, setUpdateStatus] = useState('Version installée.')
   const [pendingUpdate, setPendingUpdate] = useState(null)
+  useEffect(() => () => {
+    pendingUpdate?.close?.().catch(() => {})
+  }, [pendingUpdate])
   const [autofill, setAutofill] = useState({ enabled: false, running: false, port: 32191, tokenPreview: '', desktopEnabled: false, desktopSupported: false, desktopNeedsPermission: false, desktopPlatform: '' })
   const [preferences, setPreferences] = useState(() => ({
     autoLockDelay: storedDelay('clave-auto-lock-delay', [0, 60_000, 300_000, 600_000, 1_800_000], 300_000),

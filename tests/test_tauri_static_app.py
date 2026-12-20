@@ -50,6 +50,7 @@ class TauriReactAppTest(unittest.TestCase):
         scopes = {item["identifier"]: set(item["commands"]["allow"]) for item in manifest["permission"]}
         popup = scopes["suggestions-bureau"]
         main = scopes["coffre-principal"]
+        self.assertNotIn("generer", main)
         self.assertEqual(popup, {"suggestion_application", "remplir_application", "ignorer_application", "ouvrir_clave_depuis_application"})
         self.assertTrue(main.isdisjoint(popup))
         sensitive = {"copier_code_liaison", "consulter_mot_de_passe", "consulter_notes", "consulter_cle_totp",
@@ -68,6 +69,22 @@ class TauriReactAppTest(unittest.TestCase):
         capability = json.loads(Path("src-tauri/capabilities/desktop-autofill.json").read_text(encoding="utf-8"))
         self.assertEqual(capability["windows"], ["desktop-autofill"])
         self.assertEqual(set(capability["permissions"]), {"suggestions-bureau", "core:event:allow-listen", "core:event:allow-unlisten"})
+
+    def test_only_required_plugin_and_extension_permissions_are_granted(self):
+        main = json.loads(Path("src-tauri/capabilities/default.json").read_text(encoding="utf-8"))
+        permissions = main["permissions"]
+        self.assertEqual({p for p in permissions if isinstance(p, str)}, {
+            "coffre-principal", "core:app:allow-version", "core:event:allow-listen",
+            "core:event:allow-unlisten", "core:resources:allow-close", "process:allow-restart",
+            "updater:allow-check", "updater:allow-download-and-install",
+        })
+        self.assertEqual([p for p in permissions if isinstance(p, dict)], [{
+            "identifier": "opener:allow-open-url", "allow": [{"url": "https://*"}, {"url": "http://*"}],
+        }])
+        extension = json.loads(Path("browser-extension/manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(extension["permissions"], ["storage"])
+        self.assertEqual(extension["host_permissions"], ["http://127.0.0.1:32191/*"])
+        self.assertEqual(extension["content_scripts"][0]["matches"], ["https://*/*"])
 
     def test_clave_brand_comes_from_website(self):
         svg = Path("website/assets/clave.svg").read_text(encoding="utf-8")
