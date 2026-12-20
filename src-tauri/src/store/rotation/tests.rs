@@ -495,7 +495,7 @@ fn backup_origin_is_authenticated_and_merge_keeps_the_current_kit() {
     assert!(verified.notice.contains("Génération différente"));
     let (entries, durable) = store.merge_backup(verified).unwrap();
     assert!(durable);
-    assert_eq!(entries["Tests"][0].plateforme, "Portail");
+    assert_eq!(entries.categories["Tests"][0].plateforme, "Portail");
     assert_eq!(store.pairing_generation().unwrap(), current);
     drop(store);
     let mut fresh = restart(dir.path());
@@ -533,7 +533,7 @@ fn previous_v5_headers_and_v3_exports_still_open() {
     let verified = store.verify_backup("ancien12".into(), json).unwrap();
     assert!(verified.notice.contains("Génération inconnue"));
     assert_eq!(
-        store.merge_backup(verified).unwrap().0["Archive"][0].mdp,
+        store.merge_backup(verified).unwrap().0.categories["Archive"][0].mdp,
         "abc"
     );
 }

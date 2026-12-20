@@ -1,11 +1,11 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { Check, Copy, Ellipsis, KeyRound, Star } from '../ui/icons.js'
+import { Check, Copy, Ellipsis, KeyRound, Star, Tag } from '../ui/icons.js'
 import { memo } from 'react'
 import { EntryAvatar, TotpCode } from './entryParts.jsx'
 import { TagChip } from './TagChip.jsx'
 import { useFlash } from '../../hooks/useFlash.js'
 
-const EntryRow = memo(function EntryRow({ entry, strength, reduced, animationIndex, selected, copied, onSelect, onEdit, onCopy, onFavorite, onTotp, onMenu }) {
+const EntryRow = memo(function EntryRow({ entry, showCategory, strength, reduced, animationIndex, selected, copied, onSelect, onEdit, onCopy, onFavorite, onTotp, onMenu }) {
   return (
     <motion.article
       layout={reduced ? false : 'position'}
@@ -24,7 +24,7 @@ const EntryRow = memo(function EntryRow({ entry, strength, reduced, animationInd
       <button className="entry-open" type="button" onClick={() => onSelect(entry)} aria-label={`Afficher ${entry.plateforme}`} />
       <EntryAvatar entry={entry} />
       <div className="entry-summary">
-        <strong>{entry.plateforme}</strong>
+        <strong>{entry.plateforme}{showCategory && <span className="entry-category"> · {entry.category}</span>}</strong>
         <span className="entry-meta">
           <span>{entry.email || 'Sans identifiant'}</span>
           <span className={`strength-badge ${strength?.level || 'medium'}`}>{strength?.label || 'Analyse'}</span>
@@ -54,20 +54,26 @@ const EntryRow = memo(function EntryRow({ entry, strength, reduced, animationInd
   )
 })
 
-export function EntryList({ entries, report, selected, onSelect, onEdit, onCopy, onFavorite, onTotp, onMenu, onNew }) {
+export function EntryList({ entries, emptyTag, showCategory, favoritesOnly, filtered, report, selected, onSelect, onEdit, onCopy, onFavorite, onTotp, onMenu, onNew }) {
   const reduced = useReducedMotion()
   const [copiedKey, flashCopied] = useFlash()
   const copy = async entry => {
     if (await onCopy(entry)) flashCopied(`${entry.category}-${entry.index}`)
   }
   if (!entries.length) {
+    const Icon = emptyTag ? Tag : favoritesOnly ? Star : KeyRound
+    const title = emptyTag ? 'Aucun accès associé' : filtered ? 'Aucun résultat' : favoritesOnly ? 'Aucun favori' : 'Aucun accès ici'
+    const hint = emptyTag
+      ? `Ajoutez un accès avec l’étiquette #${emptyTag} ou choisissez-la en modifiant une fiche.`
+      : filtered ? 'Modifiez la recherche ou retirez le filtre sélectionné.'
+        : favoritesOnly ? 'Cliquez sur l’étoile d’un accès pour le retrouver ici.' : 'Ajoutez votre premier accès à cette catégorie.'
     return (
       <div id="liste-mdp" className="entry-list">
-        <div className="empty-vault">
-          <span><KeyRound size={26} /></span>
-          <h3>Aucun accès ici</h3>
-          <p>Ajoutez votre premier accès, ou retirez le filtre sélectionné.</p>
-          <button className="primary-button" id="empty-new-access" type="button" onClick={onNew}>Ajouter un identifiant</button>
+        <div className={emptyTag ? 'empty-vault empty-tag' : 'empty-vault'}>
+          <span><Icon size={26} /></span>
+          <h3>{title}</h3>
+          <p>{hint}</p>
+          {!favoritesOnly && <button className="primary-button" id="empty-new-access" type="button" onClick={onNew}>Ajouter un identifiant</button>}
         </div>
       </div>
     )
@@ -83,6 +89,7 @@ export function EntryList({ entries, report, selected, onSelect, onEdit, onCopy,
             <EntryRow
               key={totpKey}
               entry={entry}
+              showCategory={showCategory}
               strength={strength}
               reduced={reduced}
               animationIndex={visibleIndex}

@@ -2,7 +2,7 @@ mod breach_cache;
 mod rotation;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -25,7 +25,9 @@ use zeroize::{Zeroize, Zeroizing};
 type SecretKey = Zeroizing<[u8; 32]>;
 
 const AUTH_VERSION: u8 = 3;
-const BACKUP_VERSION: u8 = 4;
+const BACKUP_VERSION: u8 = 6;
+const TAGS_BACKUP_VERSION: u8 = 5;
+const GENERATION_BACKUP_VERSION: u8 = 4;
 const ARGON_BACKUP_VERSION: u8 = 3;
 const LEGACY_BACKUP_VERSION: u8 = 1;
 /// v4 : le document logique complet (entrées, catégories, favoris, dates,
@@ -112,15 +114,104 @@ pub struct TrashRecord {
     pub categorie: String,
     pub entry: PasswordEntry,
     pub timestamp: u64,
+    // Migration paresseuse v4 : les anciennes suppressions restent individuelles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TrashedCategory {
+    pub id: String,
+    pub categorie: String,
+    pub timestamp: u64,
+}
+
+pub enum TrashTarget {
+    Entry(usize),
+    Category(String),
+}
+
+impl From<usize> for TrashTarget {
+    fn from(index: usize) -> Self {
+        Self::Entry(index)
+    }
+}
+
+// La couleur automatique reste calculée par l’interface. Seuls les choix
+// explicites sont conservés, indépendamment des nuances du thème courant.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum TagColor {
+    Green,
+    Blue,
+    Orange,
+    Purple,
+    Pink,
+    Olive,
 }
 
 #[derive(Default, Serialize, Deserialize, PartialEq, Eq)]
 struct VaultState {
     categories: CategoryMap,
+    // Dans le document chiffré, indépendamment des accès qui portent ces étiquettes.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    tags: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    tag_colors: BTreeMap<String, TagColor>,
     #[serde(default)]
     history: Vec<ActivityRecord>,
     #[serde(default)]
     trash: Vec<TrashRecord>,
+    // La catégorie existe aussi quand elle ne contenait aucun accès.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    trashed_categories: Vec<TrashedCategory>,
+}
+
+pub(crate) struct VaultContents {
+    pub categories: CategoryMap,
+    pub tags: BTreeSet<String>,
+    pub tag_colors: BTreeMap<String, TagColor>,
+}
+
+impl VaultState {
+    fn into_contents(mut self) -> VaultContents {
+        VaultContents {
+            categories: std::mem::take(&mut self.categories),
+            tags: std::mem::take(&mut self.tags),
+            tag_colors: std::mem::take(&mut self.tag_colors),
+        }
+    }
+
+    fn remove_trashed_entry(&mut self, index: usize) -> TrashRecord {
+        let item = self.trash.remove(index);
+        if let Some(id) = &item.group {
+            if !self.trash.iter().any(|other| other.group == item.group) {
+                self.trashed_categories.retain(|group| &group.id != id);
+            }
+        }
+        item
+    }
+
+    fn take_trash(&mut self, target: TrashTarget) -> Result<(String, Vec<TrashRecord>), StoreError> {
+        match target {
+            TrashTarget::Entry(index) => {
+                if index >= self.trash.len() {
+                    return Err(StoreError::NotFound);
+                }
+                let item = self.remove_trashed_entry(index);
+                Ok((item.categorie.clone(), vec![item]))
+            }
+            TrashTarget::Category(id) => {
+                let index = self.trashed_categories.iter().position(|g| g.id == id)
+                    .ok_or(StoreError::NotFound)?;
+                let category = self.trashed_categories.remove(index);
+                let (items, remaining) = std::mem::take(&mut self.trash).into_iter()
+                    .partition(|item| item.group.as_ref() == Some(&id));
+                self.trash = remaining;
+                Ok((category.categorie, items))
+            }
+        }
+    }
 }
 
 // Les collections transférées à un autre propriétaire sont extraites avec mem::take.
@@ -200,6 +291,8 @@ pub(crate) struct VerifiedBackup {
     pub notice: String,
     destination: String,
     entries: crate::vault_view::Scoped,
+    tags: BTreeSet<String>,
+    tag_colors: BTreeMap<String, TagColor>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -302,6 +395,10 @@ pub enum StoreError {
     TooLarge,
     #[error("Cet espace existe déjà.")]
     AlreadyExists,
+    #[error("Saisissez un nom d’étiquette sans virgule ni point-virgule.")]
+    InvalidTag,
+    #[error("Cette étiquette existe déjà.")]
+    TagAlreadyExists,
 }
 
 /// `entry_index` d'un enregistrement d'historique dont l'accès n'est plus
@@ -576,15 +673,15 @@ impl PasswordStore {
         AuthStatus { ouverture: Some(ticket), ..self.auth_status() }
     }
 
-    pub fn finish_open(&mut self, ticket: Option<String>) -> Result<CategoryMap, StoreError> {
+    pub fn finish_open(&mut self, ticket: Option<String>) -> Result<VaultContents, StoreError> {
         if self.opening.as_ref().is_some_and(|o| o.loaded)
             || self.opening.as_ref().map(|o| &o.ticket) != ticket.as_ref() {
             return Err(StoreError::Locked);
         }
         let opening = self.opening.take();
-        let data = self.load().and_then(|data| {
+        let data = self.load_state().and_then(|state| {
             self.require_unlocked()?;
-            Ok(data)
+            Ok(state.into_contents())
         });
         match data {
             Ok(data) => {
@@ -700,24 +797,32 @@ impl PasswordStore {
                         categorie: r.categorie,
                         entry: self.decrypt_entry(r.entry)?,
                         timestamp: r.timestamp,
+                        group: None,
                     })
                 })
                 .collect::<Result<Vec<_>, StoreError>>()?;
             let mut state = VaultState {
                 categories,
+                tags: BTreeSet::new(),
+                tag_colors: BTreeMap::new(),
                 history,
                 trash,
+                trashed_categories: vec![],
             };
             Self::normalize_state(&mut state);
             return Ok((state, true));
         }
 
         let plaintext: CategoryMap = serde_json::from_str(&raw)?;
-        let state = VaultState {
+        let mut state = VaultState {
             categories: plaintext,
+            tags: BTreeSet::new(),
+            tag_colors: BTreeMap::new(),
             history: vec![],
             trash: vec![],
+            trashed_categories: vec![],
         };
+        Self::normalize_state(&mut state);
         Ok((state, true))
     }
 
@@ -739,6 +844,9 @@ impl PasswordStore {
         let now = Self::now();
         for entries in state.categories.values_mut() {
             for entry in entries {
+                // Migration paresseuse des coffres où seules les fiches avaient des
+                // étiquettes. Le catalogue survit ensuite au retrait du dernier lien.
+                state.tags.extend(entry.tags.iter().cloned());
                 if entry.created_at == 0 {
                     entry.created_at = now;
                 }
@@ -785,9 +893,9 @@ impl PasswordStore {
                 }
             }
         }
-        state
-            .trash
-            .retain(|item| now.saturating_sub(item.timestamp) < PURGE_AFTER_SECONDS);
+        let recent = |timestamp| now.saturating_sub(timestamp) < PURGE_AFTER_SECONDS;
+        state.trash.retain(|item| recent(item.timestamp));
+        state.trashed_categories.retain(|group| recent(group.timestamp));
     }
 
     fn vault_associated_data() -> Vec<u8> {
@@ -841,6 +949,7 @@ impl PasswordStore {
         let now = Self::now();
         entry.lineage = Self::new_lineage();
         entry.tags = normalize_tags(&entry.tags);
+        state.tags.extend(entry.tags.iter().cloned());
         if entry.created_at == 0 {
             entry.created_at = now;
         }
@@ -868,6 +977,7 @@ impl PasswordStore {
         for (categorie, mut entry) in items {
             entry.lineage = Self::new_lineage();
             entry.tags = normalize_tags(&entry.tags);
+            state.tags.extend(entry.tags.iter().cloned());
             if entry.created_at == 0 {
                 entry.created_at = now;
             }
@@ -901,6 +1011,7 @@ impl PasswordStore {
         let current = entries.get_mut(index).ok_or(StoreError::NotFound)?;
         let previous = std::mem::take(current);
         entry.tags = normalize_tags(&entry.tags);
+        state.tags.extend(entry.tags.iter().cloned());
         entry.lineage.clone_from(&previous.lineage);
         entry.created_at = previous.created_at;
         entry.updated_at = Self::now();
@@ -942,6 +1053,7 @@ impl PasswordStore {
             categorie,
             entry,
             timestamp,
+            group: None,
         });
         self.save_state(&state)
     }
@@ -1004,6 +1116,7 @@ impl PasswordStore {
             categorie: drop_category,
             entry: removed,
             timestamp: now,
+            group: None,
         });
         self.save_state(&state)
     }
@@ -1011,31 +1124,32 @@ impl PasswordStore {
     pub fn history(&self) -> Result<Vec<ActivityRecord>, StoreError> {
         Ok(std::mem::take(&mut self.load_state()?.history))
     }
-    pub fn trash(&self) -> Result<Vec<TrashRecord>, StoreError> {
-        Ok(std::mem::take(&mut self.load_state()?.trash))
-    }
-    pub fn restore_trash(&self, index: usize) -> Result<CategoryMap, StoreError> {
+    pub fn trash_contents(&self) -> Result<(Vec<TrashRecord>, Vec<TrashedCategory>), StoreError> {
         let mut state = self.load_state()?;
-        if index >= state.trash.len() {
-            return Err(StoreError::NotFound);
+        Ok((std::mem::take(&mut state.trash), std::mem::take(&mut state.trashed_categories)))
+    }
+
+    #[cfg(test)]
+    fn trash(&self) -> Result<Vec<TrashRecord>, StoreError> {
+        self.trash_contents().map(|(entries, _)| entries)
+    }
+
+    pub fn restore_trash(&self, target: impl Into<TrashTarget>) -> Result<CategoryMap, StoreError> {
+        let mut state = self.load_state()?;
+        let (category, items) = state.take_trash(target.into())?;
+        let entries = state.categories.entry(category.clone()).or_default();
+        let timestamp = Self::now();
+        for item in items {
+            let entry_index = entries.len();
+            entries.push(item.entry.clone());
+            state.history.push(ActivityRecord {
+                categorie: category.clone(),
+                action: "restauration".into(),
+                entry: item.entry,
+                timestamp,
+                entry_index,
+            });
         }
-        let item = state.trash.remove(index);
-        state
-            .categories
-            .entry(item.categorie.clone())
-            .or_default()
-            .push(item.entry.clone());
-        let entry_index = state
-            .categories
-            .get(&item.categorie)
-            .map_or(0, |entries| entries.len().saturating_sub(1));
-        state.history.push(ActivityRecord {
-            categorie: item.categorie,
-            action: "restauration".into(),
-            entry: item.entry,
-            timestamp: Self::now(),
-            entry_index,
-        });
         self.save_state(&state)?;
         Ok(std::mem::take(&mut state.categories))
     }
@@ -1066,17 +1180,15 @@ impl PasswordStore {
     pub fn empty_trash(&self) -> Result<(), StoreError> {
         let mut state = self.load_state()?;
         let removed = std::mem::take(&mut state.trash);
+        state.trashed_categories.clear();
         Self::purge_versions(&mut state, &removed)?;
         self.save_state(&state)
     }
 
-    pub fn delete_trash(&self, index: usize) -> Result<(), StoreError> {
+    pub fn delete_trash(&self, target: impl Into<TrashTarget>) -> Result<(), StoreError> {
         let mut state = self.load_state()?;
-        if index >= state.trash.len() {
-            return Err(StoreError::NotFound);
-        }
-        let removed = state.trash.remove(index);
-        Self::purge_versions(&mut state, &[removed])?;
+        let (_, removed) = state.take_trash(target.into())?;
+        Self::purge_versions(&mut state, &removed)?;
         self.save_state(&state)
     }
 
@@ -1123,7 +1235,7 @@ impl PasswordStore {
                     if let Some(position) = state.trash.iter().position(|trashed| {
                         trashed.categorie == item.categorie && trashed.entry == item.entry
                     }) {
-                        state.trash.remove(position);
+                        state.remove_trashed_entry(position);
                     }
                 }
                 if already_back {
@@ -1162,6 +1274,57 @@ impl PasswordStore {
         Ok(std::mem::take(&mut state.categories))
     }
 
+    pub fn create_tag(&self, name: String, color: Option<TagColor>) -> Result<VaultContents, StoreError> {
+        let tag = tag_name(&name)?;
+        let mut state = self.load_state()?;
+        if !state.tags.insert(tag.clone()) {
+            return Err(StoreError::TagAlreadyExists);
+        }
+        if let Some(color) = color {
+            state.tag_colors.insert(tag, color);
+        }
+        self.save_state(&state)?;
+        Ok(state.into_contents())
+    }
+
+    /// Le catalogue et les liens des accès actifs changent dans la même écriture.
+    /// Les dates des mots de passe et les anciennes versions restent intactes.
+    pub fn change_tag(
+        &self,
+        tag: &str,
+        name: Option<String>,
+        color: Option<TagColor>,
+    ) -> Result<VaultContents, StoreError> {
+        let replacement = name.as_deref().map(tag_name).transpose()?;
+        let mut state = self.load_state()?;
+        if !state.tags.remove(tag) {
+            return Err(StoreError::NotFound);
+        }
+        state.tag_colors.remove(tag);
+        if let Some(new) = &replacement {
+            // Une fusion respecte toujours la couleur de la cible, même automatique.
+            if state.tags.insert(new.clone()) {
+                if let Some(color) = color {
+                    state.tag_colors.insert(new.clone(), color);
+                }
+            }
+        }
+        if replacement.as_deref() != Some(tag) {
+            for entry in state.categories.values_mut().flatten() {
+                let Some(index) = entry.tags.iter().position(|value| value == tag) else {
+                    continue;
+                };
+                if let Some(new) = replacement.as_ref().filter(|new| !entry.tags.contains(new)) {
+                    entry.tags[index].clone_from(new);
+                } else {
+                    entry.tags.remove(index);
+                }
+            }
+        }
+        self.save_state(&state)?;
+        Ok(state.into_contents())
+    }
+
     pub fn mark_accessed(&self, categorie: String, index: usize) -> Result<(), StoreError> {
         let mut state = self.load_state()?;
         let entry = state
@@ -1191,18 +1354,21 @@ impl PasswordStore {
 
         if let Some(entries) = state.categories.remove(&old_name) {
             state.categories.insert(new_name.clone(), entries);
-            // L'historique et la corbeille suivent l'espace renommé.
+            // Une catégorie déjà supprimée est indépendante d’une nouvelle homonyme.
+            let grouped: std::collections::HashSet<_> = state.trash.iter()
+                .filter(|item| item.group.is_some())
+                .map(|item| item.entry.lineage.as_str()).collect();
             for record in state
                 .history
                 .iter_mut()
-                .filter(|record| record.categorie == old_name)
+                .filter(|record| record.categorie == old_name && !grouped.contains(record.entry.lineage.as_str()))
             {
                 record.categorie = new_name.clone();
             }
             for item in state
                 .trash
                 .iter_mut()
-                .filter(|item| item.categorie == old_name)
+                .filter(|item| item.categorie == old_name && item.group.is_none())
             {
                 item.categorie = new_name.clone();
             }
@@ -1218,6 +1384,12 @@ impl PasswordStore {
         let mut state = self.load_state()?;
         if let Some(entries) = state.categories.remove(&categorie) {
             let timestamp = Self::now();
+            let id = Self::new_lineage();
+            state.trashed_categories.push(TrashedCategory {
+                id: id.clone(),
+                categorie: categorie.clone(),
+                timestamp,
+            });
             for record in state
                 .history
                 .iter_mut()
@@ -1237,6 +1409,7 @@ impl PasswordStore {
                     categorie: categorie.clone(),
                     entry,
                     timestamp,
+                    group: Some(id.clone()),
                 });
             }
         }
@@ -1266,19 +1439,34 @@ impl PasswordStore {
     pub fn export_backup(&self, password: String) -> Result<String, StoreError> {
         let password = Zeroizing::new(password);
         Self::validate_new_password(&password)?;
-        let categories = crate::vault_view::Scoped(self.load()?);
+        let VaultContents { categories, mut tags, tag_colors } = self.load_state()?.into_contents();
+        let categories = crate::vault_view::Scoped(categories);
+        // Les accès contiennent déjà leurs étiquettes. Conserver le format le
+        // plus ancien qui représente les étiquettes et leurs couleurs sans perte.
+        for entry in categories.values().flatten() {
+            for tag in &entry.tags {
+                tags.remove(tag);
+            }
+        }
+        let (version, payload) = if !tag_colors.is_empty() {
+            (BACKUP_VERSION, serde_json::to_vec(&(&categories.0, tags, tag_colors))?)
+        } else if tags.is_empty() {
+            (GENERATION_BACKUP_VERSION, serde_json::to_vec(&categories.0)?)
+        } else {
+            (TAGS_BACKUP_VERSION, serde_json::to_vec(&(&categories.0, tags))?)
+        };
+        let payload = Zeroizing::new(payload);
+        drop(categories);
         let mut salt = [0u8; 16];
         OsRng.fill_bytes(&mut salt);
         let key = Self::argon_key(&password, &salt)?;
-        let payload = Zeroizing::new(serde_json::to_vec(&categories.0)?);
-        drop(categories);
         let salt = STANDARD.encode(salt);
         let generation = self.backup_generation()?;
-        let mut aad = Self::backup_associated_data(BACKUP_VERSION, KDF_NAME, KDF_ITERATIONS, &salt);
+        let mut aad = Self::backup_associated_data(version, KDF_NAME, KDF_ITERATIONS, &salt);
         aad.extend_from_slice(generation.as_bytes());
 
         let backup = BackupFile {
-            version: BACKUP_VERSION,
+            version,
             generation: Some(generation),
             kdf: KDF_NAME.to_string(),
             iterations: KDF_ITERATIONS,
@@ -1300,7 +1488,7 @@ impl PasswordStore {
         json: impl AsRef<str>,
     ) -> Result<CategoryMap, StoreError> {
         let backup = self.verify_backup(password, json)?;
-        self.merge_backup(backup).map(|(data, _)| data)
+        self.merge_backup(backup).map(|(data, _)| data.categories)
     }
 
     pub(crate) fn verify_backup(
@@ -1318,7 +1506,7 @@ impl PasswordStore {
         let backup: BackupFile =
             serde_json::from_str(backup_json).map_err(|_| StoreError::UnsupportedFormat)?;
         if !(LEGACY_BACKUP_VERSION..=BACKUP_VERSION).contains(&backup.version)
-            || (backup.version == BACKUP_VERSION) != backup.generation.is_some()
+            || (backup.version >= GENERATION_BACKUP_VERSION) != backup.generation.is_some()
             || backup.generation.as_ref().is_some_and(|id| {
                 id.len() != 44
                     || STANDARD
@@ -1351,10 +1539,20 @@ impl PasswordStore {
         }
         .map_err(|_| StoreError::InvalidPassword)?;
         let decrypted = Zeroizing::new(decrypted);
-        let categories = crate::vault_view::Scoped(
-            serde_json::from_slice(&decrypted).map_err(|_| StoreError::UnsupportedFormat)?,
-        );
+        let (categories, tags, tag_colors) = match backup.version {
+            BACKUP_VERSION => serde_json::from_slice(&decrypted).map_err(|_| StoreError::UnsupportedFormat)?,
+            TAGS_BACKUP_VERSION => {
+                let (entries, tags) = serde_json::from_slice(&decrypted).map_err(|_| StoreError::UnsupportedFormat)?;
+                (entries, tags, BTreeMap::new())
+            }
+            _ => {
+                let entries = serde_json::from_slice(&decrypted).map_err(|_| StoreError::UnsupportedFormat)?;
+                (entries, BTreeSet::<String>::new(), BTreeMap::new())
+            }
+        };
+        let categories = crate::vault_view::Scoped(categories);
         drop(decrypted);
+        let tags = tags.iter().map(|name| tag_name(name)).collect::<Result<_, _>>()?;
 
         let destination = self.backup_generation()?;
         let origin = match backup.generation {
@@ -1373,13 +1571,15 @@ impl PasswordStore {
             notice,
             destination,
             entries: categories,
+            tags,
+            tag_colors,
         })
     }
 
     pub(crate) fn merge_backup(
         &self,
         backup: VerifiedBackup,
-    ) -> Result<(CategoryMap, bool), StoreError> {
+    ) -> Result<(VaultContents, bool), StoreError> {
         if backup.destination != self.backup_generation()? {
             return Err(StoreError::InvalidRotation);
         }
@@ -1387,19 +1587,20 @@ impl PasswordStore {
         // Fusion, jamais remplacement : les accès déjà présents sont conservés
         // et ceux de la sauvegarde qui existent déjà ne sont pas dupliqués.
         let mut state = self.load_state()?;
+        state.tags.extend(backup.tags);
         let now = Self::now();
         for (categorie, imported) in std::mem::take(&mut categories.0) {
             for mut entry in imported {
+                entry.tags = normalize_tags(&entry.tags);
+                state.tags.extend(entry.tags.iter().cloned());
                 let entries = state.categories.entry(categorie.clone()).or_default();
-                if entries
-                    .iter()
-                    .any(|current| same_entry_content(current, &entry))
-                {
+                if let Some(current) = entries.iter_mut().find(|e| same_entry_content(e, &entry)) {
+                    current.tags.append(&mut entry.tags);
+                    current.tags = normalize_tags(&current.tags);
                     entry.wipe();
                     continue;
                 }
                 entry.lineage = Self::new_lineage();
-                entry.tags = normalize_tags(&entry.tags);
                 if entry.created_at == 0 {
                     entry.created_at = now;
                 }
@@ -1417,8 +1618,13 @@ impl PasswordStore {
                 });
             }
         }
+        for (tag, color) in backup.tag_colors {
+            if state.tags.contains(&tag) {
+                state.tag_colors.entry(tag).or_insert(color);
+            }
+        }
         let durable = self.save_restoration(&state)?;
-        Ok((std::mem::take(&mut state.categories), durable))
+        Ok((state.into_contents(), durable))
     }
 
     fn derive_key(
@@ -1860,19 +2066,30 @@ fn merge_entries(keep: &PasswordEntry, other: &PasswordEntry) -> PasswordEntry {
     merged
 }
 
+fn normalize_tag(tag: &str) -> String {
+    tag.trim()
+        .trim_start_matches('#')
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_lowercase()
+        .chars()
+        .take(MAX_TAG_LENGTH)
+        .collect()
+}
+
+fn tag_name(tag: &str) -> Result<String, StoreError> {
+    let name = normalize_tag(tag);
+    if name.is_empty() || tag.contains([',', ';']) {
+        return Err(StoreError::InvalidTag);
+    }
+    Ok(name)
+}
+
 pub fn normalize_tags(tags: &[String]) -> Vec<String> {
     let mut normalized: Vec<String> = Vec::new();
     for tag in tags {
-        let value: String = tag
-            .trim()
-            .trim_start_matches('#')
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("-")
-            .to_lowercase()
-            .chars()
-            .take(MAX_TAG_LENGTH)
-            .collect();
+        let value = normalize_tag(tag);
         if !value.is_empty() && !normalized.contains(&value) {
             normalized.push(value);
         }
@@ -2836,6 +3053,151 @@ mod tests {
     }
 
     #[test]
+    fn standalone_tags_persist_across_sessions_and_can_be_changed_without_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = unlocked_store(dir.path());
+        assert!(matches!(store.create_tag(" # ".into(), None), Err(StoreError::InvalidTag)));
+        assert!(store.create_tag("a,b".into(), None).is_err());
+        store.create_tag(" #Équipe Produit ".into(), Some(TagColor::Green)).unwrap();
+        assert!(matches!(
+            store.create_tag("équipe-produit".into(), Some(TagColor::Blue)),
+            Err(StoreError::TagAlreadyExists)
+        ));
+        store.lock();
+        assert!(store.create_tag("test".into(), None).is_err());
+        let mut reopened = store_in(dir.path());
+        reopened.unlock("mot-de-passe-solide".into()).unwrap();
+        let contents = reopened.finish_open(None).unwrap();
+        assert!(contents.categories.values().all(Vec::is_empty));
+        assert!(contents.tags.contains("équipe-produit"));
+        assert_eq!(contents.tag_colors["équipe-produit"], TagColor::Green);
+        reopened.change_tag("équipe-produit", Some("Comptes partagés".into()), Some(TagColor::Green)).unwrap();
+        let renamed = reopened.finish_open(None).unwrap();
+        assert_eq!(renamed.tags, BTreeSet::from(["comptes-partagés".to_string()]));
+        assert_eq!(renamed.tag_colors, BTreeMap::from([("comptes-partagés".into(), TagColor::Green)]));
+        reopened.change_tag("comptes-partagés", None, None).unwrap();
+        assert!(reopened.finish_open(None).unwrap().tags.is_empty());
+        assert!(reopened.change_tag("comptes-partagés", None, None).is_err());
+        assert!(reopened.create_tag("comptes-partagés".into(), None).unwrap().tag_colors.is_empty());
+    }
+
+    #[test]
+    fn legacy_entry_tags_migrate_and_survive_unassignment_and_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = unlocked_store(dir.path());
+        let mut entry = named("Portail");
+        entry.tags = vec!["travail".into(), "ancien".into()];
+        let mut old = store.load_state().unwrap();
+        old.categories.insert("Pro".into(), vec![entry.clone()]);
+        assert!(serde_json::to_value(&old).unwrap().get("tags").is_none());
+        assert!(serde_json::to_value(&old).unwrap().get("tag_colors").is_none());
+        store.save_state(&old).unwrap();
+        let migrated = store.finish_open(None).unwrap();
+        assert_eq!(migrated.tags.len(), 2);
+        assert!(migrated.tag_colors.is_empty());
+        store.change_tag("travail", Some("travail".into()), Some(TagColor::Blue)).unwrap();
+        let colored = store.finish_open(None).unwrap();
+        assert_eq!(colored.tag_colors["travail"], TagColor::Blue);
+        assert_eq!(colored.categories["Pro"][0].tags, ["travail", "ancien"]);
+        store.change_tag("travail", Some("travail".into()), None).unwrap();
+        let automatic = store.finish_open(None).unwrap();
+        assert!(automatic.tag_colors.is_empty());
+        assert!(colored.categories == automatic.categories);
+        entry.tags = vec!["travail".into(), "nouveau".into()];
+        store.update_password("Pro".into(), 0, entry).unwrap();
+        let contents = store.finish_open(None).unwrap();
+        assert_eq!(contents.categories["Pro"][0].tags, ["travail", "nouveau"]);
+        assert_eq!(contents.tags.len(), 3);
+        store.delete_category("Pro".into()).unwrap();
+        store.empty_trash().unwrap();
+        assert_eq!(store.finish_open(None).unwrap().tags, contents.tags);
+    }
+
+    #[test]
+    fn backups_preserve_unassigned_tags_and_merge_links_on_matching_credentials() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = unlocked_store(source_dir.path());
+        let mut entry = named("Portail");
+        entry.tags = vec!["bureau".into()];
+        source.add_password("Pro".into(), entry.clone()).unwrap();
+        source.create_tag("vacances".into(), None).unwrap();
+        let backup = source.export_backup("export-test".into()).unwrap();
+        assert!(!backup.contains("vacances"));
+        assert_eq!(serde_json::from_str::<BackupFile>(&backup).unwrap().version, 5);
+
+        let target_dir = tempfile::tempdir().unwrap();
+        let mut target = unlocked_store(target_dir.path());
+        entry.tags = vec!["famille".into()];
+        target.add_password("Pro".into(), entry).unwrap();
+        target.import_backup("export-test".into(), backup).unwrap();
+        let contents = target.finish_open(None).unwrap();
+        assert_eq!(contents.tags.len(), 3);
+        assert!(contents.tags.contains("vacances"));
+        assert_eq!(contents.categories["Pro"].len(), 1);
+        assert_eq!(contents.categories["Pro"][0].tags, ["famille", "bureau"]);
+    }
+
+    #[test]
+    fn backup_preserves_tag_colors_without_overwriting_local_choices() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = unlocked_store(source_dir.path());
+        let mut entry = named("Portail");
+        entry.tags = vec!["bureau".into()];
+        source.add_password("Pro".into(), entry).unwrap();
+        source.change_tag("bureau", Some("bureau".into()), Some(TagColor::Purple)).unwrap();
+        source.create_tag("voyage".into(), Some(TagColor::Orange)).unwrap();
+        source.create_tag("famille".into(), Some(TagColor::Pink)).unwrap();
+        let backup = source.export_backup("export-test".into()).unwrap();
+        assert_eq!(serde_json::from_str::<BackupFile>(&backup).unwrap().version, 6);
+        assert!(!backup.contains("voyage"));
+        assert!(!backup.contains("purple"));
+
+        let target_dir = tempfile::tempdir().unwrap();
+        let mut target = unlocked_store(target_dir.path());
+        target.create_tag("famille".into(), Some(TagColor::Olive)).unwrap();
+        target.import_backup("export-test".into(), backup).unwrap();
+        let contents = target.finish_open(None).unwrap();
+        assert_eq!(contents.tag_colors["bureau"], TagColor::Purple);
+        assert_eq!(contents.tag_colors["voyage"], TagColor::Orange);
+        assert_eq!(contents.tag_colors["famille"], TagColor::Olive);
+        assert_eq!(contents.categories["Pro"][0].tags, ["bureau"]);
+    }
+
+    #[test]
+    fn changing_a_tag_merges_across_categories_without_changing_passwords_or_trash() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        let mut a = named("A");
+        a.tags = vec!["ancienne".into(), "travail".into()];
+        let mut b = named("B");
+        b.tags = vec!["ancienne".into()];
+        store.add_passwords(vec![
+            ("Perso".into(), a.clone()),
+            ("Pro".into(), b.clone()),
+            ("Pro".into(), b),
+        ]).unwrap();
+        store.delete_password("Pro".into(), 1).unwrap();
+        let before = store.load().unwrap();
+        assert!(store.change_tag("ancienne", Some("#".into()), None).is_err());
+        assert_eq!(store.load().unwrap(), before);
+        store.change_tag("travail", Some("travail".into()), Some(TagColor::Blue)).unwrap();
+        store.change_tag("ancienne", Some("ancienne".into()), Some(TagColor::Pink)).unwrap();
+        let contents = store.change_tag("ancienne", Some("#Travail".into()), Some(TagColor::Pink)).unwrap();
+        assert_eq!(contents.tags, BTreeSet::from(["travail".to_string()]));
+        assert_eq!(contents.tag_colors, BTreeMap::from([("travail".into(), TagColor::Blue)]));
+        let renamed = contents.categories;
+        for category in ["Perso", "Pro"] {
+            assert_eq!(renamed[category][0].tags, ["travail"]);
+            assert_eq!(renamed[category][0].mdp, before[category][0].mdp);
+            assert_eq!(renamed[category][0].updated_at, before[category][0].updated_at);
+        }
+        store.change_tag("travail", None, None).unwrap();
+        assert!(store.load_state().unwrap().tags.is_empty());
+        assert!(store.load().unwrap().values().flatten().all(|e| e.tags.is_empty()));
+        assert_eq!(store.trash().unwrap()[0].entry.tags, ["ancienne"]);
+    }
+
+    #[test]
     fn tags_are_normalized_and_persisted() {
         let dir = tempfile::tempdir().unwrap();
         let store = unlocked_store(dir.path());
@@ -2972,6 +3334,78 @@ Compte perso"
         // La restauration recrée l'espace.
         store.restore_trash(0).unwrap();
         assert_eq!(names(&store, "Pro"), ["GitLab"]);
+        let (_, mut groups) = store.trash_contents().unwrap();
+        let id = groups.pop().unwrap().id;
+        store.restore_trash(TrashTarget::Category(id)).unwrap();
+        assert_eq!(names(&store, "Pro"), ["GitLab", "Jira"]);
+        assert!(store.trash_contents().unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn category_batches_do_not_capture_neighbours_or_overwrite_recreated_categories() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_password("Pro".into(), named("Isolé")).unwrap();
+        store.delete_password("Pro".into(), 0).unwrap();
+        let mut favorite = named("A");
+        favorite.favorite = true;
+        store.add_passwords(vec![("Pro".into(), favorite), ("Pro".into(), named("B"))]).unwrap();
+        store.delete_category("Pro".into()).unwrap();
+        store.add_password("Pro".into(), named("C")).unwrap();
+        store.delete_category("Pro".into()).unwrap();
+        store.add_password("Pro".into(), named("D")).unwrap();
+
+        let (_, groups) = store.trash_contents().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_ne!(groups[0].id, groups[1].id);
+        let first = || TrashTarget::Category(groups[0].id.clone());
+        let restored = store.restore_trash(first()).unwrap();
+        assert_eq!(names(&store, "Pro"), ["D", "A", "B"]);
+        assert!(restored["Pro"][1].favorite);
+        assert_eq!(restored["Pro"][1].mdp, "A-secret-123");
+        assert!(store.restore_trash(first()).is_err());
+        store.delete_trash(TrashTarget::Category(groups[1].id.clone())).unwrap();
+        assert!(store.history().unwrap().iter().all(|r| r.entry.plateforme != "C"));
+        let (remaining, groups) = store.trash_contents().unwrap();
+        assert!(groups.is_empty());
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].entry.plateforme, "Isolé");
+    }
+
+    #[test]
+    fn empty_categories_can_be_restored_emptied_and_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_category("Vide".into()).unwrap();
+        store.delete_category("Vide".into()).unwrap();
+        let group = store.trash_contents().unwrap().1.pop().unwrap();
+        let restored = store.restore_trash(TrashTarget::Category(group.id)).unwrap();
+        assert!(restored["Vide"].is_empty());
+        store.delete_category("Vide".into()).unwrap();
+        let mut state = store.load_state().unwrap();
+        state.trashed_categories[0].timestamp = PasswordStore::now() - PURGE_AFTER_SECONDS;
+        store.save_state(&state).unwrap();
+        assert!(store.trash_contents().unwrap().1.is_empty());
+        store.delete_category("Perso".into()).unwrap();
+        store.empty_trash().unwrap();
+        assert!(store.trash_contents().unwrap().1.is_empty());
+    }
+
+    #[test]
+    fn migration_of_ungrouped_v4_trash_preserves_individual_access() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = unlocked_store(dir.path());
+        store.add_password("Pro".into(), named("Ancien")).unwrap();
+        store.delete_password("Pro".into(), 0).unwrap();
+        let old = serde_json::to_value(store.load_state().unwrap()).unwrap();
+        assert!(old.get("trashed_categories").is_none());
+        assert!(old["trash"][0].get("group").is_none());
+        store.delete_category("Pro".into()).unwrap();
+        let (records, groups) = store.trash_contents().unwrap();
+        assert!(records[0].group.is_none());
+        assert_eq!(groups.len(), 1);
+        store.restore_trash(0).unwrap();
+        assert_eq!(names(&store, "Pro"), ["Ancien"]);
     }
 
     #[test]

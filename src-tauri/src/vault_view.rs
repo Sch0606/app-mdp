@@ -1,17 +1,35 @@
 //! Types IPC à liste blanche. Le format persistant reste privé au coffre.
 use super::{
     importers::ImportCandidate,
-    store::{CategoryMap, PasswordEntry, PasswordStore},
+    store::{CategoryMap, PasswordEntry, PasswordStore, TagColor, TrashRecord, TrashedCategory, VaultContents},
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 pub type View = BTreeMap<String, Vec<Summary>>;
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    categories: View,
+    tags: BTreeSet<String>,
+    #[serde(rename = "tagColors")]
+    tag_colors: BTreeMap<String, TagColor>,
+}
+
+impl Snapshot {
+    pub fn new(store: &PasswordStore, contents: VaultContents) -> Self {
+        Self {
+            categories: project(store, contents.categories),
+            tags: contents.tags,
+            tag_colors: contents.tag_colors,
+        }
+    }
+}
 
 #[derive(Serialize)]
 pub struct Summary {
@@ -156,6 +174,54 @@ impl Activity {
 }
 
 #[derive(Serialize)]
+pub struct TrashedEntry {
+    index: usize,
+    #[serde(flatten)]
+    activity: Activity,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum TrashItem {
+    Entry(TrashedEntry),
+    Category {
+        groupe: String,
+        categorie: String,
+        timestamp: u64,
+        entries: Vec<TrashedEntry>,
+    },
+}
+
+pub fn project_trash((rows, categories): (Vec<TrashRecord>, Vec<TrashedCategory>)) -> Vec<TrashItem> {
+    let mut groups = BTreeMap::new();
+    let mut items = Vec::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let entry = TrashedEntry {
+            index,
+            activity: Activity::from_entry(row.categorie, row.timestamp, row.entry),
+        };
+        if let Some(id) = row.group {
+            groups.entry(id).or_insert_with(Vec::new).push(entry);
+        } else {
+            items.push(TrashItem::Entry(entry));
+        }
+    }
+    for group in categories {
+        items.push(TrashItem::Category {
+            entries: groups.remove(&group.id).unwrap_or_default(),
+            groupe: group.id,
+            categorie: group.categorie,
+            timestamp: group.timestamp,
+        });
+    }
+    items.sort_by_key(|item| match item {
+        TrashItem::Entry(entry) => entry.activity.timestamp,
+        TrashItem::Category { timestamp, .. } => *timestamp,
+    });
+    items
+}
+
+#[derive(Serialize)]
 pub struct Preview {
     pub categorie: String,
     pub plateforme: String,
@@ -285,6 +351,18 @@ mod tests {
             .is_err()
         );
         assert_public(Activity::from_entry("Pro".into(), 1, sample()));
+        let row = |group| TrashRecord {
+            categorie: "Pro".into(), timestamp: 1, entry: sample(), group,
+        };
+        let trash = project_trash((
+            vec![row(None), row(Some("lot".into()))],
+            vec![TrashedCategory { id: "lot".into(), categorie: "Pro".into(), timestamp: 2 }],
+        ));
+        assert_public(&trash);
+        let json = serde_json::to_value(trash).unwrap();
+        assert_eq!(json[0]["index"], 0);
+        assert_eq!(json[1]["entries"][0]["index"], 1);
+        assert_eq!(json[1]["entries"][0]["plateforme"], "Portail");
         let mut batch = Batch {
             id: "lot".into(),
             entries: vec![ImportCandidate {

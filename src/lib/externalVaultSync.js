@@ -1,8 +1,10 @@
+import { loadSnapshot } from '../state/vaultReducer.js'
+
 export async function refreshVaultFromExternalChange({ phase, invoke, dispatch, isCurrent = () => true }) {
   if (phase !== 'unlocked') return false
 
-  const categories = await invoke('charger')
+  const data = await invoke('charger')
   if (!isCurrent()) return false
-  dispatch({ type: 'load', categories })
+  dispatch(loadSnapshot(data))
   return true
 }

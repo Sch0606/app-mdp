@@ -1,6 +1,8 @@
 // Simulation réservée aux données fictives de la démo et des tests Playwright.
 export function demoVault(invoke) {
   let records = new Map()
+  const tags = new Set()
+  const tagColors = new Map()
   let pairing = ''
   let batch = []
   let checkedAt = 0
@@ -24,8 +26,12 @@ export function demoVault(invoke) {
     return Object.fromEntries(Object.entries(vault).map(([category, entries]) => [category, entries.map((entry, index) => {
       const ref = JSON.stringify([category, index])
       records.set(ref, entry)
+      for (const tag of entry.tags || []) tags.add(tag)
       return summary(entry, ref)
     })]))
+  }
+  function snapshot(vault) {
+    return { categories: project(vault), tags: [...tags].sort(), tagColors: Object.fromEntries(tagColors) }
   }
   function analysis() {
     const indicators = {}
@@ -51,6 +57,12 @@ export function demoVault(invoke) {
     const entry = records.get(args.cible?.reference)
     if (args.cible && !entry) throw new Error('Accès indisponible.')
     if (command === 'annuler_import' || command === 'lock') batch = []
+    if (command === 'creer_etiquette') {
+      if (tags.has(args.nom)) throw new Error('Cette étiquette existe déjà.')
+      tags.add(args.nom)
+      if (args.couleur) tagColors.set(args.nom, args.couleur)
+      return snapshot(await invoke('charger'))
+    }
     const result = await invoke(command, command === 'importer_selection'
       ? { entries: args.entries.map(({ index }) => batch[index]) } : args)
     switch (command) {
@@ -65,7 +77,20 @@ export function demoVault(invoke) {
         return { ...status, tokenPreview: pairing ? pairing.slice(0, 6) + '••••••••' + pairing.slice(-4) : '' }
       }
       case 'copier_code_liaison': return window.__TAURI__.clipboardManager.writeText(pairing)
+      case 'definir_favori':
+      case 'supprimer_categorie':
+        return result && project(result)
+      case 'modifier_etiquette': {
+        tags.delete(args.etiquette)
+        tagColors.delete(args.etiquette)
+        if (args.nouveauNom && !tags.has(args.nouveauNom)) {
+          tags.add(args.nouveauNom)
+          if (args.couleur) tagColors.set(args.nouveauNom, args.couleur)
+        }
+        return snapshot(result)
+      }
       case 'charger':
+        return snapshot(result)
       case 'restaurer_historique':
       case 'restaurer_corbeille':
       case 'supprimer_acces':
@@ -74,7 +99,12 @@ export function demoVault(invoke) {
         if (command === 'importer_selection') batch = []
         return project(result)
       case 'charger_historique':
-      case 'charger_corbeille': return result.map(({ categorie, timestamp, entry }) => ({ categorie, timestamp, plateforme: entry.plateforme }))
+      case 'charger_corbeille': {
+        const activity = ({ categorie, timestamp, entry, index }) => ({ categorie, timestamp, plateforme: entry.plateforme, index })
+        return result.map(row => row.groupe
+          ? { groupe: row.groupe, categorie: row.categorie, timestamp: row.timestamp, entries: row.entries.map(activity) }
+          : activity(row))
+      }
       case 'previsualiser_import':
         if (!result) return null
         batch = result

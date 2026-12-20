@@ -1,9 +1,11 @@
 import { tagTone } from '../../lib/tags.js'
+import { useTagColor } from '../../hooks/useTagColor.js'
 
-// Étiquette colorée : pastille de teinte + nom. La teinte est dérivée du nom.
-export function TagChip({ tag, as: Element = 'span', className = '', children, ...rest }) {
+export function TagChip({ tag, color, as: Element = 'span', className = '', children, ...rest }) {
+  const saved = useTagColor(tag)
+  const tone = tagTone(tag, color === undefined ? saved : color)
   return (
-    <Element className={`tag-chip-ui tag-tone-${tagTone(tag)} ${className}`.trim()} {...rest}>
+    <Element className={`tag-chip-ui tag-tone-${tone} ${className}`.trim()} {...rest}>
       <i aria-hidden="true" />
       <span><b>#</b>{tag}</span>
       {children}

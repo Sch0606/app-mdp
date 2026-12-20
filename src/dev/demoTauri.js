@@ -16,8 +16,16 @@ export function installDemoTauri({ locked = false } = {}) {
     ],
     Travail: [
       { plateforme: 'GitLab', email: 'dev@entreprise.fr', mdp: 'Tres-Long-Unique-2026!', site: 'https://gitlab.com', notes: '', totp_secret: '', tags: ['dev'], favorite: false, updated_at: now - 9 * day },
-      { plateforme: 'Figma', email: 'design@entreprise.fr', mdp: 'Fg-2026!secure', site: 'https://figma.com', notes: '', totp_secret: '', tags: [], favorite: false, updated_at: now - 60 * day },
+      { plateforme: 'Figma', email: 'design@entreprise.fr', mdp: 'Fg-2026!secure', site: 'https://figma.com', notes: '', totp_secret: '', tags: [], favorite: true, updated_at: now - 60 * day },
     ],
+  }
+  const trash = []
+  const groups = new Map()
+  function ensureCategory(name) {
+    if (!Object.hasOwn(vault, name)) {
+      Object.defineProperty(vault, name, { value: [], enumerable: true, configurable: true })
+    }
+    return vault[name]
   }
   let biometric = true
   let auth = { configured: true, unlocked: !locked, recovery_configured: true }
@@ -58,8 +66,73 @@ export function installDemoTauri({ locked = false } = {}) {
         const step = Math.floor(Date.now() / 30_000)
         return { code: String((step * 7919) % 1_000_000).padStart(6, '0'), remaining: 30 - Math.floor(Date.now() / 1000) % 30 }
       }
-      case 'charger_historique':
-      case 'charger_corbeille': return []
+      case 'charger_historique': return []
+      case 'charger_corbeille': {
+        const indexed = trash.map((item, index) => ({ ...item, index }))
+        const items = indexed.filter(item => !item.group)
+        for (const [groupe, category] of groups) {
+          items.push({ ...category, groupe, entries: indexed.filter(item => item.group === groupe) })
+        }
+        return structuredClone(items.sort((a, b) => a.timestamp - b.timestamp))
+      }
+      case 'definir_favori':
+        vault[args.categorie][args.index].favorite = args.favorite
+        return structuredClone(vault)
+      case 'modifier_etiquette':
+        for (const entry of Object.values(vault).flat()) {
+          entry.tags = [...new Set((entry.tags || []).map(tag => tag === args.etiquette ? args.nouveauNom : tag).filter(Boolean))]
+        }
+        return structuredClone(vault)
+      case 'marquer_consulte':
+        vault[args.categorie][args.index].last_accessed = Math.floor(Date.now() / 1000)
+        return
+      case 'supprimer_acces': {
+        const [entry] = vault[args.categorie].splice(args.index, 1)
+        if (!entry) throw new Error('Accès introuvable.')
+        trash.push({ categorie: args.categorie, entry, timestamp: Math.floor(Date.now() / 1000) })
+        return structuredClone(vault)
+      }
+      case 'restaurer_corbeille':
+      case 'supprimer_corbeille': {
+        const restore = command === 'restaurer_corbeille'
+        if (args.groupe) {
+          const category = groups.get(args.groupe)
+          if (!category) throw new Error('Catégorie introuvable.')
+          const items = trash.filter(item => item.group === args.groupe)
+          if (restore) ensureCategory(category.categorie).push(...items.map(item => item.entry))
+          groups.delete(args.groupe)
+          trash.splice(0, trash.length, ...trash.filter(item => item.group !== args.groupe))
+        } else {
+          const [item] = trash.splice(args.index, 1)
+          if (!item) throw new Error('Accès introuvable.')
+          if (restore) ensureCategory(item.categorie).push(item.entry)
+          if (item.group && !trash.some(other => other.group === item.group)) groups.delete(item.group)
+        }
+        return restore ? structuredClone(vault) : undefined
+      }
+      case 'vider_corbeille': trash.length = 0; groups.clear(); return
+      case 'ajouter_categorie':
+        ensureCategory(args.categorie)
+        return
+      case 'renommer_categorie':
+        ensureCategory(args.nouveauNom).push(...vault[args.ancienNom])
+        delete vault[args.ancienNom]
+        return
+      case 'supprimer_categorie': {
+        const group = crypto.randomUUID()
+        const category = { categorie: args.categorie, timestamp: Math.floor(Date.now() / 1000) }
+        groups.set(group, category)
+        for (const entry of vault[args.categorie]) trash.push({ ...category, entry, group })
+        delete vault[args.categorie]
+        if (!Object.keys(vault).length) ensureCategory('Perso')
+        return structuredClone(vault)
+      }
+      case 'modifier': {
+        const entry = vault[args.categorie][args.index]
+        Object.assign(entry, { plateforme: args.plateforme, email: args.email, site: args.site, tags: args.tags,
+          mdp: args.mdp ?? entry.mdp, notes: args.notes ?? entry.notes, totp_secret: args.totpSecret ?? entry.totp_secret })
+        return
+      }
       case 'ajouter':
         ;(vault[args.categorie] ||= []).push({ plateforme: args.plateforme, email: args.email, mdp: args.mdp, site: args.site, notes: args.notes, totp_secret: args.totpSecret, tags: args.tags, updated_at: Math.floor(Date.now() / 1000) })
         return undefined

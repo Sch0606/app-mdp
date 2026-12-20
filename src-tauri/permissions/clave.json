@@ -42,6 +42,8 @@
           "supprimer_corbeille",
           "restaurer_historique",
           "definir_favori",
+          "creer_etiquette",
+          "modifier_etiquette",
           "marquer_consulte",
           "resoudre_icone_site",
           "previsualiser_import",

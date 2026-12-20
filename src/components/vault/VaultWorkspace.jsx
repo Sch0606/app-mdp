@@ -1,12 +1,13 @@
 import { KeyRound, LockKeyhole, Plus, Search, SlidersHorizontal, Star } from '../ui/icons.js'
 import { memo, useCallback, useMemo } from 'react'
-import { collectTags, filterEntries } from '../../lib/security.js'
+import { allEntries, filterEntries, tagCounts } from '../../lib/security.js'
 import { EntryList } from './EntryList.jsx'
 import { ActivityList } from './ActivityList.jsx'
 import { HealthView } from './HealthView.jsx'
 import { SecurityTools } from './SecurityTools.jsx'
 import { Sidebar } from './Sidebar.jsx'
 import { VaultTabs } from './VaultTabs.jsx'
+import { TagDirectory } from './TagDirectory.jsx'
 import { TagChip } from './TagChip.jsx'
 
 function DetailPlaceholder({ count }) {
@@ -23,23 +24,24 @@ function DetailPlaceholder({ count }) {
   )
 }
 
-export const VaultWorkspace = memo(function VaultWorkspace({ report, state, activityItems, showToolbarLock, detail, onAction }) {
-  const source = state.categories[state.activeCategory] || []
+export const VaultWorkspace = memo(function VaultWorkspace({ report, state, activityItems, showToolbarLock, detail, editing, onAction }) {
+  const isFavorites = state.view === 'favorites'
+  const isTags = state.view === 'tags'
+  const global = isFavorites || isTags
+  const title = isFavorites ? 'Favoris' : isTags ? 'Étiquettes' : state.activeCategory
+  const securityEntries = useMemo(() => allEntries(state.categories), [state.categories])
+  const favorites = useMemo(() => securityEntries.filter(entry => entry.favorite), [securityEntries])
   const indexed = useMemo(
-    () => source.map((entry, index) => ({ ...entry, category: state.activeCategory, index })),
-    [source, state.activeCategory],
+    () => isFavorites ? favorites : isTags ? securityEntries : securityEntries.filter(entry => entry.category === state.activeCategory),
+    [securityEntries, favorites, isFavorites, isTags, state.activeCategory],
   )
   const visible = useMemo(
     () => filterEntries(indexed, state.query, state.filter),
     [indexed, state.query, state.filter],
   )
-  const tags = useMemo(() => collectTags(indexed), [indexed])
-  const securityEntries = useMemo(
-    () => Object.entries(state.categories).flatMap(([category, entries]) =>
-      entries.map((entry, index) => ({ ...entry, category, index })),
-    ),
-    [state.categories],
-  )
+  const tags = useMemo(() => tagCounts(indexed, isTags ? state.tags : undefined), [indexed, isTags, state.tags])
+  const activeTag = isTags && state.filter.startsWith('tag:') ? state.filter.slice(4) : null
+  const changeView = useCallback((view) => onAction('view', view), [onAction])
   const selectCategory = useCallback((category) => onAction('select-category', category), [onAction])
   const openCategoryMenu = useCallback((event, category, directRename = false) => {
     onAction(directRename ? 'rename-category' : 'category-menu', { event, category })
@@ -61,6 +63,9 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, state, acti
       <Sidebar
         categories={state.categories}
         activeCategory={state.activeCategory}
+        view={state.view}
+        favoritesCount={favorites.length}
+        onView={changeView}
         onSelect={selectCategory}
         onCategoryMenu={openCategoryMenu}
         onAdd={addCategory}
@@ -71,10 +76,10 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, state, acti
       <main className="main vault-main" data-view={state.view}>
         <header className="vault-header">
           <div className="vault-title">
-            <p className="eyebrow">{source.length} accès</p>
-            <h1>{state.activeCategory}</h1>
+            <p className="eyebrow">{isTags ? `${visible.length} accès sur ${indexed.length}` : `${indexed.length} accès`}</p>
+            <h1 title={title}>{title}</h1>
           </div>
-          <VaultTabs view={state.view} onChange={(view) => onAction('view', view)} />
+          <VaultTabs view={global ? 'access' : state.view} onChange={changeView} />
           <div className="vault-header-actions">
             <SecurityTools report={report} onOpen={openHealth} />
             {showToolbarLock && <button className="secondary-button toolbar-lock" id="lock-now" type="button" onClick={() => onAction('lock')} aria-label="Verrouiller le coffre" title="Verrouiller"><LockKeyhole size={16} /></button>}
@@ -82,7 +87,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, state, acti
           </div>
         </header>
 
-        {state.view === 'access' ? (
+        {state.view === 'access' || global ? (
           <div className="vault-split">
             <section className="list-column" aria-label="Accès">
               <div className="toolbar">
@@ -93,18 +98,24 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, state, acti
                   <kbd aria-hidden="true">Ctrl K</kbd>
                 </label>
               </div>
-              <div className="quick-filters" role="toolbar" aria-label="Filtres rapides">
-                <button id="filter-favorites" className={state.filter === 'favorites' ? 'active' : ''} type="button" aria-pressed={state.filter === 'favorites'} onClick={() => onAction('filter', state.filter === 'favorites' ? 'all' : 'favorites')}><Star size={14} /> Favoris</button>
+              {isTags ? (
+                <TagDirectory entries={indexed} tags={tags} filter={state.filter} editing={editing} onAction={onAction} />
+              ) : <div className="quick-filters" role="toolbar" aria-label="Filtres rapides">
+                {!isFavorites && <button id="filter-favorites" className={state.filter === 'favorites' ? 'active' : ''} type="button" aria-label="Favoris de la catégorie" aria-pressed={state.filter === 'favorites'} onClick={() => onAction('filter', state.filter === 'favorites' ? 'all' : 'favorites')}><Star size={14} /> Favoris</button>}
                 <button id="filter-recent" className={state.filter === 'recent' ? 'active' : ''} type="button" aria-pressed={state.filter === 'recent'} onClick={() => onAction('filter', state.filter === 'recent' ? 'all' : 'recent')}><SlidersHorizontal size={14} /> Récents</button>
-                {tags.length > 0 && <span className="quick-filters-divider" aria-hidden="true" />}
-                {tags.slice(0, 12).map((tag) => {
+                {tags.size > 0 && <span className="quick-filters-divider" aria-hidden="true" />}
+                {[...tags.keys()].map((tag) => {
                   const value = `tag:${tag}`
                   const active = state.filter === value
                   return <TagChip key={tag} tag={tag} as="button" type="button" className={`tag-filter${active ? ' active' : ''}`} data-tag={tag} aria-pressed={active} onClick={() => onAction('filter', active ? 'all' : value)} />
                 })}
-              </div>
+              </div>}
               <EntryList
                 entries={visible}
+                emptyTag={activeTag && !tags.get(activeTag) ? activeTag : null}
+                showCategory={global}
+                favoritesOnly={isFavorites}
+                filtered={Boolean(state.query.trim()) || state.filter !== 'all'}
                 report={report}
                 selected={state.selected}
                 onSelect={selectEntry}
@@ -118,15 +129,14 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, state, acti
             </section>
             <aside className="detail-pane" aria-label="Fiche de l’accès" data-open={detail ? 'true' : undefined}>
               <div id="task-slot" className="task-slot" />
-              <div className="detail-body">{detail || <DetailPlaceholder count={source.length} />}</div>
+              <div className="detail-body">{detail || <DetailPlaceholder count={isFavorites ? securityEntries.length : indexed.length} />}</div>
             </aside>
           </div>
         ) : (
           <section className="vault-content vault-wide">
             <div id="task-slot" className="task-slot" />
-            {state.view === 'health'
-              ? <HealthView report={report} entries={securityEntries} onAction={onAction} />
-              : <ActivityList mode={state.view} items={activityItems} onAction={onAction} />}
+            {state.view === 'health' && <HealthView report={report} entries={securityEntries} onAction={onAction} />}
+            {['history', 'trash'].includes(state.view) && <ActivityList mode={state.view} items={activityItems} onAction={onAction} />}
           </section>
         )}
       </main>

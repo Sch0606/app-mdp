@@ -1,5 +1,6 @@
 import { targetOf, invalidateSecrets } from './lib/vaultSecrets.js'
 import { useVaultHealth } from './hooks/useVaultHealth.js'
+import { TagColorsContext } from './hooks/useTagColor.js'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { LaunchScreen } from './components/auth/LaunchScreen.jsx'
@@ -10,7 +11,7 @@ import { refreshVaultFromExternalChange } from './lib/externalVaultSync.js'
 import { updateErrorMessage } from './lib/updates.js'
 import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey, isValidLockHotkey } from './lib/hotkeys.js'
 import { motionProps } from './motion/presets.js'
-import { initialVaultState, vaultReducer } from './state/vaultReducer.js'
+import { initialVaultState, loadSnapshot, vaultReducer } from './state/vaultReducer.js'
 import { msUntilNextSwitch, resolveDarkMode } from './lib/theme.js'
 import { allEntries, generateSecurePassword, normalizeSiteUrl, normalizeTags } from './lib/security.js'
 
@@ -144,12 +145,12 @@ export function App() {
         recordKitStatus(auth)
         setBiometry(biometricStatus || emptyBiometry)
         if (auth.unlocked) {
-          const data = await tauri.invoke('charger').catch(async (cause) => {
+          const load = await tauri.invoke('charger').then(loadSnapshot).catch(async (cause) => {
             if (active) await closeNativeSession(session)
             throw cause
           })
           if (active && isCurrentSession(session)) {
-            dispatch({ type: 'load', categories: data })
+            dispatch(load)
             setPhase('unlocked')
           }
         } else {
@@ -365,8 +366,7 @@ export function App() {
 
   async function openVault(session, status) {
     if (!isCurrentSession(session)) return false
-    const data = await tauri.invoke('charger', { ouverture: status?.ouverture ?? null })
-    if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Chargement du coffre impossible.')
+    const load = loadSnapshot(await tauri.invoke('charger', { ouverture: status?.ouverture ?? null }))
     if (!isCurrentSession(session)) return false
     if (status?.ouverture) {
       await tauri.invoke('signaler_activite', { ouverture: status.ouverture, delaiMs: 300_000 })
@@ -374,7 +374,7 @@ export function App() {
     }
     sessionGeneration.current += 1
     if (status?.recovery_configured !== undefined) recordKitStatus(status)
-    dispatch({ type: 'load', categories: data })
+    dispatch(load)
     setScreen('vault')
     setBusy(false)
     setPhase('unlocked')
@@ -478,8 +478,8 @@ export function App() {
       setDrawer(null)
       const next = await tauri.invoke('charger')
       if (!isCurrentSession(session)) return
-      dispatch({ type: 'load', categories: next })
-      dispatch({ type: 'select-entry', entry: { category, index: index ?? next[category].length - 1 } })
+      dispatch(loadSnapshot(next))
+      if (index == null) dispatch({ type: 'select-entry', entry: { category, index: next.categories[category].length - 1 } })
       showToast(index == null ? 'Accès ajouté.' : 'Accès modifié.')
     } catch (cause) {
       if (isCurrentSession(session)) showToast(errorMessage(cause))
@@ -598,7 +598,7 @@ export function App() {
         if (!isCurrentSession(session)) return
         const next = await tauri.invoke('charger')
         if (!isCurrentSession(session)) return
-        dispatch({ type: 'load', categories: next })
+        dispatch(loadSnapshot(next))
         if (vault.activeCategory === oldName) queueMicrotask(() => dispatch({ type: 'select-category', category: newName }))
         showToast('Catégorie renommée.')
       }
@@ -618,9 +618,16 @@ export function App() {
       const fallback = { ...vault.categories }
       delete fallback[category]
       if (!Object.keys(fallback).length) fallback.Perso = []
+      if (drawer?.category === category) setDrawer(null)
+      if (shareTarget?.category === category) setShareTarget(null)
+      if (vault.activeCategory === category && vault.view === 'access') {
+        dispatch({ type: 'set-query', query: '' })
+        dispatch({ type: 'set-filter', filter: 'all' })
+      }
       dispatch({ type: 'load', categories: result && typeof result === 'object' ? result : fallback })
       setCategoryDialog(null)
-      showToast('Catégorie supprimée.')
+      showToast('Catégorie placée dans la corbeille.')
+      if (vault.view === 'trash' || vault.view === 'history') await loadActivity(vault.view)
     } catch (cause) {
       showToast(errorMessage(cause))
     }
@@ -953,7 +960,7 @@ export function App() {
       } else {
         const data = await tauri.invoke('importer', { password, lot: backupDialog.lot })
         if (!isCurrentSession(session)) return
-        dispatch({ type: 'load', categories: data.categories })
+        dispatch(loadSnapshot(data))
         setScreen('vault')
         showToast(data.durable ? 'Sauvegarde fusionnée. Les clés actuelles sont conservées.' : 'Fusion publiée. Synchronisation incertaine, conservez la sauvegarde et vérifiez le coffre après redémarrage.')
       }
@@ -996,6 +1003,21 @@ export function App() {
     }
   }
 
+  async function loadActivity(view) {
+    const session = sessionGeneration.current
+    const request = ++activityRequestGeneration.current[view]
+    const current = () => isCurrentSession(session) && request === activityRequestGeneration.current[view]
+    try {
+      const items = await tauri.invoke(view === 'history' ? 'charger_historique' : 'charger_corbeille')
+      if (current()) setActivityItems(previous => ({ ...previous, [view]: items }))
+    } catch (cause) {
+      if (current()) {
+        setActivityItems(previous => ({ ...previous, [view]: [] }))
+        showToast(errorMessage(cause))
+      }
+    }
+  }
+
   async function handleVaultAction(type, payload) {
     switch (type) {
       case 'select-category':
@@ -1004,41 +1026,62 @@ export function App() {
         dispatch({ type, category: payload })
         break
       case 'query': dispatch({ type: 'set-query', query: payload }); break
-      case 'filter': dispatch({ type: 'set-filter', filter: payload }); break
+      case 'filter':
+        if (vault.view === 'tags' && !drawer) dispatch({ type: 'select-entry', entry: null })
+        dispatch({ type: 'set-filter', filter: payload })
+        break
+      case 'create-tag':
+      case 'change-tag': {
+        const session = sessionGeneration.current
+        try {
+          const creating = type === 'create-tag'
+          const data = await tauri.invoke(creating ? 'creer_etiquette' : 'modifier_etiquette', payload)
+          if (!isCurrentSession(session)) return false
+          const load = loadSnapshot(data)
+          if (creating) {
+            dispatch({ type: 'tag-created', name: payload.nom })
+            showToast('Étiquette créée.')
+          } else {
+            dispatch({ type: 'replace-tag-filter', previous: payload.etiquette, next: payload.nouveauNom })
+            showToast(payload.nouveauNom ? 'Étiquette mise à jour.' : 'Étiquette supprimée.')
+          }
+          dispatch(load)
+          return true
+        } catch (cause) {
+          if (isCurrentSession(session)) showToast(errorMessage(cause))
+          return false
+        }
+      }
       case 'view': {
         setDrawer(null)
         setShareTarget(null)
-        const session = sessionGeneration.current
         dispatch({ type: 'set-view', view: payload })
         if (payload === 'history' || payload === 'trash') {
-          const request = ++activityRequestGeneration.current[payload]
           setActivityItems(previous => ({ ...previous, [payload]: null }))
-          try {
-            const command = payload === 'history' ? 'charger_historique' : 'charger_corbeille'
-            const items = await tauri.invoke(command)
-            if (isCurrentSession(session) && request === activityRequestGeneration.current[payload]) {
-              setActivityItems((current) => ({ ...current, [payload]: items }))
-            }
-          } catch (cause) {
-            if (isCurrentSession(session) && request === activityRequestGeneration.current[payload]) {
-              setActivityItems((current) => ({ ...current, [payload]: [] }))
-              showToast(errorMessage(cause))
-            }
-          }
+          await loadActivity(payload)
         }
         break
       }
       case 'new-entry': {
         const generate = Boolean(payload?.generate)
+        const initialTag = vault.view === 'tags' && vault.filter.startsWith('tag:') ? vault.filter.slice(4) : null
         dispatch({ type: 'set-view', view: 'access' })
         dispatch({ type: 'select-entry', entry: null })
         setShareTarget(null)
-        setDrawer({ category: vault.activeCategory, index: null, entry: null, generate })
+        setDrawer({ category: vault.activeCategory, index: null, entry: null, generate, initialTag })
         break
       }
+      case 'show-tag':
+        setDrawer(null)
+        setShareTarget(null)
+        dispatch({ type: 'set-view', view: 'tags' })
+        dispatch({ type: 'set-filter', filter: `tag:${payload}` })
+        break
       case 'edit-entry':
-        if (payload.category !== vault.activeCategory) dispatch({ type: 'select-category', category: payload.category })
-        dispatch({ type: 'set-view', view: 'access' })
+        if (vault.view !== 'favorites' && vault.view !== 'tags') {
+          if (payload.category !== vault.activeCategory) dispatch({ type: 'select-category', category: payload.category })
+          dispatch({ type: 'set-view', view: 'access' })
+        }
         dispatch({ type: 'select-entry', entry: payload })
         setShareTarget(null)
         setDrawer({ category: payload.category, index: payload.index, entry: payload })
@@ -1098,13 +1141,11 @@ export function App() {
       case 'restore-trash': {
         const session = sessionGeneration.current
         try {
-          const result = await tauri.invoke('restaurer_corbeille', { index: payload })
+          const result = await tauri.invoke('restaurer_corbeille', payload)
           if (!isCurrentSession(session)) break
           dispatch({ type: 'load', categories: result })
-          const items = await tauri.invoke('charger_corbeille')
-          if (!isCurrentSession(session)) break
-          setActivityItems((current) => ({ ...current, trash: items }))
-          showToast('Accès restauré.')
+          showToast(payload.groupe ? 'Catégorie restaurée.' : 'Accès restauré.')
+          await loadActivity('trash')
         } catch (cause) {
           if (isCurrentSession(session)) showToast(errorMessage(cause, 'L’opération n’a pas pu être terminée.'))
         }
@@ -1130,14 +1171,12 @@ export function App() {
       case 'delete-trash': {
         const session = sessionGeneration.current
         try {
-          await tauri.invoke('supprimer_corbeille', { index: payload })
+          await tauri.invoke('supprimer_corbeille', payload)
           if (!isCurrentSession(session)) break
           activityRequestGeneration.current.history += 1
           setActivityItems({ history: [], trash: [] })
-          const items = await tauri.invoke('charger_corbeille')
-          if (!isCurrentSession(session)) break
-          setActivityItems({ history: [], trash: items })
-          showToast('Accès supprimé définitivement.')
+          showToast(payload.groupe ? 'Catégorie supprimée définitivement.' : 'Accès supprimé définitivement.')
+          await loadActivity('trash')
         } catch (cause) {
           if (isCurrentSession(session)) showToast(errorMessage(cause, 'L’opération n’a pas pu être terminée.'))
         }
@@ -1148,6 +1187,7 @@ export function App() {
         try {
           await tauri.invoke('vider_corbeille')
           if (!isCurrentSession(session)) break
+          activityRequestGeneration.current.trash += 1
           activityRequestGeneration.current.history += 1
           setActivityItems({ history: [], trash: [] })
           showToast('Corbeille vidée.')
@@ -1224,10 +1264,9 @@ export function App() {
   }, [phase])
 
   const stableVaultAction = useEventCallback(handleVaultAction)
-  const knownTags = useMemo(() => [...new Set(Object.values(vault.categories).flat().flatMap((entry) => entry.tags || []))].sort(), [vault.categories])
   const selectedEntry = vault.selected ? vault.categories[vault.selected.category]?.[vault.selected.index] : null
   const detailPane = drawer
-    ? <EntryDrawer indicator={report?.indicators?.[drawer.entry?.reference]} key={`edit-${drawer.category}-${drawer.index ?? 'new'}`} open generateOnOpen={drawer.generate} entry={drawer.entry} knownTags={knownTags} onClose={() => setDrawer(null)} onSave={saveEntry} onGenerate={generatePassword} />
+    ? <EntryDrawer indicator={report?.indicators?.[drawer.entry?.reference]} key={`edit-${drawer.category}-${drawer.index ?? 'new'}`} open generateOnOpen={drawer.generate} entry={drawer.entry} initialTag={drawer.initialTag} knownTags={vault.tags} onClose={() => setDrawer(null)} onSave={saveEntry} onGenerate={generatePassword} />
     : selectedEntry
       ? <EntryDetail strength={report?.indicators?.[selectedEntry.reference]} key={selectedEntry.reference} entry={{ ...selectedEntry, category: vault.selected.category, index: vault.selected.index }} onAction={stableVaultAction} />
       : null
@@ -1260,7 +1299,9 @@ export function App() {
               {screen === 'vault' ? (
                 <motion.div key="vault-screen" {...motionProps(reduced)}>
                   <Suspense fallback={null}>
-                    <VaultWorkspace report={report} state={vault} activityItems={activityItems[vault.view]} showToolbarLock={preferences.showToolbarLock} detail={detailPane} onAction={stableVaultAction} />
+                    <TagColorsContext.Provider value={vault.tagColors}>
+                      <VaultWorkspace report={report} state={vault} activityItems={activityItems[vault.view]} showToolbarLock={preferences.showToolbarLock} detail={detailPane} editing={Boolean(drawer)} onAction={stableVaultAction} />
+                    </TagColorsContext.Provider>
                   </Suspense>
                 </motion.div>
               ) : (
@@ -1350,7 +1391,7 @@ export function App() {
         open={categoryDialog?.type === 'delete'}
         title="Supprimer cette catégorie ?"
         labelledBy="delete-title"
-        description={`Les accès de « ${categoryDialog?.category || ''} » seront placés dans la corbeille.`}
+        description={`La catégorie « ${categoryDialog?.category || ''} » et tous ses accès seront récupérables dans la corbeille pendant 30 jours.`}
         onClose={() => setCategoryDialog(null)}
         actions={<><button className="secondary-button" id="cancel-delete" type="button" onClick={() => setCategoryDialog(null)}>Annuler</button><button className="danger-button" id="confirm-delete" type="button" onClick={deleteCategory}>Supprimer</button></>}
       />

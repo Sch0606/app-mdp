@@ -1,11 +1,11 @@
 import { useSecretField } from '../../hooks/useSecretField.js'
 import { motion, useReducedMotion } from 'motion/react'
-import { Eye, EyeOff, Hash, KeyRound, Sparkles, X } from '../ui/icons.js'
+import { Eye, EyeOff, KeyRound, Sparkles, X } from '../ui/icons.js'
 import { useEffect, useRef, useState } from 'react'
 import { embeddedIcon, normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
 import { resolveSiteIcon } from '../../lib/siteIcon.js'
 import { Slider, Switch } from '../ui/index.js'
-import { TagChip } from './TagChip.jsx'
+import { TagInput } from './TagInput.jsx'
 
 const blankEntry = { plateforme: '', email: '', mdp: '', site: '', notes: '', totp_secret: '', icon_url: '', tags: [] }
 const defaultGenerator = { length: 20, numbers: true, symbols: true, readable: false }
@@ -25,7 +25,7 @@ const generatorToggles = [
 ]
 const pendingStrength = { level: 'medium', label: 'Analyse', score: 0, suggestions: [] }
 
-export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags = [], onClose, onSave, onGenerate }) {
+export function EntryDrawer({ indicator, open, generateOnOpen, entry, initialTag, knownTags = [], onClose, onSave, onGenerate }) {
   const reduced = useReducedMotion()
   const [form, setForm] = useState(blankEntry)
   const [showDraft, setVisible] = useState(false)
@@ -48,12 +48,12 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
 
   useEffect(() => {
     changed.current.clear()
-    setForm(entry ? { ...blankEntry, ...entry, tags: entry.tags || [] } : blankEntry)
+    setForm({ ...blankEntry, ...entry, tags: entry?.tags ?? (initialTag ? [initialTag] : []) })
     generated.current = false
     if (generateOnOpen && open) generate()
     setVisible(false)
     setTagDraft('')
-  }, [entry, open, generateOnOpen])
+  }, [entry, initialTag, open, generateOnOpen])
 
   useEffect(() => {
     // La première frappe après révélation ne prolonge pas les 30 secondes.
@@ -128,25 +128,6 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
     })
   }
 
-  function commitTagDraft(value = tagDraft) {
-    const additions = value.split(/[,;]/)
-    setForm((current) => ({ ...current, tags: normalizeTags([...current.tags, ...additions]) }))
-    setTagDraft('')
-  }
-
-  function removeTag(tag) {
-    setForm((current) => ({ ...current, tags: current.tags.filter((value) => value !== tag) }))
-  }
-
-  function onTagKeyDown(event) {
-    if (event.key === 'Enter' || event.key === ',') {
-      event.preventDefault()
-      if (tagDraft.trim()) commitTagDraft()
-    } else if (event.key === 'Backspace' && !tagDraft && form.tags.length) {
-      removeTag(form.tags[form.tags.length - 1])
-    }
-  }
-
   async function submit(event) {
     event.preventDefault()
     if (!form.plateforme.trim() || (!form.mdp && !storedPassword) || saving) return
@@ -197,10 +178,6 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
       clearTimeout(timer)
     }
   }, [form.mdp, form.plateforme, form.email, form.site, open, storedPassword, autoRegen])
-
-  const suggestions = tagDraft.trim()
-    ? knownTags.filter((tag) => tag.startsWith(tagDraft.trim().replace(/^#/, '').toLowerCase()) && !form.tags.includes(tag)).slice(0, 5)
-    : []
 
   if (!open) return null
   return (
@@ -296,25 +273,7 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
               </div>
               {untouched('totp_secret') && entry.has_totp && <button className="secondary-button" type="button" onClick={seed.toggle}>{seed.value === null ? 'Afficher' : 'Masquer'} la clé 2FA</button>}
               <label><span>Code de double vérification (facultatif)</span><input id="entry-totp" autoComplete="off" spellCheck={false} autoCorrect="off" placeholder={untouched('totp_secret') && entry.has_totp ? 'Inchangé' : 'Clé secrète donnée par le site'} value={seed.value ?? form.totp_secret} onChange={(event) => update('totp_secret', event.target.value)} /></label>
-              <div className="tag-field">
-                <label htmlFor="entry-tags">Étiquettes</label>
-                <div className="tag-input">
-                  <Hash size={15} aria-hidden="true" />
-                  {form.tags.map((tag) => (
-                    <TagChip className="tag-chip" key={tag} tag={tag}>
-                      <button type="button" onClick={() => removeTag(tag)} aria-label={`Retirer l’étiquette ${tag}`}><X size={12} /></button>
-                    </TagChip>
-                  ))}
-                  <input id="entry-tags" value={tagDraft} onChange={(event) => setTagDraft(event.target.value)} onKeyDown={onTagKeyDown} onBlur={() => { if (tagDraft.trim()) commitTagDraft() }} placeholder={form.tags.length ? '' : 'travail, banque…'} autoComplete="off" />
-                </div>
-                {suggestions.length > 0 && (
-                  <div className="tag-suggestions" role="group" aria-label="Étiquettes existantes">
-                    {suggestions.map((tag) => (
-                      <TagChip key={tag} tag={tag} as="button" type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => commitTagDraft(tag)} />
-                    ))}
-                  </div>
-                )}
-              </div>
+              <TagInput tags={form.tags} knownTags={knownTags} draft={tagDraft} onDraft={setTagDraft} onChange={tags => update('tags', tags)} />
               {untouched('notes') && entry.has_notes && <button className="secondary-button" type="button" onClick={notes.toggle}>{notes.value === null ? 'Afficher' : 'Masquer'} les notes</button>}
               <label><span>Notes</span><textarea id="entry-notes" autoComplete="off" spellCheck={false} autoCorrect="off" rows="4" placeholder={untouched('notes') && entry.has_notes ? 'Inchangé' : ''} value={notes.value ?? form.notes} onChange={(event) => update('notes', event.target.value)} /></label>
               <div className="drawer-actions">

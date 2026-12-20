@@ -68,7 +68,10 @@ export function EntryDetail({ strength, entry, onAction }) {
         <EntryAvatar entry={entry} size="lg" />
         <div className="detail-title">
           <h2>{entry.plateforme}</h2>
-          <p>{entry.category}{entry.site ? <> · <button type="button" className="detail-site-link" onClick={() => onAction('open-site', entry)}>{siteLabel(entry.site)}<ArrowUpRight size={13} /></button></> : null}</p>
+          <p>
+            <span>{entry.category}</span>
+            {entry.site && <button type="button" className="detail-site-link" onClick={() => onAction('open-site', entry)}>{siteLabel(entry.site)}<ArrowUpRight size={13} /></button>}
+          </p>
         </div>
         <div className="detail-hero-actions">
           <button className={`detail-icon-button detail-favorite${entry.favorite ? ' active' : ''}`} type="button" aria-pressed={Boolean(entry.favorite)} aria-label={entry.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'} title={entry.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'} onClick={() => onAction('favorite', entry)}>
@@ -88,18 +91,18 @@ export function EntryDetail({ strength, entry, onAction }) {
         <Field
           icon={<span className={`detail-strength-dot ${strength?.level || 'medium'}`} />}
           label={<>Mot de passe <em className={`detail-strength ${strength?.level || 'medium'}`}>{strength?.label || 'Analyse'}</em></>}
-          actions={<>
+          actions={entry.has_password && <>
             <button className="detail-icon-button" id="detail-reveal" type="button" onClick={password.toggle} aria-label={revealed ? 'Masquer le mot de passe' : 'Afficher le mot de passe'} title={revealed ? 'Masquer' : 'Afficher'}>
               {revealed ? <EyeOff size={17} /> : <Eye size={17} />}
             </button>
             <CopyButton copied={copied === 'password'} label="Copier le mot de passe" onClick={() => copy('password')} />
           </>}
         >
-          <span className="detail-secret" data-revealed={revealed || undefined}>
+          {!entry.has_password ? <span className="detail-empty">Aucun mot de passe</span> : <span className="detail-secret" data-revealed={revealed || undefined}>
             {revealed
               ? <motion.span initial={reduced ? false : { opacity: 0 }} animate={{ opacity: 1 }}>{password.value}</motion.span>
               : password.error || '•'.repeat(12)}
-          </span>
+          </span>}
         </Field>
         {entry.has_totp && (
           <Field icon={<span className="detail-totp-icon" />} label="Code de double vérification">
@@ -113,7 +116,7 @@ export function EntryDetail({ strength, entry, onAction }) {
           <h3>Étiquettes</h3>
           <div className="detail-tags">
             {entry.tags.map((tag) => (
-              <TagChip key={tag} tag={tag} as="button" type="button" className="detail-tag" onClick={() => onAction('filter', `tag:${tag}`)} title={`Afficher les accès #${tag}`} />
+              <TagChip key={tag} tag={tag} as="button" type="button" className="detail-tag" onClick={() => onAction('show-tag', tag)} title={`Afficher tous les accès #${tag}`} />
             ))}
           </div>
         </section>

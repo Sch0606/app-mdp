@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { initialVaultState, vaultReducer } from '../../src/state/vaultReducer.js'
+import { initialVaultState, loadSnapshot, vaultReducer } from '../../src/state/vaultReducer.js'
 
 test('charge les categories et conserve une categorie active valide', () => {
   const state = vaultReducer(initialVaultState, {
@@ -60,4 +60,52 @@ test('un accès consulté est daté localement pour le filtre Récents', () => {
   assert.equal(state.categories.Perso[1].last_accessed, 1234)
   assert.equal(state.categories.Perso[0], loaded.categories.Perso[0])
   assert.equal(vaultReducer(state, { type: 'mark-accessed', category: 'Inconnue', index: 0, at: 1 }), state)
+})
+
+test('les favoris globaux conservent la catégorie réelle et écartent un accès retiré', () => {
+  const categories = { Perso: [], Favoris: [{ favorite: true }] }
+  const loaded = vaultReducer(initialVaultState, { type: 'load', categories })
+  const global = vaultReducer({ ...loaded, query: 'perso', filter: 'recent' }, { type: 'set-view', view: 'favorites' })
+  assert.equal(global.filter, 'all')
+  assert.equal(global.query, '')
+  const entry = { category: 'Favoris', index: 0 }
+  const selected = vaultReducer(global, { type: 'select-entry', entry })
+  assert.deepEqual(vaultReducer(selected, { type: 'load', categories }).selected, entry)
+  assert.equal(vaultReducer(selected, { type: 'load', categories: { Perso: [], Favoris: [{ favorite: false }] } }).selected, null)
+  const folder = vaultReducer(selected, { type: 'select-category', category: 'Favoris' })
+  assert.equal(folder.activeCategory, 'Favoris')
+  assert.equal(folder.view, 'access')
+  assert.equal(folder.selected, null)
+})
+
+test('la dernière occurrence d’une étiquette se juge dans la section affichée', () => {
+  const categories = { Perso: [{ favorite: true, tags: [] }], Travail: [{ tags: ['dev'] }] }
+  const initial = { ...initialVaultState, filter: 'tag:dev', selected: { category: 'Perso', index: 0 } }
+  const reload = view => vaultReducer({ ...initial, view }, { type: 'load', categories })
+  assert.equal(reload('access').filter, 'all')
+  assert.equal(reload('favorites').filter, 'all')
+  assert.equal(reload('tags').filter, 'tag:dev')
+  assert.equal(reload('tags').selected, null)
+  const renamed = vaultReducer(reload('tags'), { type: 'replace-tag-filter', previous: 'dev', next: 'travail' })
+  assert.equal(renamed.filter, 'tag:travail')
+  assert.equal(vaultReducer(renamed, { type: 'load', categories }).filter, 'all')
+})
+
+test('les étiquettes sans accès ne disparaissent que sur suppression explicite ou verrouillage', () => {
+  const categories = { Perso: [{ tags: ['dev'] }] }
+  const opened = vaultReducer(initialVaultState, loadSnapshot({ categories, tags: ['dev', 'voyage'] }))
+  const directory = vaultReducer(opened, { type: 'set-view', view: 'tags' })
+  const selected = vaultReducer(directory, { type: 'tag-created', name: 'famille' })
+  const tagColors = { famille: 'blue' }
+  const created = vaultReducer(selected, loadSnapshot({ categories, tags: [...opened.tags, 'famille'], tagColors }))
+  const afterEdit = vaultReducer(created, { type: 'load', categories: { Perso: [] } })
+  assert.deepEqual(afterEdit.tags, ['dev', 'voyage', 'famille'])
+  assert.deepEqual(afterEdit.tagColors, tagColors)
+  assert.deepEqual(vaultReducer(afterEdit, { type: 'reset' }).tagColors, {})
+  assert.equal(afterEdit.filter, 'tag:famille')
+  const afterDelete = vaultReducer(afterEdit, loadSnapshot({ categories, tags: ['dev', 'voyage'] }))
+  assert.deepEqual(afterDelete.tags, ['dev', 'voyage'])
+  assert.deepEqual(afterDelete.tagColors, {})
+  assert.equal(afterDelete.filter, 'all')
+  assert.deepEqual(vaultReducer(afterDelete, { type: 'reset' }).tags, [])
 })

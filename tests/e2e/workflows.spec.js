@@ -651,7 +651,7 @@ test('les consultations restent ciblées et les copies ne demandent pas le mot d
     return Promise.all(['charger', 'charger_historique', 'charger_corbeille', 'analyser_coffre'].map(name => invoke(name)))
   })
   expect(JSON.stringify(snapshots)).not.toMatch(/Secret-123!|Note réservée|JBSWY3DPEHPK3PXP|"(mdp|notes|totp_secret)":/)
-  const entry = snapshots[0].Perso[0]
+  const entry = snapshots[0].categories.Perso[0]
   expect(snapshots[3].indicators[entry.reference]).toBeDefined()
   await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
   await page.getByRole('button', { name: 'Copier le mot de passe', exact: true }).click()

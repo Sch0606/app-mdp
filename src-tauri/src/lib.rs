@@ -12,7 +12,7 @@ mod secure_clipboard;
 #[cfg(all(test, windows, debug_assertions))]
 mod native_validation;
 mod vault_view;
-use vault_view::{Activity, Target, View, project, selected, main_only};
+use vault_view::{Activity, Snapshot, Target, View, project, selected, main_only};
 #[cfg(target_os = "macos")]
 mod macos_biometry;
 mod pq_tls;
@@ -38,7 +38,7 @@ use system_lock::{SystemLockConfig, SystemLockRuntime, SystemLockStatus};
 const BROWSER_EXTENSION_ENABLED: bool = true;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
-use store::{AuthStatus, PasswordEntry, PasswordStore};
+use store::{AuthStatus, PasswordEntry, PasswordStore, TagColor};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -989,7 +989,7 @@ fn charger(
     app: AppHandle,
     state: State<AppState>,
     ouverture: Option<String>,
-) -> Result<View, String> {
+) -> Result<Snapshot, String> {
     use tauri::Emitter;
     main_only(window.label())?;
     let mut store = state
@@ -999,7 +999,7 @@ fn charger(
     let was_open = store.require_unlocked().is_ok();
     let result = store
         .finish_open(ouverture)
-        .map(|data| project(&store, data));
+        .map(|data| Snapshot::new(&store, data));
     let relocked = was_open && !store.has_session_key();
     if relocked {
         secure_clipboard::expire_current(&app);
@@ -1191,28 +1191,32 @@ fn charger_historique(state: State<AppState>) -> Result<Vec<Activity>, String> {
 }
 
 #[tauri::command]
-fn charger_corbeille(state: State<AppState>) -> Result<Vec<Activity>, String> {
+fn charger_corbeille(state: State<AppState>) -> Result<Vec<vault_view::TrashItem>, String> {
     state
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .trash()
-        .map(|rows| {
-            rows.into_iter()
-                .map(|r| Activity::from_entry(r.categorie, r.timestamp, r.entry))
-                .collect()
-        })
+        .trash_contents()
+        .map(vault_view::project_trash)
         .map_err(|e| e.to_string())
 }
 
+fn trash_target(index: Option<usize>, groupe: Option<String>) -> Result<store::TrashTarget, String> {
+    match (index, groupe) {
+        (Some(index), None) => Ok(store::TrashTarget::Entry(index)),
+        (None, Some(id)) => Ok(store::TrashTarget::Category(id)),
+        _ => Err("Sélectionnez un accès ou une catégorie à la fois.".into()),
+    }
+}
+
 #[tauri::command]
-fn restaurer_corbeille(state: State<AppState>, index: usize) -> Result<View, String> {
+fn restaurer_corbeille(state: State<AppState>, index: Option<usize>, groupe: Option<String>) -> Result<View, String> {
     let store = state
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.")?;
     store
-        .restore_trash(index)
+        .restore_trash(trash_target(index, groupe)?)
         .map(|data| project(&store, data))
         .map_err(|e| e.to_string())
 }
@@ -1228,12 +1232,12 @@ fn vider_corbeille(state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn supprimer_corbeille(state: State<AppState>, index: usize) -> Result<(), String> {
+fn supprimer_corbeille(state: State<AppState>, index: Option<usize>, groupe: Option<String>) -> Result<(), String> {
     state
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?
-        .delete_trash(index)
+        .delete_trash(trash_target(index, groupe)?)
         .map_err(|e| e.to_string())
 }
 
@@ -1264,6 +1268,49 @@ fn definir_favori(
         .set_favorite(categorie, index, favorite)
         .map(|data| project(&store, data))
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn creer_etiquette(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    nom: String,
+    couleur: Option<TagColor>,
+) -> Result<Snapshot, String> {
+    main_only(window.label())?;
+    let epoch = state.epoch()?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = state.active_session(epoch)?;
+        store
+            .create_tag(nom, couleur)
+            .map(|data| Snapshot::new(&store, data))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "La création de l’étiquette a été interrompue.".to_string())?
+}
+
+#[tauri::command]
+async fn modifier_etiquette(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    etiquette: String,
+    nouveau_nom: Option<String>,
+    couleur: Option<TagColor>,
+) -> Result<Snapshot, String> {
+    main_only(window.label())?;
+    let epoch = state.epoch()?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = state.active_session(epoch)?;
+        store
+            .change_tag(&etiquette, nouveau_nom, couleur)
+            .map(|data| Snapshot::new(&store, data))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "La modification de l’étiquette a été interrompue.".to_string())?
 }
 
 #[tauri::command]
@@ -2231,7 +2278,8 @@ async fn exporter(
 
 #[derive(serde::Serialize)]
 struct Restoration {
-    categories: View,
+    #[serde(flatten)]
+    data: Snapshot,
     durable: bool,
 }
 
@@ -2277,7 +2325,7 @@ async fn importer(
         let (data, durable) = store.merge_backup(verified).map_err(|e| e.to_string())?;
         store.pending_backup = None;
         Ok(Restoration {
-            categories: project(&store, data),
+            data: Snapshot::new(&store, data),
             durable,
         })
     })
@@ -2546,6 +2594,8 @@ pub fn run() {
             supprimer_corbeille,
             restaurer_historique,
             definir_favori,
+            creer_etiquette,
+            modifier_etiquette,
             marquer_consulte,
             resoudre_icone_site,
             previsualiser_import,

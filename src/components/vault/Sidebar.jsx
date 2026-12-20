@@ -1,9 +1,9 @@
 import { motion } from 'motion/react'
-import { FolderKey, LockKeyhole, Plus, Settings } from '../ui/icons.js'
+import { FolderKey, LockKeyhole, Plus, Settings, Star, Tag } from '../ui/icons.js'
 import { memo } from 'react'
 import { spring } from '../../motion/presets.js'
 
-export const Sidebar = memo(function Sidebar({ categories, activeCategory, onSelect, onCategoryMenu, onAdd, onSettings, onLock }) {
+export const Sidebar = memo(function Sidebar({ categories, activeCategory, view, favoritesCount, onView, onSelect, onCategoryMenu, onAdd, onSettings, onLock }) {
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
@@ -11,11 +11,20 @@ export const Sidebar = memo(function Sidebar({ categories, activeCategory, onSel
         <span><strong>Clave</strong><small>Vos mots de passe</small></span>
       </div>
 
+      <nav className="sidebar-shortcuts" aria-label="Coffre">
+        <button id="all-favorites" type="button" aria-label={`Favoris, ${favoritesCount} accès`} title="Favoris" aria-current={view === 'favorites' ? 'page' : undefined} onClick={() => onView('favorites')}>
+          <Star size={17} /><span>Favoris</span><small>{favoritesCount}</small>
+        </button>
+        <button id="vault-tags" type="button" aria-label="Étiquettes" title="Étiquettes" aria-current={view === 'tags' ? 'page' : undefined} onClick={() => onView('tags')}>
+          <Tag size={17} /><span>Étiquettes</span>
+        </button>
+      </nav>
+
       <nav className="categories" aria-label="Catégories">
         <p className="section-label">Catégories</p>
         <ul>
           {Object.keys(categories).map((category) => {
-            const active = category === activeCategory
+            const active = view !== 'favorites' && view !== 'tags' && category === activeCategory
             return (
               <li key={category} className={active ? 'active' : ''} onContextMenu={(event) => { event.preventDefault(); onCategoryMenu(event, category) }} onDoubleClick={() => onCategoryMenu(null, category, true)}>
                 <button type="button" onClick={() => onSelect(category)} aria-label={`${category}, ${categories[category].length} accès`} title={category} aria-current={active ? 'page' : undefined}>

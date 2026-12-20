@@ -7,12 +7,14 @@ test('recharge le coffre déverrouillé après un enregistrement externe', async
   const categories = {
     Personnel: [{ nom: 'Epic Games', site: 'https://www.epicgames.com', identifiant: 'joueur' }],
   }
+  const tags = ['jeux']
+  const tagColors = { jeux: 'purple' }
 
   const refreshed = await refreshVaultFromExternalChange({
     phase: 'unlocked',
     invoke: async (command) => {
       calls.push(['invoke', command])
-      return categories
+      return { categories, tags, tagColors }
     },
     dispatch: (action) => calls.push(['dispatch', action]),
   })
@@ -20,7 +22,7 @@ test('recharge le coffre déverrouillé après un enregistrement externe', async
   assert.equal(refreshed, true)
   assert.deepEqual(calls, [
     ['invoke', 'charger'],
-    ['dispatch', { type: 'load', categories }],
+    ['dispatch', { type: 'load', categories, tags, tagColors }],
   ])
 })
 

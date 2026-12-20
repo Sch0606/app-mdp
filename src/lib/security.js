@@ -119,8 +119,8 @@ export function siteIconFallback(site = '', service = '') {
   return { iconUrl: '', source: 'fallback', fallbackLabel }
 }
 
-const MAX_TAGS = 12
-const MAX_TAG_LENGTH = 32
+export const MAX_TAGS = 12
+export const MAX_TAG_LENGTH = 32
 
 // Même normalisation que `normalize_tags` côté Rust.
 export function normalizeTags(tags = []) {
@@ -135,12 +135,14 @@ export function normalizeTags(tags = []) {
   return normalized
 }
 
-export function collectTags(entries) {
-  const counts = new Map()
+export function tagCounts(entries, catalog = []) {
+  const counts = new Map(catalog.map(tag => [tag, 0]))
   entries.forEach((entry) => (entry.tags || []).forEach((tag) => counts.set(tag, (counts.get(tag) || 0) + 1)))
-  return [...counts.entries()]
-    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], 'fr'))
-    .map(([tag]) => tag)
+  return new Map([...counts].sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0], 'fr')))
+}
+
+export function collectTags(entries) {
+  return [...tagCounts(entries).keys()]
 }
 
 export function filterEntries(entries, query = '', filter = 'all', now = Math.floor(Date.now() / 1000)) {
@@ -157,6 +159,7 @@ export function filterEntries(entries, query = '', filter = 'all', now = Math.fl
     if (textTerms.some((term) => !searchable.includes(term))) return false
     if (tagTerms.some((term) => !tags.some((tag) => normalizeText(tag).startsWith(term)))) return false
     if (tagFilter) return tags.includes(tagFilter)
+    if (filter === 'untagged') return tags.length === 0
     if (filter === 'favorites') return Boolean(entry.favorite)
     if (filter === 'recent') return Number(entry.last_accessed || entry.last_used_at || 0) >= now - RECENT_WINDOW_SECONDS
     return true
