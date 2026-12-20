@@ -20,6 +20,20 @@
 
   if (!frameAllowed()) return
 
+  // Même dessin que website/assets/clave.svg, sans ressource exposée aux pages.
+  const claveLogo = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" aria-hidden="true">
+    <defs>
+      <linearGradient id="fond" x1="0" x2=".78" y1="0" y2="1">
+        <stop stop-color="#16745d"/><stop offset="1" stop-color="#082f2b"/>
+      </linearGradient>
+      <linearGradient id="jade" x1=".2" x2=".55" y1="0" y2="1">
+        <stop stop-color="#cdffe9"/><stop offset="1" stop-color="#69e8bc"/>
+      </linearGradient>
+    </defs>
+    <rect x="4" y="4" width="504" height="504" rx="125" fill="url(#fond)"/>
+    <path fill="url(#jade)" d="M418 218 Q426 218 424 210 A174 174 0 1 0 424 302 Q426 294 418 294 H393 Q388 294 388 299 V321 Q388 328 381 328 H354 Q347 328 347 321 V299 Q347 294 342 294 H316 A71 71 0 1 1 316 218 Z"/>
+  </svg>`
+
   function visible(input) {
     if (input.disabled || input.readOnly || input.type === 'hidden') return false
     if (input.closest('[aria-hidden="true"],[hidden],[inert]')) return false
@@ -238,8 +252,8 @@
       .sheet{overflow:hidden;border-radius:14px;background:#fbfcfb;color:#17211c;font:13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 0 0 1px rgba(20,38,29,.10),0 10px 30px rgba(15,35,25,.16),0 2px 8px rgba(15,35,25,.08);transform-origin:top center;opacity:1;transform:translateY(0);filter:blur(0);transition:opacity 120ms cubic-bezier(.22,1,.36,1),transform 160ms cubic-bezier(.22,1,.36,1),filter 160ms cubic-bezier(.22,1,.36,1)}
       .sheet.entering{opacity:0;transform:translateY(-5px);filter:blur(2px)}
       .header{display:flex;align-items:center;gap:9px;padding:11px 12px 9px;border-bottom:1px solid rgba(20,38,29,.07)}
-      .mark{display:grid;place-items:center;width:25px;height:25px;border-radius:8px;background:#e8f4ed;color:#12663f}
-      .mark svg{width:14px;height:14px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+      .mark{display:block;flex:none;width:25px;height:25px}
+      .mark svg{display:block;width:100%;height:100%}
       .identity{display:grid;gap:1px;min-width:0}.identity strong{font-size:13px;letter-spacing:-.01em}.identity span{overflow:hidden;color:#657269;font-size:11px;text-overflow:ellipsis;white-space:nowrap}
       .count{margin-left:auto;color:#7c8881;font-size:11px}
       .accounts{padding:5px}
@@ -250,7 +264,7 @@
       .arrow{color:#7b8780;font-size:17px;text-align:center}
       .state{display:grid;gap:9px;padding:14px}.state strong{font-size:13px}.state span{color:#657269;font-size:12px}
       .unlock{justify-self:start;border:0;border-radius:9px;background:#176d46;color:#fff;padding:8px 11px;font:700 12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer}.unlock:active{transform:scale(.98)}
-      @media(prefers-color-scheme:dark){.sheet{background:#141a17;color:#f1f5f2;box-shadow:0 0 0 1px rgba(255,255,255,.11),0 14px 36px rgba(0,0,0,.42)}.header{border-bottom-color:rgba(255,255,255,.08)}.mark{background:#173c2b;color:#7fdaa9}.identity span,.count,.copy span,.state span,.arrow{color:#98a69e}.account:hover,.account:focus-visible{background:#1f2a25}.avatar{background:#e9f3ed;color:#152019}}
+      @media(prefers-color-scheme:dark){.sheet{background:#141a17;color:#f1f5f2;box-shadow:0 0 0 1px rgba(255,255,255,.11),0 14px 36px rgba(0,0,0,.42)}.header{border-bottom-color:rgba(255,255,255,.08)}.identity span,.count,.copy span,.state span,.arrow{color:#98a69e}.account:hover,.account:focus-visible{background:#1f2a25}.avatar{background:#e9f3ed;color:#152019}}
       @media(prefers-reduced-motion:reduce){.sheet,.account{transition-duration:.01ms!important}.sheet.entering{opacity:1;transform:none;filter:none}}
     `
     shadow.appendChild(style)
@@ -292,10 +306,10 @@
     overlayShadow = null
   }
 
-  function keyIcon() {
+  function brandIcon() {
     const wrapper = document.createElement('span')
     wrapper.className = 'mark'
-    wrapper.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="3.5"></circle><path d="m10 13 8.5-8.5M15 8l2 2m-5-5 2 2"></path></svg>'
+    wrapper.innerHTML = claveLogo
     return wrapper
   }
 
@@ -352,15 +366,15 @@
         *{box-sizing:border-box}
         .notice{display:grid;grid-template-columns:34px minmax(0,1fr);gap:11px;padding:13px;border-radius:15px;background:#fbfcfb;color:#17211c;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 0 0 1px rgba(20,38,29,.10),0 14px 38px rgba(15,35,25,.18);opacity:1;transform:translateY(0);filter:blur(0);transition:opacity 140ms cubic-bezier(.22,1,.36,1),transform 180ms cubic-bezier(.22,1,.36,1),filter 180ms cubic-bezier(.22,1,.36,1)}
         .notice.entering{opacity:0;transform:translateY(-8px);filter:blur(2px)}
-        .mark{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:#e8f4ed;color:#12663f}.mark svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+        .mark{display:block;flex:none;width:34px;height:34px}.mark svg{display:block;width:100%;height:100%}
         .body{display:grid;gap:3px;min-width:0}.body strong{font-size:13.5px;letter-spacing:-.01em}.meta{overflow:hidden;color:#66736b;font-size:11.5px;text-overflow:ellipsis;white-space:nowrap}.message{margin-top:2px;color:#536159;font-size:12px}
         .actions{display:flex;align-items:center;gap:7px;margin-top:9px}.actions button{border:0;border-radius:9px;padding:8px 11px;font:700 12px/1 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer;transition:transform 120ms cubic-bezier(.22,1,.36,1),background-color 120ms}.actions button:active{transform:scale(.98)}
         .primary{background:#176d46;color:#fff}.primary:hover{background:#125c3a}.later{background:transparent;color:#617067}.later:hover{background:#eef3f0}.status{color:#176d46;font-weight:650}
-        @media(prefers-color-scheme:dark){.notice{background:#141a17;color:#f1f5f2;box-shadow:0 0 0 1px rgba(255,255,255,.11),0 16px 40px rgba(0,0,0,.45)}.mark{background:#173c2b;color:#7fdaa9}.meta,.message{color:#9aa79f}.later{color:#aab6af}.later:hover{background:#202a25}.status{color:#7fdaa9}}
+        @media(prefers-color-scheme:dark){.notice{background:#141a17;color:#f1f5f2;box-shadow:0 0 0 1px rgba(255,255,255,.11),0 16px 40px rgba(0,0,0,.45)}.meta,.message{color:#9aa79f}.later{color:#aab6af}.later:hover{background:#202a25}.status{color:#7fdaa9}}
         @media(prefers-reduced-motion:reduce){.notice,.actions button{transition-duration:.01ms!important}.notice.entering{opacity:1;transform:none;filter:none}}
       </style>
       <section class="notice entering" role="dialog" aria-label="Proposition d’enregistrement Clave" aria-live="polite">
-        <span class="mark"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="3.5"></circle><path d="m10 13 8.5-8.5M15 8l2 2m-5-5 2 2"></path></svg></span>
+        <span class="mark">${claveLogo}</span>
         <div class="body">
           <strong>${candidate.action === 'update' ? 'Mettre à jour dans Clave ?' : 'Enregistrer dans Clave ?'}</strong>
           <span class="meta"></span>
@@ -445,7 +459,7 @@
     const count = document.createElement('span')
     count.className = 'count'
     count.textContent = model.countLabel
-    header.append(keyIcon(), identity, count)
+    header.append(brandIcon(), identity, count)
     fragment.appendChild(header)
 
     const list = document.createElement('div')

@@ -1,5 +1,5 @@
 import { motion } from 'motion/react'
-import { FolderKey, LockKeyhole, Plus, Settings, ShieldCheck } from '../ui/icons.js'
+import { FolderKey, LockKeyhole, Plus, Settings } from '../ui/icons.js'
 import { memo } from 'react'
 import { spring } from '../../motion/presets.js'
 
@@ -7,7 +7,7 @@ export const Sidebar = memo(function Sidebar({ categories, activeCategory, onSel
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
-        <span className="sidebar-brand-mark" aria-hidden="true"><ShieldCheck size={17} strokeWidth={2} /></span>
+        <img className="sidebar-brand-mark" src="/clave.svg" alt="" />
         <span><strong>Clave</strong><small>Vos mots de passe</small></span>
       </div>
 

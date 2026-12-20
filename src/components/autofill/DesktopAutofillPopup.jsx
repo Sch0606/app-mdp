@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, ChevronRight, KeyRound, LockKeyhole, RefreshCw, ShieldCheck, UserRound, X } from '../ui/icons.js'
+import { AlertCircle, ChevronRight, KeyRound, LockKeyhole, RefreshCw, UserRound, X } from '../ui/icons.js'
 import { errorMessage, tauri } from '../../lib/tauri.js'
 import { pressHandlers } from '../../lib/autofillPress.js'
 import { DesktopAutofillAccount } from './DesktopAutofillAccount.jsx'
@@ -95,7 +95,7 @@ export function DesktopAutofillPopup() {
     <section className="desktop-autofill" aria-label={`Suggestions Clave pour ${suggestion.app}`} aria-busy={busy}
       onKeyDown={(event) => { if (event.key === 'Escape') dismiss() }}>
       <header className="desktop-autofill-header">
-        <ShieldCheck size={18} />
+        <img src="/clave.svg" width="18" height="18" alt="" />
         <strong>Clave</strong>
         <span className="desktop-autofill-title" title={suggestion.app}>{suggestion.app}</span>
         <span className="desktop-autofill-field"><FieldIcon size={13} />{field}</span>

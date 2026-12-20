@@ -16,7 +16,6 @@
 body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink); font: 15px/1.5 "Geist Sans", system-ui, -apple-system, "Segoe UI", sans-serif; }
 .shell { width: 100%; max-width: 480px; min-height: 100vh; margin: 0 auto; padding: 32px 16px; display: grid; align-content: center; gap: 18px; }
 .brand { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0; color: var(--ink); font-weight: 700; }
-.brand-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-size: 14px; }
 .card { padding: 30px 26px 26px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); box-shadow: var(--shadow); text-align: center; }
 .card section { display: grid; justify-items: center; gap: 12px; }
 .badge { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 50%; background: var(--soft); color: var(--accent); }

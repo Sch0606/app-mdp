@@ -1,6 +1,6 @@
 import { MIN_NEW_PASSWORD_LENGTH, validNewPassword } from '../../lib/security.js'
 import { motion, useReducedMotion } from 'motion/react'
-import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy, ShieldCheck } from '../ui/icons.js'
+import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy } from '../ui/icons.js'
 import { useState } from 'react'
 import { BiometricScanner } from './BiometricScanner.jsx'
 import { AuroraBackdrop, Beam } from '../ui/index.js'
@@ -10,7 +10,7 @@ import { biometryMethodLabel } from '../../lib/biometry.js'
 function AuthBrand() {
   return (
     <div className="auth-brand">
-      <span className="auth-brand-mark" aria-hidden="true"><ShieldCheck size={20} strokeWidth={2} /></span>
+      <img className="auth-brand-mark" src="/clave.svg" alt="" />
       <span><strong>Clave</strong><small>Coffre chiffré local</small></span>
     </div>
   )

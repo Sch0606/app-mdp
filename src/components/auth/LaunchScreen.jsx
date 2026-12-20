@@ -1,5 +1,4 @@
 import { motion, useReducedMotion } from 'motion/react'
-import { ShieldCheck } from '../ui/icons.js'
 import { motionProps } from '../../motion/presets.js'
 import { DecryptedText, ShinyText } from '../ui/index.js'
 
@@ -14,9 +13,7 @@ export function LaunchScreen() {
       aria-label="Ouverture de Clave"
       {...motionProps(reduced)}
     >
-      <div className="launch-emblem" aria-hidden="true">
-        <ShieldCheck size={28} strokeWidth={1.8} />
-      </div>
+      <img className="launch-emblem" src="/clave.svg" alt="" />
       <strong>
         {reduced ? 'Clave' : <DecryptedText text="Clave" animateOn="view" sequential speed={45} useOriginalCharsOnly={false} encryptedClassName="launch-cipher" />}
       </strong>

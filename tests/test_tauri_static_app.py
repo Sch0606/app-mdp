@@ -69,6 +69,14 @@ class TauriReactAppTest(unittest.TestCase):
         self.assertEqual(capability["windows"], ["desktop-autofill"])
         self.assertEqual(set(capability["permissions"]), {"suggestions-bureau", "core:event:allow-listen", "core:event:allow-unlisten"})
 
+    def test_clave_brand_comes_from_website(self):
+        svg = Path("website/assets/clave.svg").read_text(encoding="utf-8")
+        self.assertEqual(Path("src/public/clave.svg").read_text(encoding="utf-8"), svg)
+        self.assertEqual(Path("src-tauri/icons/icon.png").read_bytes(), Path("website/assets/icon.png").read_bytes())
+        mark = next(line.strip() for line in svg.splitlines() if "<path " in line)
+        for path in ["browser-extension/content-script.js", "share-server/public/viewer.html"]:
+            self.assertIn(mark, Path(path).read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
