@@ -42,6 +42,7 @@ export function installDemoTauri({ locked = false } = {}) {
         return true
       case 'biometrie_status': return { isAvailable: true, isEnabled: biometric, biometryType: 'WindowsHello', error: null }
       case 'charger': return structuredClone(vault)
+      case 'domaines_2fa': return ['github.com']
       case 'unlock':
       case 'deverrouiller_biometrie':
         await new Promise((resolve) => setTimeout(resolve, 1800))

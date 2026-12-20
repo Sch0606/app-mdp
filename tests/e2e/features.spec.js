@@ -15,6 +15,14 @@ async function installTauri(page, options = {}) {
     if (options.duplicates) {
       vault.Travail = [{ plateforme: 'GitLab', email: 'Dev@example.fr', mdp: 'ancien', site: 'www.gitlab.com', notes: 'Import Edge', totp_secret: 'JBSWY3DPEHPK3PXP', tags: [], favorite: false, created_at: 1, updated_at: 1_000_000 }]
     }
+    if (options.manyPairs) {
+      vault.Perso = Array.from({ length: 6 }, (_, index) => ({
+        ...vault.Perso[0], plateforme: `Compte ${index + 1}`, email: `compte${index + 1}@example.fr`,
+      }))
+      vault.Travail = vault.Perso.map(entry => ({ ...entry, mdp: 'Autre-exemple-42', updated_at: 1_000_000 }))
+    }
+    if (options.clean) vault.Perso = [{ ...vault.Perso[1], updated_at: Math.floor(Date.now() / 1000) }]
+    if (options.empty) vault.Perso = []
     let auth = { configured: options.configured ?? true, unlocked: options.unlocked ?? true, recovery_configured: options.recovery ?? true }
     let systemLock = { supported: true, onSessionLock: true, onSleep: true }
     const listeners = new Map()
@@ -55,6 +63,7 @@ async function installTauri(page, options = {}) {
           auth = { ...auth, unlocked: false }
           options.biometry = false
           return !options.cleanupFailure
+        case 'domaines_2fa': return options.directory ?? ['github.com']
         case 'verifier_fuites':
           if (options.partial && args.mode === 'cache') {
             const checkedAt = Math.floor(Date.now() / 1000)
@@ -126,6 +135,60 @@ test('ajoute des étiquettes, les affiche et filtre par étiquette', async ({ pa
 
   await page.locator('#search-input').fill('#trav')
   await expect(page.locator('.entry-summary strong')).toHaveText(['GitLab'])
+})
+
+test('Santé permet de parcourir chaque liste et de corriger un accès après le cinquième', async ({ page }) => {
+  await installTauri(page, { manyPairs: true })
+  await page.getByRole('tab', { name: 'Santé' }).click()
+  const duplicates = page.locator('#duplicate-card')
+  const weak = page.locator('.health-card').filter({ hasText: 'Mots de passe faibles' })
+  await expect(duplicates.locator('header strong')).toHaveText('6')
+  await expect(duplicates.getByRole('button', { name: 'Comparer' })).toHaveCount(5)
+  await expect(weak.getByRole('button', { name: /Corriger/ })).toHaveCount(5)
+  await duplicates.getByRole('button', { name: /1 autre paire/ }).press('Enter')
+  await expect(duplicates.getByRole('button', { name: 'Comparer' })).toBeFocused()
+  await duplicates.getByRole('button', { name: 'Comparer' }).click()
+  await expect(duplicates.getByRole('table')).toContainText('compte6@example.fr')
+  await duplicates.getByRole('button', { name: /Précédentes/ }).click()
+  await expect(duplicates).toContainText('Compte 1')
+  await duplicates.getByRole('button', { name: /1 autre paire/ }).click()
+  await duplicates.getByRole('button', { name: 'Ce ne sont pas des doublons' }).click()
+  await expect(duplicates.locator('header strong')).toHaveText('5')
+  await expect(duplicates.getByRole('button', { name: 'Comparer' })).toHaveCount(5)
+  await expect(duplicates.getByRole('button', { name: /Précédentes/ })).toHaveCount(0)
+  await expect(weak.locator('header strong')).toHaveText('6')
+  await weak.getByRole('button', { name: /1 autre entrée/ }).press('Enter')
+  await expect(weak.getByRole('button', { name: /Changer sur le site.*Compte 6/ })).toBeVisible()
+  await expect(weak.getByRole('button', { name: /Compte 6.*Corriger/ })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#plateforme')).toHaveValue('Compte 6')
+})
+
+test('Santé ignore les contrôles sans objet pour un coffre vide', async ({ page }) => {
+  await installTauri(page, { empty: true })
+  await page.getByRole('tab', { name: 'Santé' }).click()
+  await expect(page.getByText('Aucun mot de passe à vérifier.')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Santé du coffre' })).toContainText('Aucune action urgente')
+  expect(await page.evaluate(() => window.__calls.filter(({ command }) => ['verifier_fuites', 'domaines_2fa'].includes(command)))).toEqual([])
+})
+
+test('Santé distingue une vérification manquante d’un bilan sans alerte', async ({ page }) => {
+  await installTauri(page, { clean: true })
+  await page.getByRole('tab', { name: 'Santé' }).click()
+  const summary = page.getByRole('region', { name: 'Santé du coffre' })
+  await expect(summary).toContainText('Fuites non vérifiées')
+  await page.getByRole('button', { name: 'Vérifier les fuites' }).click()
+  await expect(summary).toContainText('Aucune action urgente')
+})
+
+test('Santé ne présente pas un annuaire 2FA vide comme un résultat négatif', async ({ page }) => {
+  await installTauri(page, { clean: true, directory: [] })
+  await page.getByRole('tab', { name: 'Santé' }).click()
+  const card = page.locator('.health-card').filter({ hasText: 'Double vérification non activée' })
+  await expect(card).toContainText('Aucune recommandation sans l’annuaire 2FA.')
+  await expect(card.locator('header strong')).toHaveText('–')
+  await page.getByRole('button', { name: 'Vérifier les fuites' }).click()
+  await expect(page.getByRole('region', { name: 'Santé du coffre' })).toContainText('Bilan partiel')
 })
 
 test('réutilise les résultats de fuite en revenant dans Santé, sans requête réseau automatique', async ({ page }) => {

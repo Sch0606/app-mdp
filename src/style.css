@@ -798,7 +798,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
 .health-entry-list { display: grid; gap: 6px; margin-top: 14px; }
 .health-entry { display: flex; gap: 6px; min-width: 0; }
 .health-entry > button:first-child { flex: 1; min-width: 0; }
-.health-entry-list button:not(.secondary-button) {
+.health-entry-list .health-entry > button {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -813,7 +813,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
   cursor: pointer;
   transition: border-color 120ms var(--ease-out), background-color 120ms var(--ease-out);
 }
-.health-entry-list button:not(.secondary-button):hover { border-color: var(--border-strong); background: var(--surface-2); }
+.health-entry-list .health-entry > button:hover { border-color: var(--border-strong); background: var(--surface-2); }
 .health-entry-list .health-change-site { flex: none; gap: 6px; justify-content: center; }
 .health-change-site svg { color: var(--accent-text); }
 .health-entry-list span { min-width: 0; display: grid; gap: 1px; }
@@ -822,6 +822,9 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
 .health-entry-list small, .health-entry-list > small { color: var(--text-2); font-size: 12px; }
 .health-entry-list em { flex: 0 0 auto; color: var(--accent-text); font-size: 12px; font-style: normal; font-weight: 600; }
 .health-empty { margin-top: 14px !important; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface-2); }
+.health-pages { display: flex; gap: 12px; }
+.health-pages button { padding: 0; border: 0; background: transparent; cursor: pointer; }
+.health-pages button:hover, .health-pages button:focus-visible { text-decoration: underline; }
 
 .duplicate-card { grid-column: 1 / -1; }
 .duplicate-list { display: grid; gap: 8px; margin-top: 14px; }
