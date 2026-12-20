@@ -731,7 +731,7 @@ test('un aperçu 2FA refusé attend une demande explicite sans relancer de dialo
   expect(await requests()).toHaveLength(1)
 })
 
-test('le passage au dialogue natif préserve la demande en cours', async ({ page }) => {
+test('la perte de focus annule aussi une révélation en cours', async ({ page }) => {
   await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
   await page.evaluate(() => {
     const core = window.__TAURI__.core
@@ -742,7 +742,8 @@ test('le passage au dialogue natif préserve la demande en cours', async ({ page
     }
   })
   await page.locator('#detail-reveal').click()
-  await expect(page.locator('.detail-secret')).toHaveText('Secret-123!')
+  await expect(page.locator('.detail-secret')).not.toHaveText('Secret-123!')
+  await expect(page.locator('#detail-reveal')).toHaveAccessibleName('Afficher le mot de passe')
 })
 
 test('une révélation en vol reste invisible après le verrouillage', async ({ page }) => {

@@ -349,7 +349,7 @@ export function App() {
   }
 
   async function closeNativeSession(session) {
-    // Réessayer tant que cette session attend la confirmation native.
+    // Réessayer tant que Rust n’a pas confirmé le verrouillage de cette session.
     while (isCurrentSession(session)) {
       try {
         const status = await tauri.invoke('lock')
@@ -792,7 +792,7 @@ export function App() {
           break
         }
         case 'confirm-recovery-kit': {
-          const removed = await tauri.invoke('confirmer_cle_recuperation')
+          const removed = await tauri.invoke('confirmer_cle_recuperation', { id: recoveryKit.id })
           if (!isCurrentSession(session)) return
           setRecoveryAvailable(true)
           await finishRotation(session, removed, 'Kit activé. L’ancienne clé ne fonctionne plus.')

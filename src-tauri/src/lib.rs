@@ -1,6 +1,5 @@
 mod autofill;
 mod authorization;
-mod native_prompt;
 use authorization::{Action, Stamp};
 #[cfg(any(target_os = "macos", test))]
 mod biometry_errors;
@@ -209,23 +208,33 @@ impl AppState {
     }
 }
 
-/// Déverrouille avec la valeur lue dans le trousseau biométrique : la clé du coffre,
-/// ou le mot de passe maître pour un enrôlement antérieur à cette version.
-async fn unlock_from_biometry(
+/// Ne pas solliciter le système si le résultat serait refusé d’emblée.
+fn unlock_from_biometry(
     state: &AppState,
     epoch: u64,
-    secret: String,
+    request: impl FnOnce() -> Result<String, String>,
 ) -> Result<AuthStatus, String> {
-    let state = state.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let secret = zeroize::Zeroizing::new(secret);
-        state.verify(epoch, false, |store| {
-            store.unlock_biometric(&secret)?;
-            Ok(store.prepare_open())
-        })
+    state.unlock_guard
+        .lock()
+        .map_err(|_| "Le coffre est indisponible.")?
+        .check(std::time::Instant::now())?;
+    {
+        let store = state
+            .store
+            .lock()
+            .map_err(|_| "Le coffre est indisponible.")?;
+        if store.lock_epoch() != epoch || store.has_session_key() {
+            return Err("La session a changé. Vérifiez l’état du coffre.".into());
+        }
+        if store.biometric_enrollment().map_err(|e| e.to_string())? == Some(false) {
+            return Err("Le déverrouillage rapide est désactivé.".into());
+        }
+    }
+    let secret = zeroize::Zeroizing::new(request()?);
+    state.verify(epoch, false, |store| {
+        store.unlock_biometric(&secret)?;
+        Ok(store.prepare_open())
     })
-    .await
-    .map_err(|_| "L’authentification biométrique a été interrompue.".to_string())?
 }
 
 #[tauri::command]
@@ -398,19 +407,6 @@ fn biometry_type_label(status: &BiometryStatus) -> String {
     format!("{:?}", status.biometry_type)
 }
 
-/// Les invites Windows Hello bloquent jusqu'à la réponse de l'utilisateur : elles ne
-/// doivent pas tourner sur le thread principal, sinon la fenêtre se fige.
-#[cfg(not(target_os = "macos"))]
-async fn run_biometry<T, F>(task: F) -> Result<T, String>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, String> + Send + 'static,
-{
-    tauri::async_runtime::spawn_blocking(task)
-        .await
-        .map_err(|_| "L’authentification biométrique a été interrompue.".to_string())?
-}
-
 #[cfg(not(target_os = "macos"))]
 fn map_biometry_status(app: &AppHandle) -> Result<BiometryUiStatus, String> {
     let status = app.biometry().status().map_err(|error| error.to_string())?;
@@ -482,7 +478,7 @@ async fn lifecycle<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = ACTIVE
             .try_lock()
-            .map_err(|_| "Une modification des clés est déjà en cours.")?;
+            .map_err(|_| "Une authentification ou une modification des clés est déjà en cours.")?;
         task()
     })
     .await
@@ -592,35 +588,35 @@ async fn desactiver_biometrie(
 }
 
 #[tauri::command]
-#[cfg(not(target_os = "macos"))]
 async fn deverrouiller_biometrie(
-    app: AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<AuthStatus, String> {
+    main_only(window.label())?;
     let epoch = state.epoch()?;
-    let data = run_biometry(move || {
-        app.biometry()
-            .get_data(GetDataOptions {
-                domain: BIOMETRY_DOMAIN.to_string(),
-                name: BIOMETRY_MASTER_PASSWORD_NAME.to_string(),
-                reason: "Deverrouiller Clave".to_string(),
-                cancel_title: Some("Annuler".to_string()),
-            })
-            .map_err(|error| error.to_string())
+    let state = state.inner().clone();
+    lifecycle(move || {
+        unlock_from_biometry(&state, epoch, || {
+            if !window.is_visible().unwrap_or(false) {
+                return Err("Ouvrez Clave pour déverrouiller le coffre.".into());
+            }
+            #[cfg(target_os = "macos")]
+            return macos_biometry::load_password();
+            #[cfg(not(target_os = "macos"))]
+            window
+                .app_handle()
+                .biometry()
+                .get_data(GetDataOptions {
+                    domain: BIOMETRY_DOMAIN.to_string(),
+                    name: BIOMETRY_MASTER_PASSWORD_NAME.to_string(),
+                    reason: "Déverrouiller Clave".to_string(),
+                    cancel_title: Some("Annuler".to_string()),
+                })
+                .map(|data| data.data)
+                .map_err(|error| error.to_string())
+        })
     })
-    .await?;
-
-    unlock_from_biometry(&state, epoch, data.data).await
-}
-
-#[tauri::command]
-#[cfg(target_os = "macos")]
-async fn deverrouiller_biometrie(state: State<'_, AppState>) -> Result<AuthStatus, String> {
-    let epoch = state.epoch()?;
-    let password = tauri::async_runtime::spawn_blocking(macos_biometry::load_password)
-        .await
-        .map_err(|_| "L’authentification Touch ID a été interrompue.".to_string())??;
-    unlock_from_biometry(&state, epoch, password).await
+    .await
 }
 
 #[derive(serde::Serialize)]
@@ -655,26 +651,16 @@ async fn creer_cle_recuperation(
 ) -> Result<String, String> {
     let mut password = zeroize::Zeroizing::new(password);
     let stamp = state.approve(&window, Action::Recovery).await?;
+    let downloads = window.path().download_dir()
+        .map_err(|_| "Le dossier Téléchargements est introuvable.")?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let code =
-            zeroize::Zeroizing::new(state.verify_at(stamp.epoch, true, Some(stamp), |store| {
-                store.create_recovery_key(std::mem::take(&mut *password))
-            })?);
-        let path = rfd::FileDialog::new()
-            .set_parent(&window)
-            .set_title("Enregistrer le kit provisoire dans un nouveau fichier local")
-            .add_filter("PDF", &["pdf"])
-            .set_file_name("clave-kit-provisoire.pdf")
-            .save_file();
-        let mut store = state.active_session(stamp.epoch)?;
-        let result = path
-            .ok_or_else(|| "Enregistrement annulé. Le kit actif reste inchangé.".to_string())
-            .and_then(|path| store.save_kit_pdf(&path, &code).map_err(|e| e.to_string()));
-        if result.is_err() {
-            store.cancel_kit();
-        }
-        result
+        state.verify_at(stamp.epoch, true, Some(stamp), |store| {
+            let code = zeroize::Zeroizing::new(
+                store.create_recovery_key(std::mem::take(&mut *password))?,
+            );
+            store.download_kit_pdf(&downloads, &code)
+        })
     })
     .await
     .map_err(|_| "Enregistrement interrompu. Aucun nouveau kit activé.".to_string())?
@@ -695,34 +681,15 @@ async fn confirmer_cle_recuperation(
     window: tauri::WebviewWindow,
     app: AppHandle,
     state: State<'_, AppState>,
+    id: String,
 ) -> Result<bool, String> {
-    main_only(window.label())?;
-    let epoch = state.epoch()?;
-    state.require_open()?;
-    let picker = window.clone();
-    let check = state.inner().clone();
-    let (path, id) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
-        let path = rfd::FileDialog::new()
-            .set_parent(&picker)
-            .set_title("Relire le PDF provisoire enregistré")
-            .add_filter("PDF", &["pdf"])
-            .pick_file()
-            .ok_or("Vérification annulée. Le kit actif reste inchangé.")?;
-        let id = check
-            .active_session(epoch)?
-            .verify_kit_pdf(&path)
-            .map_err(|e| e.to_string())?;
-        Ok((path, id))
-    })
-    .await
-    .map_err(|_| "Vérification interrompue.")??;
     let stamp = state
         .approve(&window, Action::ConfirmRecovery(id.clone()))
         .await?;
     let state = state.inner().clone();
     lifecycle(move || {
-        state.verify_at(epoch, true, Some(stamp), |store| {
-            store.activate_kit_pdf(&path, &id)?;
+        state.verify_at(stamp.epoch, true, Some(stamp), |store| {
+            store.activate_kit_pdf(&id)?;
             secure_clipboard::expire_current(&app);
             Ok(())
         })?;
@@ -838,6 +805,12 @@ async fn definir_protection_ecran(
     state: State<'_, ScreenProtectionRuntime>,
     enabled: bool,
 ) -> Result<ScreenProtectionStatus, String> {
+    main_only(window.label())?;
+    session.require_open()?;
+    let status = state.status();
+    if !status.supported || status.enabled == enabled {
+        return Ok(status);
+    }
     let stamp = session.approve(&window, Action::Screen(enabled)).await?;
     // L’application du réglage peut solliciter le thread principal de Tauri.
     stamp.recheck(&session)?;
@@ -907,15 +880,20 @@ async fn definir_verrouillage_systeme(
     on_session_lock: bool,
     on_sleep: bool,
 ) -> Result<SystemLockStatus, String> {
+    main_only(window.label())?;
+    session.require_open()?;
+    let status = state.status()?;
+    let current = status.config;
+    let next = SystemLockConfig { on_session_lock, on_sleep };
+    if !status.supported || next == current {
+        return Ok(status);
+    }
     let stamp = session
-        .approve(&window, Action::System(on_session_lock, on_sleep))
+        .approve(&window, Action::System { current, next })
         .await?;
     let store = session.active_session(stamp.epoch)?;
     stamp.check(&session, &store)?;
-    state.set_config(SystemLockConfig {
-        on_session_lock,
-        on_sleep,
-    })
+    state.set_config(current, next)
 }
 
 #[tauri::command]
@@ -2215,6 +2193,26 @@ mod tests {
             });
         }
         assert!(state.verify(next, false, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn biometric_prompt_is_skipped_for_open_expired_or_throttled_requests() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let mut store = PasswordStore::new(p.join("vault"), p.join("key"), p.join("auth"));
+        store.setup_master_password("exemple local de test".into()).unwrap();
+        let state = AppState {
+            store: Arc::new(Mutex::new(store)),
+            unlock_guard: Default::default(),
+            gate: Default::default(),
+        };
+        let epoch = state.epoch().unwrap();
+        assert!(unlock_from_biometry(&state, epoch, || panic!()).is_err());
+        state.store.lock().unwrap().lock();
+        assert!(unlock_from_biometry(&state, epoch, || panic!()).is_err());
+        state.unlock_guard.lock().unwrap().retry_after = Some(std::time::Instant::now() + MAX_UNLOCK_DELAY);
+        assert!(unlock_from_biometry(&state, state.epoch().unwrap(), || panic!()).is_err());
     }
 
     #[test]

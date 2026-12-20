@@ -86,6 +86,16 @@ class TauriReactAppTest(unittest.TestCase):
         self.assertEqual(extension["host_permissions"], ["http://127.0.0.1:32191/*"])
         self.assertEqual(extension["content_scripts"][0]["matches"], ["https://*/*"])
 
+    def test_no_spurious_native_popups(self):
+        source = Path("src-tauri/src")
+        for path in source.rglob("*.rs"):
+            code = path.read_text(encoding="utf-8")
+            for popup in ["MessageBoxW(", "NSAlert::", "MessageDialog::", "native_prompt::"]:
+                self.assertNotIn(popup, code, str(path))
+        main = (source / "lib.rs").read_text(encoding="utf-8")
+        self.assertEqual(main.count("rfd::FileDialog::new()"), 1)
+        self.assertIn("dialog.pick_file()", main.split("async fn previsualiser_import(", 1)[1].split("#[tauri::command]", 1)[0])
+
     def test_clave_brand_comes_from_website(self):
         svg = Path("website/assets/clave.svg").read_text(encoding="utf-8")
         self.assertEqual(Path("src/public/clave.svg").read_text(encoding="utf-8"), svg)

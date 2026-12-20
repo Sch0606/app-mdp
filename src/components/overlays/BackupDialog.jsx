@@ -26,7 +26,7 @@ export function BackupDialog({ state, onClose, onConfirm }) {
       open={Boolean(state)}
       title={exportMode ? 'Créer une sauvegarde' : 'Importer une sauvegarde'}
       labelledBy="backup-title"
-      description={exportMode ? `Choisissez un mot de passe unique d’au moins ${MIN_NEW_PASSWORD_LENGTH} caractères. Il vous sera demandé pour restaurer la sauvegarde.` : 'Saisissez le mot de passe de cet export, distinct de la clé du kit. Après vérification, confirmez la fusion dans la fenêtre du système. Les accès existants sont conservés. Une ancienne copie peut réintroduire des accès supprimés.'}
+      description={exportMode ? `Choisissez un mot de passe unique d’au moins ${MIN_NEW_PASSWORD_LENGTH} caractères. Il vous sera demandé pour restaurer la sauvegarde.` : 'Saisissez le mot de passe de cet export, distinct de la clé du kit. L’import conserve les accès existants. Une ancienne copie peut réintroduire des accès supprimés.'}
       onClose={onClose}
       actions={<><button className="secondary-button" id="cancel-backup" type="button" onClick={onClose}>Annuler</button><button className="primary-button" id="confirm-backup" type="button" disabled={!passwordValid || busy} onClick={confirm}>{busy ? 'Traitement…' : exportMode ? 'Exporter' : 'Importer'}</button></>}
     >

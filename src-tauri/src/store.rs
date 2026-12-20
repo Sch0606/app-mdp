@@ -375,7 +375,7 @@ pub enum StoreError {
     KitRequired,
     #[error("Le PDF ne correspond pas au fichier provisoire enregistré. Le kit actif reste inchangé.")]
     InvalidKitFile,
-    #[error("Impossible d’enregistrer ce kit. Choisissez un nouveau nom de fichier. Le kit actif reste inchangé.")]
+    #[error("Impossible d’enregistrer ce kit dans Téléchargements. Le kit actif reste inchangé.")]
     KitSave,
     #[error("Les données du coffre sont absentes. Restaurez les fichiers correspondants avant de récupérer le coffre.")]
     MissingData,

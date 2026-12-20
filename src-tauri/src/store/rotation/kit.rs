@@ -27,8 +27,8 @@ BT /F1 12 Tf 48 620 Td (Conservez votre ancien kit tant que Clave ne confirme pa
 BT /F2 14 Tf 48 588 Td (Num\351ro du kit   {id}) Tj ET
 {PREFIX_CODE}{code}) Tj ET
 BT /F1 16 Tf 48 490 Td (V\351rifier et activer) Tj ET
-BT /F1 12 Tf 48 461 Td (1. Dans Clave, s\351lectionnez ce PDF original pour le faire relire.) Tj ET
-BT /F1 12 Tf 48 438 Td (2. Confirmez son activation dans la fen\352tre du syst\350me.) Tj ET
+BT /F1 12 Tf 48 461 Td (1. Laissez ce PDF dans les t\351l\351chargements jusqu'\340 l'activation.) Tj ET
+BT /F1 12 Tf 48 438 Td (2. Dans Clave, choisissez V\351rifier le PDF et activer.) Tj ET
 BT /F1 12 Tf 48 415 Td (3. Comparez le num\351ro ci-dessus au kit actif indiqu\351 dans Clave.) Tj ET
 BT /F1 12 Tf 48 392 Td (Si les num\351ros diff\350rent, ce document ne doit pas servir de kit actif.) Tj ET
 BT /F1 16 Tf 48 331 Td (Retrouver votre coffre) Tj ET
@@ -85,6 +85,19 @@ fn read_pdf(path: &Path) -> Result<Zeroizing<String>, StoreError> {
 }
 
 impl PasswordStore {
+    pub(crate) fn download_kit_pdf(
+        &mut self,
+        downloads: &Path,
+        code: &str,
+    ) -> Result<String, StoreError> {
+        let path = downloads.join(format!("kit-de-secours-{}.pdf", identifier(code)));
+        let result = self.save_kit_pdf(&path, code);
+        if result.is_err() {
+            self.cancel_kit();
+        }
+        result
+    }
+
     pub(crate) fn save_kit_pdf(&mut self, path: &Path, code: &str) -> Result<String, StoreError> {
         let pending = self
             .pending_kit
@@ -104,7 +117,7 @@ impl PasswordStore {
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
         file.write_all(bytes.as_bytes())?;
         file.as_file().sync_all()?;
-        // Ne jamais écraser l’ancien PDF, même si le sélecteur le propose.
+        // Ne jamais écraser un fichier existant.
         let saved = file
             .persist_noclobber(path)
             .map_err(|_| StoreError::KitSave)?;
@@ -153,11 +166,13 @@ impl PasswordStore {
         Ok(identifier(code))
     }
 
-    pub(crate) fn activate_kit_pdf(
-        &mut self,
-        path: &Path,
-        expected: &str,
-    ) -> Result<(), StoreError> {
+    pub(crate) fn activate_kit_pdf(&mut self, expected: &str) -> Result<(), StoreError> {
+        // Le chemin reste dans Rust. Une ancienne fiche ne peut pas activer un autre kit.
+        let path = self
+            .pending_kit
+            .as_ref()
+            .and_then(|kit| kit.saved.as_deref())
+            .ok_or(StoreError::InvalidRotation)?;
         if self.verify_kit_pdf(path)? != expected {
             return Err(StoreError::InvalidKitFile);
         }
@@ -174,6 +189,6 @@ impl PasswordStore {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("test.pdf");
         let id = self.save_kit_pdf(&path, code)?;
-        self.activate_kit_pdf(&path, &id)
+        self.activate_kit_pdf(&id)
     }
 }

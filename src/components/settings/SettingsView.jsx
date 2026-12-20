@@ -175,12 +175,13 @@ export function SettingsView({ initialSection = 'security', preferences, darkMod
                         <strong id="recovery-kit-status">{recoveryConfigured ? 'Clé de récupération active' : 'Aucune clé de récupération'}</strong>
                         {kitStatus?.id && <small>Numéro actif · {kitStatus.id}</small>}
                         {kitStatus?.warning && <small role="alert">{kitStatus.warning}</small>}
-                        <small>{recoveryConfigured ? 'L’ancien kit reste actif jusqu’à la vérification du nouveau PDF et à la confirmation. Choisissez un nouveau fichier local, hors synchronisation.' : 'Sans elle, si vous oubliez votre mot de passe maître, vos accès sont perdus.'}</small>
+                        <small>{recoveryConfigured ? 'L’ancien kit reste actif jusqu’à l’activation du nouveau.' : 'Sans elle, si vous oubliez votre mot de passe maître, vos accès sont perdus.'}</small>
+                        <small>Le PDF contient votre clé secrète. Vérifiez que le dossier Téléchargements est privé et non synchronisé avant de continuer.</small>
                       </span>
                     </div>
                     <label className="settings-field"><span>Mot de passe maître</span><input id="recovery-kit-password" type="password" value={recoveryPassword} onChange={(event) => setRecoveryPassword(event.target.value)} autoComplete="current-password" /></label>
                     <button className={recoveryConfigured ? 'secondary-button' : 'primary-button'} id="create-recovery-kit" type="submit" disabled={!recoveryPassword}>
-                      {recoveryConfigured ? 'Créer un nouveau kit' : 'Créer le kit de secours'}
+                      {recoveryConfigured ? 'Télécharger un nouveau kit' : 'Télécharger le kit de secours'}
                     </button>
                   </form>
 

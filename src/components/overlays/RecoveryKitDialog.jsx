@@ -41,7 +41,7 @@ export function RecoveryKitDialog({ kit, onCopy, onFeedback, onClose, onActivate
       labelledBy="recovery-kit-title"
       description={kit?.mode === 'setup'
         ? 'Votre coffre est créé. Conservez cette clé : c’est le seul moyen de l’ouvrir si vous oubliez le mot de passe maître.'
-        : 'PDF provisoire enregistré. L’ancien reste actif jusqu’à la confirmation native. Sélectionnez à nouveau le fichier original dans les cinq minutes suivant sa création. Clave vérifiera sa clé avant de vous proposer l’activation.'}
+        : 'PDF provisoire enregistré dans Téléchargements. L’ancien reste actif jusqu’à l’activation. Laissez le fichier en place et activez le kit dans les cinq minutes. Clave vérifiera automatiquement le PDF.'}
       dismissible={false}
       onClose={onClose}
       actions={pending ? <>
@@ -51,8 +51,8 @@ export function RecoveryKitDialog({ kit, onCopy, onFeedback, onClose, onActivate
     >
       <div className="recovery-kit">
         {pending ? <>
-          <strong id="pending-kit-id">Kit provisoire {kit.id}</strong>
-          <p>Gardez les deux kits jusqu’à confirmation du numéro actif. La vérification ne garantit pas la conservation future du fichier.</p>
+          <strong id="pending-kit-id">kit-de-secours-{kit.id}.pdf</strong>
+          <p>Gardez les deux kits jusqu’à confirmation du numéro actif. Rangez ensuite le nouveau kit en lieu sûr et retirez le PDF de Téléchargements.</p>
           <p>L’activation verrouille le coffre au format v5, désactive le déverrouillage rapide et impose de réassocier l’extension.</p>
         </> : <>
         <code id="recovery-key-value" aria-label="Clé de récupération">

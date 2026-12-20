@@ -95,8 +95,12 @@ impl SystemLockRuntime {
         })
     }
 
-    pub fn set_config(&self, config: SystemLockConfig) -> Result<SystemLockStatus, String> {
+    pub fn set_config(&self, expected: SystemLockConfig, config: SystemLockConfig) -> Result<SystemLockStatus, String> {
         let mut current = self.config.lock().map_err(|_| "Réglage indisponible.")?;
+        // Une autre demande a pu activer une protection pendant l’autorisation.
+        if *current != expected {
+            return Err("Le verrouillage a changé entre-temps. Vérifiez les réglages.".into());
+        }
         if let Some(parent) = self.config_path.parent() {
             fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
@@ -390,12 +394,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (runtime, store) = runtime(dir.path());
         runtime
-            .set_config(SystemLockConfig {
+            .set_config(SystemLockConfig::default(), SystemLockConfig {
                 on_session_lock: false,
                 on_sleep: true,
             })
             .unwrap();
 
+        assert!(runtime.set_config(SystemLockConfig::default(), SystemLockConfig {
+            on_session_lock: true,
+            on_sleep: false,
+        }).is_err());
+        assert!(runtime.status().unwrap().config.on_sleep);
         assert!(!runtime.handle(LockReason::SessionLock));
         assert!(store.lock().unwrap().auth_status().unlocked);
 

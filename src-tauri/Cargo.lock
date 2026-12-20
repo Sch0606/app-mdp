@@ -737,7 +737,6 @@ dependencies = [
  "clipboard-win",
  "csv",
  "data-encoding",
- "gtk",
  "hkdf",
  "hmac",
  "objc2",

@@ -10,24 +10,19 @@ export function useSecretField(command, entry) {
   const [field, setField] = useState(null)
   const [error, setError] = useState('')
   const version = useRef(0)
-  const pending = useRef(false)
-  const [loading, setLoading] = useState(false)
+  const [pending, setPending] = useState(false)
   const value = field && field.reference === entry?.reference && remaining(field.start) > 0
     ? field.value : null
 
   useLayoutEffect(() => {
     hide()
-    // Un dialogue système prend le focus pendant la demande. Les valeurs
-    // déjà visibles restent masquées immédiatement, même dans ce cas.
-    const conceal = () => { if (!pending.current) hide() }
     const visibility = () => { if (document.hidden) hide() }
-    window.addEventListener('blur', conceal)
+    window.addEventListener('blur', hide)
     window.addEventListener('pagehide', hide)
     document.addEventListener('visibilitychange', visibility)
     return () => {
       version.current += 1
-      pending.current = false
-      window.removeEventListener('blur', conceal)
+      window.removeEventListener('blur', hide)
       window.removeEventListener('pagehide', hide)
       document.removeEventListener('visibilitychange', visibility)
     }
@@ -41,19 +36,17 @@ export function useSecretField(command, entry) {
   }, [field])
 
   function hide() {
-    setLoading(false)
-    pending.current = false
+    setPending(false)
     version.current += 1
     setField(null)
     setError('')
   }
 
   async function toggle() {
-    if (value !== null || pending.current) return hide()
+    if (value !== null || pending) return hide()
     if (document.hidden) return
     const start = { wall: Date.now(), monotonic: performance.now() }
-    pending.current = true
-    setLoading(true)
+    setPending(true)
     const request = ++version.current
     setError('')
     try {
@@ -63,12 +56,9 @@ export function useSecretField(command, entry) {
     } catch (cause) {
       if (request === version.current) setError(typeof cause === 'string' ? cause : 'Accès indisponible. Sélectionnez-le de nouveau.')
     } finally {
-      if (request === version.current) {
-        pending.current = false
-        setLoading(false)
-      }
+      if (request === version.current) setPending(false)
     }
   }
 
-  return { value, hide, toggle, pending: loading, error }
+  return { value, hide, toggle, pending, error }
 }

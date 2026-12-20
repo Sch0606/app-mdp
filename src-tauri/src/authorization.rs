@@ -1,5 +1,5 @@
-//! La décision reste dans le futur Rust de l’appel initial. Aucune commande ne délivre de jeton.
-use super::{main_only, native_prompt, selected, share, AppState, PasswordStore, Target};
+//! Contrôles locaux liés à l’appel en cours. Aucun jeton n’est envoyé à l’interface.
+use super::{main_only, selected, share, AppState, PasswordStore, SystemLockConfig, Target};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
@@ -8,9 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use tauri::WebviewWindow;
 
 const INVALID: &str = "Autorisation expirée ou révoquée. Recommencez l’opération.";
-const BUSY: &str = "Une confirmation est déjà en cours. Réessayez ensuite.";
 const TIMEOUT: Duration = Duration::from_secs(30);
-const AFTER_REFUSAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Action {
@@ -33,155 +31,23 @@ pub(super) enum Action {
     Desktop(bool),
     Extension(bool),
     Screen(bool),
-    System(bool, bool),
-}
-
-fn choice(on: bool) -> &'static str {
-    if on {
-        "activer"
-    } else {
-        "désactiver"
-    }
-}
-fn yes(on: bool) -> &'static str {
-    if on {
-        "oui"
-    } else {
-        "non"
-    }
-}
-
-// Les libellés de coffre sont des données non fiables, jamais des instructions.
-fn label(value: &str) -> String {
-    let mut chars = value.chars().map(|c| match c {
-        '\u{061c}'
-        | '\u{200b}'..='\u{200f}'
-        | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}'
-        | '«'
-        | '»' => '�',
-        c if c.is_control() => '�',
-        c => c,
-    });
-    let mut out: String = chars.by_ref().take(64).collect();
-    if chars.next().is_some() {
-        out.push('…');
-    }
-    out
-}
-
-impl Action {
-    fn description(&self) -> String {
-        match self {
-            Self::Password => "Afficher le mot de passe dans Clave.".into(),
-            Self::Notes => "Afficher les notes privées dans Clave.".into(),
-            Self::Seed => "Afficher la clé permanente de double vérification, qui permet de générer les futurs codes.".into(),
-            Self::Code | Self::PreviewCode => "Afficher un code temporaire de double vérification.".into(),
-            Self::CopyPassword(ms) | Self::CopyCode(ms) => {
-                let field = if matches!(self, Self::CopyPassword(_)) {"le mot de passe"} else {"le code temporaire"};
-                let expiry = match ms {0=>"sans minuterie".into(),60000=>"après 60 s".into(),120000=>"après 120 s".into(),_=>String::from("après 30 s")};
-                format!("Copier {field} dans le presse-papiers ({expiry}).")
-            }
-            Self::Share(server,options) => format!(
-                "Créer un lien de partage du mot de passe pour {} secondes.\nServeur « {} »\nIdentifiant — {}. Adresse — {}. Notes — {}.",
-                options.ttl_seconds,server,yes(options.include_username),yes(options.include_url),yes(options.include_notes)),
-            Self::Export => "Exporter tous les accès et leurs secrets dans une sauvegarde chiffrée remise à l’interface. Confirmez uniquement si vous venez de choisir le mot de passe de sauvegarde.".into(),
-            Self::Recovery => "Préparer un nouveau kit de secours. La clé actuelle reste active jusqu’à confirmation.".into(),
-            Self::ConfirmRecovery(id) => format!("Le PDF du kit {id} a été relu et vérifié. Activer ce kit et révoquer l’ancien ? Le coffre sera verrouillé, le déverrouillage rapide et l’association de l’extension retirés. Conservez les deux kits jusqu’à confirmation."),
-            Self::Restore(message) => message.clone(),
-            Self::Master => "Modifier le mot de passe maître, révoquer le déverrouillage rapide et verrouiller le coffre.".into(),
-            Self::Pair => "Copier le code de liaison qui autorise l’appairage de l’extension.".into(),
-            Self::Rotate => "Renouveler le code de liaison et déconnecter les extensions associées.".into(),
-            Self::Biometry(on) => format!("Confirmer le choix suivant — {} le déverrouillage rapide. La clé sera renouvelée, le coffre verrouillé et l’extension déconnectée.",choice(*on)),
-            Self::Extension(on) => format!("Confirmer le choix suivant — {} le remplissage par l’extension.",choice(*on)),
-            Self::Desktop(on) => format!("Confirmer le choix suivant — {} le remplissage des applications.",choice(*on)),
-            Self::Screen(on) => format!("Confirmer le choix suivant — {} la protection contre les captures d’écran.",choice(*on)),
-            Self::System(session,sleep) => format!("Modifier le verrouillage automatique.\nAu verrouillage de session — {}.\nÀ la mise en veille — {}.",yes(*session),yes(*sleep)),
-        }
-    }
+    System {
+        current: SystemLockConfig,
+        next: SystemLockConfig,
+    },
 }
 
 #[derive(Default)]
-struct Usage {
+struct Previews {
     epoch: u64,
-    copied: Option<String>,
-    copies: u8,
-    last_copy: Option<Instant>,
-    preview: Option<String>,
-    previews: u8,
-    reads: u32,
-    first_read: Option<String>,
-    last_read: Option<Instant>,
-}
-
-impl Usage {
-    fn check_preview(&self, reference: &str) -> Result<(), String> {
-        if self.previews >= 6 || self.preview.as_deref().is_some_and(|id| id != reference) {
-            return Err("Affichage sur demande uniquement.".into());
-        }
-        Ok(())
-    }
-
-    fn decide(
-        &mut self,
-        action: &Action,
-        reference: &str,
-        now: Instant,
-    ) -> Result<Option<&'static str>, String> {
-        if *action == Action::PreviewCode {
-            self.check_preview(reference)?;
-            self.preview.get_or_insert_with(|| reference.to_owned());
-            self.previews += 1;
-            return Ok(None);
-        }
-        if matches!(action, Action::CopyPassword(_) | Action::CopyCode(_)) {
-            let fast = self
-                .last_copy
-                .replace(now)
-                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(2));
-            let changed = self.copied.get_or_insert_with(|| reference.to_owned()) != reference;
-            self.copies = self.copies.saturating_add(1);
-            if matches!(action, Action::CopyPassword(0) | Action::CopyCode(0)) {
-                return Ok(Some("Copie sans effacement automatique programmé."));
-            }
-            if changed {
-                return Ok(Some("Copie pour un autre accès."));
-            }
-            if fast || self.copies > 3 {
-                return Ok(Some("Copies rapprochées ou répétées."));
-            }
-            return Ok(None);
-        }
-        if !reference.is_empty() {
-            self.reads = self.reads.saturating_add(1);
-            let fast = self
-                .last_read
-                .replace(now)
-                .is_some_and(|t| now.duration_since(t) < Duration::from_secs(2));
-            if self.first_read.get_or_insert_with(|| reference.to_owned()) != reference {
-                return Ok(Some("Demande pour un autre accès."));
-            }
-            if fast || self.reads > 3 {
-                return Ok(Some("Demandes rapprochées ou répétées."));
-            }
-        }
-        Ok(Some("Autorisation valable une seule fois."))
-    }
-}
-
-#[derive(Default)]
-struct Policy {
-    usage: Usage,
-    pending: bool,
-    retry: Option<Instant>,
+    reference: Option<String>,
+    count: u8,
 }
 
 #[derive(Default)]
 pub(super) struct Gate {
-    policy: Mutex<Policy>,
+    previews: Mutex<Previews>,
     generation: AtomicU64,
-    #[cfg(test)]
-    pub(super) test_confirm: Option<fn(&Action) -> Result<bool, String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -214,21 +80,6 @@ pub(super) struct Permit {
     gate: Arc<Gate>,
     stamp: Stamp,
     binding: Option<(Action, Option<Target>)>,
-    prompted: bool,
-    accepted: bool,
-}
-
-impl Drop for Permit {
-    fn drop(&mut self) {
-        if self.prompted {
-            if let Ok(mut p) = self.gate.policy.lock() {
-                p.pending = false;
-                if !self.accepted {
-                    p.retry = Some(Instant::now() + AFTER_REFUSAL);
-                }
-            }
-        }
-    }
 }
 
 impl Permit {
@@ -241,11 +92,7 @@ impl Permit {
         target: Option<&Target>,
     ) -> Result<Stamp, String> {
         let (bound, subject) = self.binding.take().ok_or(INVALID)?;
-        if !self.accepted
-            || !Arc::ptr_eq(&state.gate, &self.gate)
-            || bound != *action
-            || subject.as_ref() != target
-        {
+        if !Arc::ptr_eq(&state.gate, &self.gate) || bound != *action || subject.as_ref() != target {
             return Err(INVALID.into());
         }
         self.stamp.check(state, store)?;
@@ -274,80 +121,79 @@ impl AppState {
         })
     }
 
-    fn decide(
+    fn issue(
         &self,
         stamp: Stamp,
         action: Action,
         target: Option<Target>,
-        confirm: impl FnOnce(&str) -> Result<bool, String>,
     ) -> Result<Permit, String> {
-        let mut permit = Permit {
-            gate: self.gate.clone(),
-            stamp,
-            binding: None,
-            prompted: false,
-            accepted: false,
-        };
-        let (reason, identity) = {
-            let store = self.active_session(stamp.epoch)?;
-            stamp.check(self, &store)?;
-            let mut policy = self.gate.policy.lock().map_err(|_| INVALID)?;
-            if policy.pending {
-                return Err(BUSY.into());
-            }
-            if policy.retry.is_some_and(|until| Instant::now() < until) {
-                return Err("Confirmation refusée récemment. Patientez cinq secondes.".into());
-            }
-            if policy.usage.epoch != stamp.epoch {
-                policy.usage = Usage {
-                    epoch: stamp.epoch,
-                    ..Default::default()
-                };
-            }
-            let identity = if let Some(t) = &target {
-                // Refus anticipé sans recharger le coffre pour chaque ligne de la liste.
-                if action == Action::PreviewCode {
-                    policy.usage.check_preview(&t.reference)?;
-                }
-                selected(&store, t, |e| {
-                    Ok(format!(
-                        "\n\nAccès n° {} dans « {} »\nNom « {} »\nIdentifiant « {} »",
-                        t.index + 1,
-                        label(&t.categorie),
-                        label(&e.plateforme),
-                        label(&e.email)
-                    ))
-                })?
-            } else {
-                String::new()
-            };
-            stamp.check(self, &store)?;
-            let reason = policy.usage.decide(
-                &action,
-                target.as_ref().map_or("", |t| &t.reference),
-                Instant::now(),
-            )?;
-            if reason.is_some() {
-                policy.pending = true;
-                permit.prompted = true;
-            }
-            (reason, identity)
-        };
-        // Aucun verrou du magasin, de l’interface ou de la politique pendant le dialogue.
-        if let Some(reason) = reason {
-            let text = format!(
-                "{reason}\n\n{}{identity}\n\nAnnulez si vous n’avez pas demandé cette action. Délai maximal de 30 secondes.",
-                action.description()
-            );
-            if !confirm(&text)? {
-                return Err("Autorisation annulée.".into());
-            }
-        }
         let store = self.active_session(stamp.epoch)?;
         stamp.check(self, &store)?;
-        permit.accepted = true;
-        permit.binding = Some((action, target));
-        Ok(permit)
+        let needs_entry = matches!(
+            action,
+            Action::Password
+                | Action::Notes
+                | Action::Seed
+                | Action::Code
+                | Action::PreviewCode
+                | Action::CopyPassword(_)
+                | Action::CopyCode(_)
+                | Action::Share(..)
+        );
+        if needs_entry != target.is_some() {
+            return Err(INVALID.into());
+        }
+        if let Some(t) = &target {
+            // Les mises à jour automatiques restent limitées, sans solliciter l’utilisateur.
+            let mut previews = if action == Action::PreviewCode {
+                let mut previews = self.gate.previews.lock().map_err(|_| INVALID)?;
+                if previews.epoch != stamp.epoch {
+                    *previews = Previews {
+                        epoch: stamp.epoch,
+                        ..Default::default()
+                    };
+                }
+                if previews.count >= 6
+                    || previews
+                        .reference
+                        .as_ref()
+                        .is_some_and(|id| id != &t.reference)
+                {
+                    return Err("Affichage sur demande uniquement.".into());
+                }
+                Some(previews)
+            } else {
+                None
+            };
+            selected(&store, t, |entry| {
+                let absent = match action {
+                    Action::Password | Action::CopyPassword(_) | Action::Share(..) => {
+                        entry.mdp.is_empty()
+                    }
+                    Action::Notes => entry.notes.is_empty(),
+                    Action::Seed | Action::Code | Action::PreviewCode | Action::CopyCode(_) => {
+                        entry.totp_secret.is_empty()
+                    }
+                    _ => false,
+                };
+                if absent {
+                    return Err("Cet accès ne contient pas la valeur demandée.".into());
+                }
+                Ok(())
+            })?;
+            stamp.check(self, &store)?;
+            if let Some(ref mut previews) = previews {
+                previews
+                    .reference
+                    .get_or_insert_with(|| t.reference.clone());
+                previews.count += 1;
+            }
+        }
+        Ok(Permit {
+            gate: self.gate.clone(),
+            stamp,
+            binding: Some((action, target)),
+        })
     }
 
     pub(super) async fn authorize(
@@ -362,22 +208,13 @@ impl AppState {
         let state = self.clone();
         let window = window.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(test)]
-            if let Some(responder) = state.gate.test_confirm {
-                return state.decide(stamp, action.clone(), target, |_| responder(&action));
-            }
             if !window.is_visible().unwrap_or(false) {
                 return Err(INVALID.into());
             }
-            state.decide(stamp, action, target, |message| {
-                if !window.is_visible().unwrap_or(false) {
-                    return Err(INVALID.into());
-                }
-                native_prompt::confirm(&window, message)
-            })
+            state.issue(stamp, action, target)
         })
         .await
-        .map_err(|_| "La confirmation a été interrompue.".to_string())?
+        .map_err(|_| "La vérification de la session a été interrompue.".to_string())?
     }
 }
 
@@ -385,7 +222,6 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::{PasswordEntry, SessionReply};
-    use std::sync::Barrier;
 
     fn fixture() -> (tempfile::TempDir, AppState, Target, Target) {
         let dir = tempfile::tempdir().unwrap();
@@ -394,13 +230,22 @@ mod tests {
         store
             .setup_master_password("test de session 42!".into())
             .unwrap();
-        for name in ["premier\n\u{202e}contenu", "second"] {
+        for (name, notes, seed) in [
+            (
+                "premier\n\u{202e}contenu",
+                "note fictive",
+                "JBSWY3DPEHPK3PXP",
+            ),
+            ("second", "", ""),
+        ] {
             store
                 .add_password(
                     "Pro".into(),
                     PasswordEntry {
                         plateforme: name.into(),
                         mdp: "secret-fictif".into(),
+                        notes: notes.into(),
+                        totp_secret: seed.into(),
                         ..Default::default()
                     },
                 )
@@ -433,12 +278,22 @@ mod tests {
     #[test]
     fn rotation_revokes_a_grant_and_reference_even_after_reopening() {
         let (_dir, state, target, _) = fixture();
-        let mut grant = state.decide(state.stamp().unwrap(), Action::Password, Some(target.clone()), |_| Ok(true)).unwrap();
+        let mut grant = state
+            .issue(
+                state.stamp().unwrap(),
+                Action::Password,
+                Some(target.clone()),
+            )
+            .unwrap();
         let mut store = state.store.lock().unwrap();
-        let code = store.create_recovery_key("test de session 42!".into()).unwrap();
+        let code = store
+            .create_recovery_key("test de session 42!".into())
+            .unwrap();
         store.confirm_kit(&code).unwrap();
         store.unlock("test de session 42!".into()).unwrap();
-        assert!(grant.consume(&state, &store, &Action::Password, Some(&target)).is_err());
+        assert!(grant
+            .consume(&state, &store, &Action::Password, Some(&target))
+            .is_err());
         assert!(selected(&store, &target, |_| Ok(())).is_err());
     }
 
@@ -447,17 +302,7 @@ mod tests {
         let (_dir, state, a, b) = fixture();
         let issue = || {
             state
-                .decide(
-                    state.stamp().unwrap(),
-                    Action::Password,
-                    Some(a.clone()),
-                    |text| {
-                        assert!(!text.contains("secret-fictif"));
-                        assert!(!text.contains('\u{202e}'));
-                        assert!(!text.contains("premier\n"));
-                        Ok(true)
-                    },
-                )
+                .issue(state.stamp().unwrap(), Action::Password, Some(a.clone()))
                 .unwrap()
         };
         {
@@ -489,7 +334,7 @@ mod tests {
         let (_dir, state, _, _) = fixture();
         let issue = || {
             state
-                .decide(state.stamp().unwrap(), Action::Export, None, |_| Ok(true))
+                .issue(state.stamp().unwrap(), Action::Export, None)
                 .unwrap()
         };
         {
@@ -510,13 +355,11 @@ mod tests {
             };
             assert!(serde_json::to_string(&response).is_err());
         }
-        assert!(state
-            .decide(state.stamp().unwrap(), Action::Export, None, |_| {
-                state.gate.closed();
-                Ok(true)
-            })
-            .is_err());
-        state.gate.policy.lock().unwrap().retry = None;
+        let stamp = state.stamp().unwrap();
+        let mut grant = issue();
+        state.gate.closed();
+        assert!(state.issue(stamp, Action::Export, None).is_err());
+        assert!(grant.start(&state, &Action::Export).is_err());
         let mut grant = issue();
         let mut store = state.store.lock().unwrap();
         store.lock();
@@ -526,25 +369,36 @@ mod tests {
     }
 
     #[test]
-    fn denied_export_settings_and_reveals_never_return_grants() {
+    fn actions_are_direct_but_bound_to_the_current_session() {
         let (_dir, state, a, _) = fixture();
         for op in [
             Action::Password,
             Action::Notes,
             Action::Code,
             Action::Seed,
-            Action::Export,
+            Action::CopyPassword(0),
+            Action::CopyCode(0),
+            Action::CopyPassword(30_000),
+            Action::CopyCode(30_000),
             Action::Recovery,
+            Action::Export,
             Action::ConfirmRecovery("test".into()),
             Action::Restore("test".into()),
             Action::Master,
             Action::Pair,
             Action::Rotate,
-            Action::System(false, false),
+            Action::System {
+                current: SystemLockConfig::default(),
+                next: SystemLockConfig {
+                    on_session_lock: false,
+                    on_sleep: true,
+                },
+            },
             Action::Screen(false),
             Action::Desktop(true),
             Action::Extension(true),
             Action::Biometry(false),
+            Action::Biometry(true),
             Action::Share(
                 "https://example.org/".into(),
                 share::ShareOptions {
@@ -557,87 +411,78 @@ mod tests {
         ] {
             let target = matches!(
                 op,
-                Action::Password | Action::Notes | Action::Code | Action::Seed | Action::Share(..)
+                Action::Password
+                    | Action::Notes
+                    | Action::Code
+                    | Action::Seed
+                    | Action::Share(..)
+                    | Action::CopyPassword(_)
+                    | Action::CopyCode(_)
             )
             .then(|| a.clone());
-            let mut asked = false;
-            assert!(state
-                .decide(state.stamp().unwrap(), op, target, |_| {
-                    asked = true;
-                    Ok(false)
-                })
+            let mut permit = state
+                .issue(state.stamp().unwrap(), op.clone(), target.clone())
+                .unwrap();
+            let store = state.store.lock().unwrap();
+            permit
+                .consume(&state, &store, &op, target.as_ref())
+                .unwrap();
+            assert!(permit
+                .consume(&state, &store, &op, target.as_ref())
                 .is_err());
-            assert!(asked);
-            assert!(state
-                .decide(state.stamp().unwrap(), Action::Export, None, |_| panic!(
-                    "délai de refus"
-                ))
-                .is_err());
-            state.gate.policy.lock().unwrap().retry = None;
         }
+        state.store.lock().unwrap().lock();
         assert!(state
-            .decide(state.stamp().unwrap(), Action::Export, None, |_| Err(
-                "dialogue indisponible".into()
-            ))
+            .issue(state.stamp().unwrap(), Action::Screen(true), None)
+            .is_err());
+        assert!(state
+            .issue(state.stamp().unwrap(), Action::Password, Some(a))
             .is_err());
     }
 
     #[test]
-    fn simultaneous_confirmations_are_refused_and_store_can_lock_during_prompt() {
-        let (_dir, state, _, _) = fixture();
-        let barrier = Barrier::new(2);
-        std::thread::scope(|s| {
-            let handle = s.spawn(|| {
-                state.decide(state.stamp().unwrap(), Action::Export, None, |_| {
-                    barrier.wait();
-                    barrier.wait();
-                    Ok(true)
-                })
-            });
-            barrier.wait();
-            let second = state.decide(state.stamp().unwrap(), Action::Recovery, None, |_| Ok(true));
-            state.store.lock().unwrap().lock();
-            barrier.wait();
-            assert_eq!(second.err().as_deref(), Some(BUSY));
-            assert!(handle.join().unwrap().is_err());
-        });
+    fn absent_fields_and_inconsistent_targets_are_rejected() {
+        let (_dir, state, first, second) = fixture();
+        let stamp = state.stamp().unwrap();
+        assert!(state.issue(stamp, Action::Password, None).is_err());
+        assert!(state
+            .issue(stamp, Action::Export, Some(first.clone()))
+            .is_err());
+        for action in [
+            Action::Notes,
+            Action::Code,
+            Action::Seed,
+            Action::PreviewCode,
+            Action::CopyCode(0),
+        ] {
+            assert!(state.issue(stamp, action, Some(second.clone())).is_err());
+        }
+        assert!(state.issue(stamp, Action::PreviewCode, Some(first)).is_ok());
     }
 
     #[test]
-    fn slow_rotation_bursts_and_background_refresh_have_finite_budgets() {
-        let mut usage = Usage::default();
-        let start = Instant::now();
-        for op in [Action::CopyPassword(0), Action::CopyCode(0)] {
-            assert!(Usage::default().decide(&op, "A", start).unwrap().is_some());
+    fn repeated_copies_are_direct_even_across_entries() {
+        let (_dir, state, a, b) = fixture();
+        for entry in [&a, &b, &a, &b, &b] {
+            let op = Action::CopyPassword(0);
+            let mut permit = state
+                .issue(state.stamp().unwrap(), op.clone(), Some(entry.clone()))
+                .unwrap();
+            permit
+                .consume(&state, &state.store.lock().unwrap(), &op, Some(entry))
+                .unwrap();
         }
-        let copy = Action::CopyPassword(30000);
-        assert!(usage.decide(&copy, "A", start).unwrap().is_none());
-        assert!(usage
-            .decide(&Action::CopyCode(30000), "A", start)
-            .unwrap()
-            .is_some());
-        assert!(usage
-            .decide(&copy, "B", start + Duration::from_secs(3600))
-            .unwrap()
-            .is_some());
-        assert!(usage
-            .decide(&copy, "A", start + Duration::from_secs(7200))
-            .unwrap()
-            .is_some());
+    }
+
+    #[test]
+    fn only_automatic_previews_have_a_budget() {
+        let (_dir, state, a, _) = fixture();
+        let request = |op| state.issue(state.stamp().unwrap(), op, Some(a.clone()));
         for _ in 0..6 {
-            assert!(usage
-                .decide(&Action::PreviewCode, "A", start)
-                .unwrap()
-                .is_none());
+            assert!(request(Action::PreviewCode).is_ok());
         }
-        assert!(usage.decide(&Action::PreviewCode, "A", start).is_err());
-        assert!(usage.decide(&Action::PreviewCode, "B", start).is_err());
-        let mut usage = Usage::default();
-        assert!(usage
-            .decide(&Action::PreviewCode, "A", start)
-            .unwrap()
-            .is_none());
-        assert!(usage.decide(&Action::PreviewCode, "B", start).is_err());
-        assert!(usage.decide(&Action::Code, "B", start).unwrap().is_some());
+        assert!(request(Action::PreviewCode).is_err());
+        assert!(request(Action::Code).is_ok());
+        assert!(request(Action::CopyCode(30_000)).is_ok());
     }
 }

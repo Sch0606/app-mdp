@@ -342,12 +342,13 @@ fn corrupted_candidate_during_kit_activation_keeps_previous_recovery() {
 fn saved_pdf_is_verified_again_before_commit() {
     let (dir, mut store, old) = fixture();
     let code = store.create_recovery_key(MASTER.into()).unwrap();
-    let file = dir.path().join("candidate.pdf");
     let other = dir.path().join("other.pdf");
     fs::write(&other, b"existing").unwrap();
     assert!(store.save_kit_pdf(&other, &code).is_err());
     assert_eq!(fs::read(&other).unwrap(), b"existing");
-    let id = store.save_kit_pdf(&file, &code).unwrap();
+    let id = store.download_kit_pdf(dir.path(), &code).unwrap();
+    let file = dir.path().join(format!("kit-de-secours-{id}.pdf"));
+    assert!(store.activate_kit_pdf("ancien-numéro").is_err());
     assert_eq!(store.verify_kit_pdf(&file).unwrap(), id);
     assert!(store.verify_kit_pdf(&other).is_err());
     let bytes = fs::read(&file).unwrap();
@@ -361,13 +362,13 @@ fn saved_pdf_is_verified_again_before_commit() {
         vec![0; 16385],
     ] {
         fs::write(&file, bad).unwrap();
-        assert!(store.activate_kit_pdf(&file, &id).is_err());
+        assert!(store.activate_kit_pdf(&id).is_err());
         assert!(fs::read(&store.data_file).unwrap() == before);
     }
     fs::remove_file(&file).unwrap();
-    assert!(store.activate_kit_pdf(&file, &id).is_err());
+    assert!(store.activate_kit_pdf(&id).is_err());
     fs::write(&file, &bytes).unwrap();
-    store.activate_kit_pdf(&file, &id).unwrap();
+    store.activate_kit_pdf(&id).unwrap();
     assert!(!store.auth_status().unlocked);
     let mut fresh = restart(dir.path());
     assert_eq!(fresh.auth_status().kit_id, Some(id.clone()));

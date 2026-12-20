@@ -53,7 +53,7 @@ fn windows_ipc() {
     });
     let profile = dir.path().join("webview");
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut session = fixture(dir.path());
+    let session = fixture(dir.path());
     let file = dir.path().join("import.csv");
     std::fs::write(&file, "name,username,password\nExemple,compte,synthetique-test").unwrap();
     let preview = prepare_import(&session, session.epoch().unwrap(), &file, false).unwrap();
@@ -63,22 +63,27 @@ fn windows_ipc() {
     std::fs::write(&backup_file, backup).unwrap();
     let backup_preview = prepare_import(&session, session.epoch().unwrap(), &backup_file, true).unwrap();
     let backup_lot = serde_json::to_string(&backup_preview.lot).unwrap();
-    // Seule la décision est déterministe dans ce test des routes WebView2.
-    // Les dialogues système font l’objet d’un essai séparé.
-    Arc::get_mut(&mut session.gate).unwrap().test_confirm =
-        Some(|action| Ok(matches!(action,Action::Password | Action::Restore(_))));
+    let locks = SystemLockRuntime::new(dir.path().join("locks.json"), session.store.clone());
+    locks.set_config(SystemLockConfig::default(), SystemLockConfig {
+        on_session_lock: false,
+        on_sleep: false,
+    }).unwrap();
     let app = tauri::Builder::default().any_thread()
         .manage(session)
+        .manage(locks)
         .manage(desktop_autofill::DesktopAutofill::default())
-        .invoke_handler(tauri::generate_handler![auth_status,charger,consulter_mot_de_passe,exporter,lock,suggestion_application,importer_selection,previsualiser_import,importer,annuler_cle_recuperation,confirmer_cle_recuperation,changer_mot_de_passe_maitre])
+        .invoke_handler(tauri::generate_handler![auth_status,charger,consulter_mot_de_passe,exporter,lock,suggestion_application,importer_selection,previsualiser_import,importer,annuler_cle_recuperation,confirmer_cle_recuperation,changer_mot_de_passe_maitre,verifier_fuites,definir_verrouillage_systeme])
         .setup(move |app| {
             for (label, checks) in [
                 ("desktop-autofill", r#"
                   await invoke('suggestion_application')
                   await denied('auth_status')
                   await denied('charger')
+                  await denied('verifier_fuites',{mode:'cache'})
+                  await denied('definir_verrouillage_systeme',{onSessionLock:true,onSleep:true})
                   await denied('annuler_cle_recuperation')
-                  await denied('confirmer_cle_recuperation',{cleRecuperation:'test'})
+                  await denied('confirmer_cle_recuperation',{id:'test'})
+                  await denied('exporter',{password:'synthétique exemple 42!'})
                   await denied('changer_mot_de_passe_maitre',{ancienPassword:'test',nouveauPassword:'nouveautest'})
                   await denied('previsualiser_import',{sauvegarde:false})
                   await denied('importer_selection',{entries:[]})
@@ -87,8 +92,17 @@ fn windows_ipc() {
                   if (!(await invoke('auth_status')).unlocked) throw Error()
                   const view = await invoke('charger')
                   if (JSON.stringify(view).includes('valeur-fictive')) throw Error()
+                  const cached = await invoke('verifier_fuites',{mode:'cache'})
+                  if (cached.missing !== 1 || cached.requests || cached.checked) throw Error()
+                  const locks = await invoke('definir_verrouillage_systeme',{onSessionLock:true,onSleep:false})
+                  if (!locks.onSessionLock || locks.onSleep) throw Error()
+                  const reduced = await invoke('definir_verrouillage_systeme',{onSessionLock:false,onSleep:false})
+                  if (reduced.onSessionLock || reduced.onSleep) throw Error()
                   const cible = {categorie:'Test', index:0, reference:view.Test[0].reference}
-                  if (await invoke('consulter_mot_de_passe',{cible}) !== 'valeur-fictive') throw Error()
+                  for (let n = 0; n < 5; n++) {
+                    if (await invoke('consulter_mot_de_passe',{cible}) !== 'valeur-fictive') throw Error()
+                  }
+                  await denied('consulter_mot_de_passe',{cible:{...cible, reference:'périmée'}})
                   const selection = {entries:[{lot:LOT_TEST,index:0}]}
                   const imported = await invoke('importer_selection',selection)
                   if (JSON.stringify(imported).includes('synthetique-test') || imported['Import navigateur'].length !== 1) throw Error()
@@ -98,8 +112,12 @@ fn windows_ipc() {
                   const restored = await invoke('importer',backup)
                   if (JSON.stringify(restored).includes('valeur-fictive') || !restored.durable || restored.categories.Test.length !== 1 || restored.categories['Import navigateur'].length !== 1) throw Error()
                   await denied('importer',backup)
-                  await denied('exporter',{password:'synthétique exemple 42!',approved:true})
+                  const exported = await invoke('exporter',{password:'synthétique exemple 42!'})
+                  if (!exported || exported.includes('valeur-fictive')) throw Error()
                   await invoke('lock')
+                  await denied('exporter',{password:'synthétique exemple 42!'})
+                  await denied('verifier_fuites',{mode:'cache'})
+                  await denied('definir_verrouillage_systeme',{onSessionLock:true,onSleep:true})
                   await denied('consulter_mot_de_passe',{cible})
                   if ((await invoke('auth_status')).unlocked) throw Error()
                 "#),
@@ -119,7 +137,9 @@ fn windows_ipc() {
                   },{once:true})
                 "#.replace("CHECKS", checks).replace("LOT_TEST", &lot).replace("BACKUP_ID", &backup_lot);
                 tauri::WebviewWindowBuilder::new(app,label,tauri::WebviewUrl::App("index.html".into()))
-                    .visible(false).data_directory(profile.clone()).initialization_script(script)
+                    // Exercer le contrôle de visibilité réel sans prendre le focus.
+                    .visible(true).focused(false).skip_taskbar(true).position(-32000.0, -32000.0)
+                    .data_directory(profile.clone()).initialization_script(script)
                     .on_document_title_changed(move |_,title| {
                         if title.starts_with("validation-") { let _ = output.send((label,title)); }
                     }).build()?;
