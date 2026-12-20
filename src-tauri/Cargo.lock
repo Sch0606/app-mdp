@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "clave"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "aes-gcm",
  "arboard",
