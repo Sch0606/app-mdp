@@ -636,6 +636,44 @@ test('le formulaire préserve les champs non consultés et non modifiés', async
   expect(await page.evaluate(() => window.__calls.some(c => c.command.startsWith('consulter_')))).toBe(false)
 })
 
+test('la modification garde le mot de passe masqué puis permet de le corriger après révélation', async ({ page }) => {
+  await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
+  await page.locator('#detail-edit').click()
+  const field = page.locator('#mdp')
+  await expect(field).toHaveAttribute('placeholder', /^•+$/)
+  await expect(field).toHaveValue('')
+  await page.getByRole('button', { name: 'Afficher le mot de passe' }).click()
+  await expect(field).toHaveValue('Secret-123!')
+  await field.press('End')
+  await field.pressSequentially('xy')
+  await expect(field).toHaveAttribute('type', 'text')
+  await expect(field).toHaveValue('Secret-123!xy')
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+  await expect(field).toHaveAttribute('type', 'password')
+  await page.locator('.btn-ajouter').click()
+  await expect.poll(() => page.evaluate(() => window.__calls.find(c => c.command === 'modifier')?.args.mdp)).toBe('Secret-123!xy')
+})
+
+test('une lecture tardive du mot de passe ne remplace pas la saisie en cours', async ({ page }) => {
+  await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
+  await page.locator('#detail-edit').click()
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = (command, args) => command === 'consulter_mot_de_passe'
+      ? new Promise(resolve => { window.finishRead = () => resolve('Ancienne valeur') })
+      : invoke(command, args)
+  })
+  await page.getByRole('button', { name: 'Afficher le mot de passe' }).click()
+  const field = page.locator('#mdp')
+  await expect(field).toHaveAttribute('aria-busy', 'true')
+  await field.fill('Nouvelle valeur')
+  await page.evaluate(() => window.finishRead())
+  await expect(field).toHaveAttribute('aria-busy', 'false')
+  await expect(field).toHaveAttribute('type', 'password')
+  await expect(field).toHaveValue('Nouvelle valeur')
+})
+
 test('un aperçu 2FA refusé attend une demande explicite sans relancer de dialogue', async ({ page }) => {
   await page.addInitScript(() => { window.__manualCode = true })
   await page.reload()

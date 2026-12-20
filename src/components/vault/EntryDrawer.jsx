@@ -56,17 +56,20 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
   }, [entry, open, generateOnOpen])
 
   useEffect(() => {
-    if (!showDraft) return
+    // La première frappe après révélation ne prolonge pas les 30 secondes.
+    if (!visible) return
     const hide = () => setVisible(false)
     const timer = setTimeout(hide, 30_000)
     window.addEventListener('blur', hide)
+    window.addEventListener('pagehide', hide)
     document.addEventListener('visibilitychange', hide)
     return () => {
       clearTimeout(timer)
       window.removeEventListener('blur', hide)
+      window.removeEventListener('pagehide', hide)
       document.removeEventListener('visibilitychange', hide)
     }
-  }, [showDraft])
+  }, [visible])
 
   useEffect(() => {
     setIconPreview(embeddedIcon(form.icon_url)
@@ -111,6 +114,8 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
   function update(field, value, fromGenerator = false) {
     changed.current.add(field)
     if (field === 'mdp') {
+      // La première frappe prend le relais de la lecture sans remasquer le brouillon.
+      if (storedPassword && visible && !fromGenerator) setVisible(true)
       generated.current = fromGenerator
       password.hide()
     }
@@ -217,8 +222,23 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, knownTags 
                 <span>Mot de passe</span>
                 <div className="drawer-secret">
                   <KeyRound size={17} />
-                  <input id="mdp" autoComplete="new-password" spellCheck={false} type={visible ? 'text' : 'password'} value={storedPassword ? password.value ?? '' : form.mdp} onChange={(event) => update('mdp', event.target.value)} placeholder={storedPassword ? 'Inchangé' : 'Mot de passe'} />
-                  <button type="button" className="icon-button" onClick={storedPassword ? password.toggle : () => setVisible((value) => !value)} aria-label={visible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}>
+                  <input
+                    id="mdp"
+                    autoComplete="new-password"
+                    spellCheck={false}
+                    type={visible ? 'text' : 'password'}
+                    value={storedPassword ? password.value ?? '' : form.mdp}
+                    onChange={(event) => update('mdp', event.target.value)}
+                    aria-busy={password.pending}
+                    placeholder={password.pending ? 'Chargement…' : storedPassword ? '•'.repeat(12) : 'Mot de passe'}
+                    title={storedPassword && !visible ? 'Affichez le mot de passe pour le modifier ou saisissez un nouveau mot de passe.' : undefined}
+                  />
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={storedPassword ? password.toggle : () => setVisible((value) => !value)}
+                    aria-label={password.pending ? 'Annuler l’affichage du mot de passe' : visible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  >
                     {visible ? <EyeOff size={17} /> : <Eye size={17} />}
                   </button>
                 </div>

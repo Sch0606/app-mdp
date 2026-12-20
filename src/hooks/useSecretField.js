@@ -11,6 +11,7 @@ export function useSecretField(command, entry) {
   const [error, setError] = useState('')
   const version = useRef(0)
   const pending = useRef(false)
+  const [loading, setLoading] = useState(false)
   const value = field && field.reference === entry?.reference && remaining(field.start) > 0
     ? field.value : null
 
@@ -40,6 +41,7 @@ export function useSecretField(command, entry) {
   }, [field])
 
   function hide() {
+    setLoading(false)
     pending.current = false
     version.current += 1
     setField(null)
@@ -51,6 +53,7 @@ export function useSecretField(command, entry) {
     if (document.hidden) return
     const start = { wall: Date.now(), monotonic: performance.now() }
     pending.current = true
+    setLoading(true)
     const request = ++version.current
     setError('')
     try {
@@ -60,9 +63,12 @@ export function useSecretField(command, entry) {
     } catch (cause) {
       if (request === version.current) setError(typeof cause === 'string' ? cause : 'Accès indisponible. Sélectionnez-le de nouveau.')
     } finally {
-      if (request === version.current) pending.current = false
+      if (request === version.current) {
+        pending.current = false
+        setLoading(false)
+      }
     }
   }
 
-  return { value, hide, toggle, error }
+  return { value, hide, toggle, pending: loading, error }
 }
