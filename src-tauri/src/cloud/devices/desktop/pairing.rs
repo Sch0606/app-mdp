@@ -1,6 +1,6 @@
 //! L’association en ligne relaie les mêmes preuves publiques que les fichiers.
-//! Les deux écrans comparent le même défi signé, qui inclut la tête du
-//! registre et les deux identités. Rien n’est épinglé avant la comparaison.
+//! L’administrateur valide le défi signé par une vérification TOTP dédiée.
+//! Seul le registre signé peut ensuite accorder la clé au candidat.
 use super::*;
 use serde_json::{json, Value};
 
@@ -9,25 +9,35 @@ use serde_json::{json, Value};
 pub(crate) enum Step {
     Offrir,
     Chercher,
-    Rejoindre(String),
     Suivre,
-    Autoriser(String),
+    #[serde(skip)]
+    Autoriser(mfa::PairingApproval),
     Annuler,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(in crate::cloud) struct View {
-    phase: &'static str,
-    code: Option<String>,
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub(in crate::cloud) enum View {
+    Suivi,
+    Validation {
+        demande: String,
+        plateforme: String,
+        appareils: Vec<mfa::Device>,
+    },
 }
 
 enum Stage {
     Offer,
     Invitation(Transfer),
     Requested(Head),
-    Confirm(Head, Receipt, Hash),
     Challenge(Challenge, Verification),
-    Compare(Challenge, Verification, Receipt),
+    Validation {
+        request: String,
+        platform: String,
+        challenge: Challenge,
+        check: Verification,
+        receipt: Receipt,
+    },
     Waiting(Hash),
 }
 
@@ -79,13 +89,6 @@ fn transfer(g: &Gateway<'_>, head: Head, challenge: Option<Challenge>) -> Result
         challenge,
     })
     .map_err(|_| Error::Invalid)
-}
-
-fn fingerprint(hash: Hash) -> String {
-    hash.chunks_exact(4)
-        .map(|part| HEXLOWER.encode(part))
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 impl Pairing {
@@ -143,38 +146,54 @@ impl Pairing {
         self.scope.vault
     }
 
-    pub(in crate::cloud::devices) fn view(&self) -> View {
-        let (phase, code) = match &self.stage {
-            Stage::Offer => ("offre", None),
-            Stage::Invitation(_) | Stage::Requested(_) => ("demande", None),
-            Stage::Confirm(_, _, hash) => ("confirmer", Some(*hash)),
-            Stage::Challenge(_, check) => ("defi", Some(check.fingerprint())),
-            Stage::Compare(_, check, _) => ("comparer", Some(check.fingerprint())),
-            Stage::Waiting(hash) => ("attente", Some(*hash)),
-        };
-        View {
-            phase,
-            code: code.map(fingerprint),
+    pub(in crate::cloud) fn view(&self, user: &crate::cloud::Identity) -> View {
+        match &self.stage {
+            Stage::Validation {
+                request, platform, ..
+            } => View::Validation {
+                demande: request.clone(),
+                plateforme: platform.clone(),
+                appareils: user.devices(),
+            },
+            _ => View::Suivi,
         }
     }
-}
 
-impl View {
-    #[cfg(test)]
-    pub(in crate::cloud::devices) fn code(&self) -> String {
-        self.code.clone().unwrap()
+    fn valid(&self, session: &str, lock: u64, now: u64) -> bool {
+        self.lock == lock
+            && self.session == session
+            && now >= self.created
+            && now - self.created < LIFETIME
+    }
+
+    pub(in crate::cloud) fn target(
+        &self,
+        id: &str,
+        session: &str,
+        lock: u64,
+        now: u64,
+    ) -> Option<Hash> {
+        match &self.stage {
+            Stage::Validation { request, check, .. }
+                if request == id && self.valid(session, lock, now) =>
+            {
+                Some(check.fingerprint())
+            }
+            _ => None,
+        }
     }
 }
 
 pub(in crate::cloud::devices) enum Outcome {
     Progress,
+    Requested,
     Approved,
     Receive,
     Cancelled,
 }
 
 // La chaîne relayée ne constitue pas un ancrage de confiance. Restreindre
-// le client provisoire au seul témoin public, en mémoire, jusqu’à confirmation.
+// le client provisoire au seul témoin public, en mémoire, pendant la demande.
 #[derive(Default)]
 struct Temporary(RefCell<Option<Secret>>);
 
@@ -241,12 +260,7 @@ pub(in crate::cloud::devices) fn advance(
         return Ok(Outcome::Progress);
     }
     let mut p = slot.take().ok_or(Error::Expired)?;
-    if p.scope != g.scope
-        || p.lock != lock
-        || p.session != g.session
-        || now < p.created
-        || now - p.created >= LIFETIME
-    {
+    if p.scope != g.scope || !p.valid(g.session, lock, now) {
         return Err(Error::Expired);
     }
     let id = &p.id;
@@ -264,6 +278,7 @@ pub(in crate::cloud::devices) fn advance(
             let pins = Temporary::default();
             let base = t.head;
             let (client, state) = provisional(g, &pins, t, base, now)?;
+            bootstrap::check_origin(g, &g.journal.borrow())?;
             let head = if state.status(&g.device.public.id, now) == Status::Pending {
                 let profile = state.pending(&g.device.public.id, now)?;
                 if profile.identity != g.device.public || profile.role != Role::Member {
@@ -281,22 +296,6 @@ pub(in crate::cloud::devices) fn advance(
                 json!({"candidat":uuid(g.device.public.id)}),
             )?;
             p.stage = Stage::Requested(head);
-        }
-        Step::Rejoindre(code) => {
-            let Stage::Confirm(head, receipt, compared) = p.stage else {
-                return Err(Error::Denied);
-            };
-            if code != fingerprint(compared) {
-                return Err(Error::Signature);
-            }
-            g.client().remember(head)?;
-            send(
-                relay,
-                "preuve",
-                id,
-                serde_json::to_value(receipt).map_err(|_| Error::Invalid)?,
-            )?;
-            p.stage = Stage::Waiting(compared);
         }
         Step::Suivre => {
             let response = match call(relay, "suivre", Some(id), json!({})) {
@@ -330,23 +329,45 @@ pub(in crate::cloud::devices) fn advance(
                     let challenge = t.challenge.take().ok_or(Error::Invalid)?;
                     let pins = Temporary::default();
                     let (client, state) = provisional(g, &pins, t, head, now)?;
-                    let (receipt, compared) = client.answer(&challenge, now)?;
-                    Stage::Confirm(state.head, receipt, compared)
+                    let (receipt, fingerprint) = client.answer(&challenge, now)?;
+                    // La racine a été contrôlée auprès de la passerelle. Mémoriser
+                    // la demande pour pouvoir reprendre si l’accord se perd.
+                    g.client().remember(state.head)?;
+                    send(
+                        relay,
+                        "preuve",
+                        id,
+                        serde_json::to_value(receipt).map_err(|_| Error::Invalid)?,
+                    )?;
+                    p.stage = Stage::Waiting(fingerprint);
+                    *slot = Some(p);
+                    return Ok(Outcome::Requested);
                 }
                 (Stage::Challenge(challenge, check), "preuve") => {
                     let receipt: Receipt =
                         serde_json::from_value(packet).map_err(|_| Error::Invalid)?;
-                    if receipt.challenge != check.fingerprint()
-                        || receipt.candidate != challenge.candidate
-                    {
-                        return Err(Error::Signature);
+                    let state = g.refresh(now)?;
+                    let candidate =
+                        check.verify_receipt(&receipt, &state, g.device.public.id, now)?;
+                    if candidate.role != Role::Member {
+                        return Err(Error::Denied);
                     }
-                    Stage::Compare(challenge, check, receipt)
+                    Stage::Validation {
+                        request: uuid(random()?),
+                        platform: candidate.platform.clone(),
+                        challenge,
+                        check,
+                        receipt,
+                    }
                 }
-                (Stage::Waiting(_), "accord") => {
+                (Stage::Waiting(fingerprint), "accord") => {
                     // L’accusé seul ne vaut jamais autorisation.
                     let state = g.refresh(now)?;
-                    if state.active(&g.device.public.id)?.role != Role::Member {
+                    if state.active(&g.device.public.id)?.role != Role::Member
+                        || !g.journal.borrow().entries.iter().any(|e| matches!(
+                            &e.change.action, Action::Grant(proof)
+                                if proof.candidate == g.device.public.id && proof.challenge == fingerprint
+                        )) {
                         return Err(Error::Denied);
                     }
                     drop(g.client().current_key(now)?);
@@ -355,24 +376,35 @@ pub(in crate::cloud::devices) fn advance(
                 _ => return Err(Error::Denied),
             };
         }
-        Step::Autoriser(code) => {
-            let Stage::Compare(challenge, check, receipt) = p.stage else {
+        Step::Autoriser(approval) => {
+            let Stage::Validation {
+                challenge,
+                check,
+                receipt,
+                ..
+            } = p.stage
+            else {
                 return Err(Error::Denied);
             };
-            let compared = check.fingerprint();
-            if code != fingerprint(compared) {
-                return Err(Error::Signature);
-            }
-            // Une fermeture de session ou une annulation a pu intervenir
-            // pendant la comparaison des écrans.
-            if call(relay, "suivre", Some(id), json!({}))?.etape != "preuve" {
+            // Une annulation ou un changement du reçu pendant la saisie
+            // invalide l’autorisation. Ne jamais reporter l’accord sur un autre défi.
+            let current = call(relay, "suivre", Some(id), json!({}))?;
+            if current.etape != "preuve"
+                || current.paquet
+                    != Some(serde_json::to_value(&receipt).map_err(|_| Error::Invalid)?)
+            {
                 return Err(Error::Expired);
             }
             let state = g.refresh(now)?;
             state.admin(&g.device.public.id)?;
             g.challenge = Some(challenge);
-            g.client()
-                .approve(check, receipt, compared, Role::Member, now)?;
+            g.client().approve(
+                check,
+                receipt,
+                approval.into_fingerprint(),
+                Role::Member,
+                now,
+            )?;
             return Ok(Outcome::Approved);
         }
         _ => return Err(Error::Denied),

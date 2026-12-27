@@ -74,6 +74,27 @@ struct Ticket {
     at: u64,
 }
 
+// Le relais d’association ne décide pas de la racine du coffre. La passerelle
+// ne délivre ce ticket que pour l’identité enregistrée à la création du compte.
+pub(super) fn check_origin(g: &gateway::Gateway<'_>, journal: &Journal) -> Result<()> {
+    let first = journal.entries.first().ok_or(Error::Invalid)?;
+    let Action::Create(origin) = &first.change.action else {
+        return Err(Error::Denied);
+    };
+    let request = Begin {
+        op: "bootstrapChallenge",
+        commitment: &HEXLOWER.encode(&digest("signup", &origin.identity)?),
+    };
+    let raw = serde_json::to_vec(&request).map_err(|_| Error::Invalid)?;
+    let response = (g.send.borrow_mut())(raw)?;
+    let ticket: Ticket = serde_json::from_slice(&response).map_err(|_| Error::Invalid)?;
+    parse_id(&ticket.nonce)?;
+    if parse_id(&ticket.vault)? != g.scope.vault {
+        return Err(Error::Denied);
+    }
+    Ok(())
+}
+
 // Enregistré avant le premier envoi. Seule la tête épinglée séparément
 // après l’accusé fait foi pour la confirmation de cette proposition.
 #[derive(Serialize, Deserialize)]

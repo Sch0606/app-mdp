@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 mod mfa_flow;
+pub(super) use mfa_flow::approve_pairing;
 
 #[cfg(all(windows, debug_assertions))]
 mod windows_otp;

@@ -1,5 +1,5 @@
-//! Les participants ne partagent que le registre public. La tête initiale
-//! et l’empreinte de confirmation doivent passer par un canal indépendant.
+//! Les participants ne partagent que le registre public. La confirmation
+//! vient du fichier transféré directement ou du défi MFA de l’administrateur.
 use super::registry::*;
 use super::*;
 use sha2::{Digest, Sha256};
@@ -33,6 +33,28 @@ impl Verification {
     // Empreinte du défi créé localement, jamais celle d’une réponse relayée.
     pub(super) fn fingerprint(&self) -> Hash {
         self.challenge
+    }
+
+    pub(super) fn verify_receipt<'a>(
+        &self,
+        proof: &Receipt,
+        state: &'a State,
+        admin: Id,
+        now: u64,
+    ) -> Result<&'a Profile> {
+        if self.head != state.head
+            || self.candidate != proof.candidate
+            || self.challenge != proof.challenge
+            || !bool::from(subtle::ConstantTimeEq::ct_eq(
+                self.expected.as_slice(),
+                proof.response.as_slice(),
+            ))
+        {
+            return Err(Error::Denied);
+        }
+        let profile = state.pending(&proof.candidate, now)?;
+        proof.verify(&profile.identity, &state.head, admin)?;
+        Ok(profile)
     }
 }
 
@@ -315,34 +337,24 @@ impl Client<'_> {
         ))
     }
 
-    // Le paramètre compared représente l’empreinte lue directement sur B.
-    // Ne jamais l’extraire de la réponse relayée par le registre.
+    // L’empreinte autorisée ne provient jamais du reçu relayé par le registre.
     pub fn approve(
         &self,
         check: Verification,
         proof: Receipt,
-        compared: Hash,
+        authorized: Hash,
         confirmed_role: Role,
         now: u64,
     ) -> Result<Head> {
         let (journal, state) = self.administer(now)?;
-        if check.head != state.head
-            || check.candidate != proof.candidate
-            || check.challenge != proof.challenge
-            || check.challenge != compared
-            || !bool::from(subtle::ConstantTimeEq::ct_eq(
-                check.expected.as_slice(),
-                proof.response.as_slice(),
-            ))
-        {
+        if check.challenge != authorized {
             return Err(Error::Denied);
         }
-        let profile = state.pending(&proof.candidate, now)?;
+        let profile = check.verify_receipt(&proof, &state, self.id(), now)?;
         if profile.role != confirmed_role {
             return Err(Error::Denied);
         }
         let target = &profile.identity;
-        proof.verify(target, &state.head, self.id())?;
         let key = self.open_current(&journal, &state)?;
         let change = Change {
             parent: state.head,

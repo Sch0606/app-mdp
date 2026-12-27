@@ -1,5 +1,5 @@
 //! Les paquets publics circulent par le relais ou le sélecteur natif.
-//! Seules les empreintes de comparaison sont transmises à la WebView.
+//! Les empreintes et les preuves signées restent dans le processus natif.
 pub(in crate::cloud::devices) mod pairing;
 use super::{
     bootstrap::{original_vault, parse_id, uuid, PROJECT},
@@ -9,9 +9,9 @@ use super::{
     sync::Queue,
     *,
 };
-use crate::cloud::{transport::Error as Http, Endpoint, Tokens, Transport};
+use crate::cloud::{mfa, transport::Error as Http, Endpoint, Tokens, Transport};
 use data_encoding::HEXLOWER;
-pub(in crate::cloud) use pairing::Pairing;
+pub(in crate::cloud) use pairing::{Pairing, Step};
 use std::{
     cell::RefCell,
     io::{Read, Write},
@@ -30,7 +30,8 @@ pub(crate) enum Operation {
     PublierCoffre,
     Suspendre,
     Reactiver,
-    Association(pairing::Step),
+    Association(Step),
+    ValiderAssociation(mfa::PairingCode),
     Reprendre,
     #[serde(skip)]
     Automatique {
@@ -297,10 +298,9 @@ fn run(
         operation
     };
     let operation = if let Association(step) = operation {
-        use pairing::{Outcome, Step};
+        use pairing::Outcome;
         report.admin = report.origine && report.actif;
-        let joining = matches!(step, Step::Rejoindre(_));
-        if (joining || matches!(step, Step::Chercher)) && (original.is_some() || queue.is_some()) {
+        if matches!(step, Step::Chercher) && (original.is_some() || queue.is_some()) {
             return Err(Error::Format);
         }
         if matches!(step, Step::Offrir | Step::Autoriser(_))
@@ -309,10 +309,10 @@ fn run(
             return Err(Error::Denied);
         }
         let result = pairing::advance(pairing, step, &mut g, &mut relay, lock, now()?);
-        report.liaison = pairing.as_ref().map(Pairing::view);
+        report.liaison = pairing.as_ref().map(|p| p.view(&tokens.user));
         match result? {
-            Outcome::Progress => {
-                if joining {
+            outcome @ (Outcome::Progress | Outcome::Requested) => {
+                if matches!(outcome, Outcome::Requested) {
                     if !open() {
                         return Err(Error::Denied);
                     }
@@ -551,7 +551,9 @@ fn run(
         }
         #[cfg(target_os = "macos")]
         ConnecterAvecTrousseau => return Err(Error::Denied),
-        Demander | Repondre | Suspendre | Association(_) | Connecter => return Err(Error::Denied),
+        Demander | Repondre | Suspendre | Association(_) | ValiderAssociation(_) | Connecter => {
+            return Err(Error::Denied)
+        }
     }
     Ok(())
 }

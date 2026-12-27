@@ -25,6 +25,94 @@ fn exchange(c: Value, ids: &[&str]) -> Value {
 }
 
 #[test]
+fn pairing_requires_a_native_request_and_never_accepts_an_echoed_fingerprint() {
+    for operation in [
+        json!({"association":{"autoriser":"fictif"}}),
+        json!({"association":{"rejoindre":"fictif"}}),
+        json!({"valider_association":{"demande":"fictive","facteur":B,"code":"000042","accord":true}}),
+    ] {
+        assert!(serde_json::from_value::<Operation>(operation).is_err());
+    }
+    let mut client = Fake::default();
+    let mut auth = Auth {
+        session: Some(
+            Session::parse(&serde_json::to_vec(&exchange(claims(C), &[B])).unwrap()).unwrap(),
+        ),
+        ..Auth::default()
+    };
+    let input =
+        serde_json::from_value(json!({"demande":"fictive","facteur":B,"code":"000042"})).unwrap();
+    assert!(matches!(
+        auth.authorize_pairing(&mut client, 1, input),
+        Err(Error::StepExpired)
+    ));
+    assert!(client.calls.is_empty());
+}
+
+// Le banc SQL pilote les deux vraies machines du protocole. Seule la
+// vérification du facteur auprès d’Auth est simulée ici.
+pub(in crate::cloud) fn approve_pairing(
+    pair: &mut Option<devices::desktop::Pairing>,
+    lock: u64,
+) -> mfa::PairingApproval {
+    let mut verified = exchange(claims(C), &[B]);
+    let session = Session::parse(&serde_json::to_vec(&verified).unwrap()).unwrap();
+    let view = serde_json::to_value(pair.as_ref().unwrap().view(&session.tokens.user)).unwrap();
+    assert_eq!(view["phase"], "validation");
+    assert!(view.get("code").is_none());
+    let request = view["demande"].as_str().unwrap();
+    let profile = Profile::new();
+    let mut auth = Auth {
+        pairing: pair.take(),
+        session: Some(session),
+        ..profile.start()
+    };
+    auth.remember();
+    assert_eq!(auth.status(), Status::ConnectePersistant);
+    let mut client = Fake::default();
+    let input = |id: &str, factor: &str, value: &str| {
+        serde_json::from_value(json!({"demande":id,"facteur":factor,"code":value})).unwrap()
+    };
+    for (epoch, id, factor, value, error) in [
+        (lock + 1, request, B, "000042", Error::StepExpired),
+        (lock, "autre", B, "000042", Error::StepExpired),
+        (lock, request, D, "000042", Error::NoFactor),
+        (lock, request, B, "00042", Error::InvalidCodeFormat),
+    ] {
+        assert_eq!(
+            auth.authorize_pairing(&mut client, epoch, input(id, factor, value))
+                .err(),
+            Some(error)
+        );
+    }
+    assert!(client.calls.is_empty());
+    verified["refresh_token"] = json!("renouvellement-apres-association");
+    client.responses.extend([
+        Ok(challenge(D)),
+        Err(Error::InvalidTotp),
+        Ok(challenge(A)),
+        Ok(verified.clone()),
+        Ok(verified["user"].clone()),
+    ]);
+    assert!(matches!(
+        auth.authorize_pairing(&mut client, lock, input(request, B, "000043")),
+        Err(Error::InvalidTotp)
+    ));
+    assert_eq!(profile.start().status(), Status::EnAttente);
+    let permit = auth
+        .authorize_pairing(&mut client, lock, input(request, B, "000042"))
+        .unwrap();
+    assert_eq!(client.calls[3].0, Endpoint::VerifyFactor(B.into()));
+    assert_eq!(client.calls[3].1, json!({"challenge_id":A,"code":"000042"}));
+    assert!(client.responses.is_empty());
+    assert_eq!(auth.status(), Status::ConnectePersistant);
+    let (record, _) = profile.start().restoring.unwrap();
+    assert!(record.refresh == "renouvellement-apres-association");
+    *pair = auth.pairing.take();
+    permit
+}
+
+#[test]
 fn gateway_requires_verified_totp_and_password_outside_recovery() {
     let parse = |c| Session::parse(&serde_json::to_vec(&exchange(c, &[B])).unwrap()).unwrap();
     assert_eq!(parse(claims(C)).verified_session().as_deref(), Some(C));

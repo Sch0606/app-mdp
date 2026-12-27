@@ -69,6 +69,14 @@ La session est enregistrée automatiquement après confirmation de l’adresse e
 
 Le mode hors ligne du coffre reste indépendant. Les fichiers d’état ne sont pas une preuve d’identité matérielle. Un attaquant disposant du profil système, des copies du trousseau ou du processus ouvert dépasse les garanties de cette protection. Les sauvegardes système, l’hibernation, les vidages mémoire et les pannes de courant doivent être qualifiés séparément.
 
+### Association en ligne de deux coffres
+
+Sur le premier ordinateur déverrouillé, saisissez le code à six chiffres de l’application d’authentification uniquement si vous venez de demander l’accès depuis le second. Le code de connexion au compte reste distinct. Chaque tentative d’association utilise un [nouveau défi Supabase Auth](https://supabase.com/docs/reference/javascript/auth-mfa-verify). Le code ne passe jamais par le relais d’association.
+
+Le [client Rust](../src-tauri/src/cloud/devices/desktop/pairing.rs) contrôle la signature de la demande, le rôle de membre et la preuve de possession avant d’afficher le champ. Il lie l’autorisation au défi de cet ordinateur, à la session et à l’ouverture du coffre, pour cinq minutes au maximum. Le second ordinateur vérifie l’identité d’origine auprès de la passerelle, puis le registre signé et sa propre enveloppe avant de recevoir le coffre.
+
+La comparaison visuelle indépendante des deux écrans a disparu. Le code confirme le contrôle du facteur du compte. Il ne prouve pas à lui seul l’identité physique de l’autre ordinateur. L’association en ligne repose donc aussi sur le service Cloud pour identifier les sessions participantes. Pour vérifier les appareils par un canal indépendant, l’association manuelle par fichiers reste disponible dans Paramètres › Sauvegarde.
+
 ### Identité de synchronisation sur macOS
 
 Lors de la création d’une identité, si macOS signale [un droit manquant dans la signature](https://developer.apple.com/forums/thread/114456), Clave propose **Utiliser le trousseau de session**. Ce choix explicite concerne les clés de l’appareil, le registre et l’état de synchronisation. La mémorisation de la session Auth reste réservée au trousseau de protection des données. Une nouvelle connexion peut donc être nécessaire après avoir quitté Clave.

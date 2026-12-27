@@ -25,6 +25,29 @@ pub(crate) struct Proof {
     pub code: Option<Zeroizing<String>>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PairingCode {
+    demande: String,
+    facteur: String,
+    code: String,
+}
+
+impl Drop for PairingCode {
+    fn drop(&mut self) {
+        self.code.zeroize();
+    }
+}
+
+// Preuve locale à usage unique, impossible à construire depuis la WebView.
+pub(crate) struct PairingApproval([u8; 32]);
+
+impl PairingApproval {
+    pub(super) fn into_fingerprint(self) -> [u8; 32] {
+        self.0
+    }
+}
+
 // Seules les commandes explicites d’association renvoient le QR ou l’URI.
 // Ne pas les inclure dans les affichages Debug, même en cas d’échec d’un test.
 #[derive(Serialize, PartialEq, Eq)]
@@ -58,7 +81,7 @@ enum FactorStatus {
     Unverified,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Device {
     id: String,
     name: String,
@@ -75,7 +98,7 @@ impl Identity {
             .any(|f| f.status == FactorStatus::Verified)
     }
 
-    fn devices(&self) -> Vec<Device> {
+    pub(super) fn devices(&self) -> Vec<Device> {
         self.factors()
             .iter()
             .filter(|f| {
@@ -222,7 +245,7 @@ impl Session {
 
     // Un défi neuf pour une seule tentative. L’identifiant n’est ni conservé
     // ni fourni par l’appelant et la vérification n’est jamais rejouée.
-    fn challenge(
+    pub(super) fn challenge(
         &self,
         client: &mut impl Transport,
         id: &str,
@@ -340,6 +363,62 @@ impl Flow {
 }
 
 impl Auth {
+    pub(super) fn authorize_pairing(
+        &mut self,
+        client: &mut impl Transport,
+        lock: u64,
+        input: PairingCode,
+    ) -> Result<PairingApproval, Error> {
+        let current = self.active()?;
+        let sid = current
+            .verified_session()
+            .ok_or(Error::InsufficientAssurance)?;
+        let now = unix_time()?;
+        let target = self
+            .pairing
+            .as_ref()
+            .and_then(|pair| pair.target(&input.demande, &sid, lock, now))
+            .ok_or(Error::StepExpired)?;
+        if !current.tokens.user.has(&input.facteur) {
+            return Err(Error::NoFactor);
+        }
+        check_code(&input.code)?;
+        // Comme lors d’un renouvellement, Auth peut remplacer le jeton de
+        // reprise. Ne jamais laisser l’ancien actif pendant la vérification.
+        let saved = self.persistence == Persistence::Saved;
+        if saved
+            && self
+                .storage
+                .as_ref()
+                .is_none_or(|store| store.suspend().is_err())
+        {
+            return Err(Error::Device);
+        }
+        let next = match current.challenge(client, &input.facteur, &input.code) {
+            Ok(next) => next,
+            Err(error) => {
+                if saved
+                    && self
+                        .storage
+                        .as_ref()
+                        .is_none_or(|store| store.resume().is_err())
+                {
+                    self.expire();
+                }
+                return Err(error);
+            }
+        };
+        if next.verified_session().as_deref() != Some(&sid) {
+            self.expire();
+            return Err(Error::InsufficientAssurance);
+        }
+        self.session = Some(next);
+        if saved {
+            self.remember();
+        }
+        Ok(PairingApproval(target))
+    }
+
     pub(super) fn cancel_flow(&mut self, client: &mut impl Transport) {
         if let Some(flow) = self.flow.take() {
             flow.cancel(client);

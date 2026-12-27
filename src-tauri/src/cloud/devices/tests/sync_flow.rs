@@ -421,17 +421,21 @@ fn two_profiles_race_offline_and_lost_commit() {
         )
         .unwrap();
         advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
-        advance(&mut interrupted, Step::Suivre, &mut gb, &mut rb, eb, now()).unwrap();
+        let mut tampered = |raw| {
+            let mut reply: serde_json::Value = serde_json::from_slice(&rb(raw)?).unwrap();
+            reply["paquet"]["challenge"]["signature"] = serde_json::json!([0]);
+            Ok(Secret::new(serde_json::to_vec(&reply).unwrap()))
+        };
         assert!(matches!(
             advance(
                 &mut interrupted,
-                Step::Rejoindre("différent".into()),
+                Step::Suivre,
                 &mut gb,
-                &mut rb,
+                &mut tampered,
                 eb,
                 now()
             ),
-            Err(Error::Signature)
+            Err(Error::Invalid)
         ));
         assert!(gb.client().pin().unwrap().is_none());
         assert!(gb.client().current_key(now()).is_err());
@@ -452,27 +456,18 @@ fn two_profiles_race_offline_and_lost_commit() {
         ));
         assert!(pb.is_some());
         advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
-        advance(&mut pb, Step::Suivre, &mut gb, &mut rb, eb, now()).unwrap();
-        let check = pa.as_ref().unwrap().view().code();
-        let compared = pb.as_ref().unwrap().view().code();
-        assert_eq!(check, compared);
-        assert!(gb.client().pin().unwrap().is_none());
+        assert!(matches!(
+            advance(&mut pb, Step::Suivre, &mut gb, &mut rb, eb, now()),
+            Ok(Outcome::Requested)
+        ));
         assert!(gb.client().current_key(now()).is_err());
-        advance(
-            &mut pb,
-            Step::Rejoindre(compared.clone()),
-            &mut gb,
-            &mut rb,
-            eb,
-            now(),
-        )
-        .unwrap();
         advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
+        let approval = crate::cloud::tests::approve_pairing(&mut pa, ea);
         assert!(gb.client().current_key(now()).is_err());
         assert!(matches!(
             advance(
                 &mut pa,
-                Step::Autoriser(compared),
+                Step::Autoriser(approval),
                 &mut ga,
                 &mut ra,
                 ea,

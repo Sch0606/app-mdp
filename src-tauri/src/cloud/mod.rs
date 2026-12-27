@@ -336,6 +336,8 @@ impl Auth {
     }
 
     fn expire(&mut self) {
+        self.pairing = None;
+        self.approval = None;
         self.session = None;
         self.restoring = None;
         self.expired = true;
@@ -436,7 +438,12 @@ impl Auth {
             {
                 return Ok(self.status())
             }
-            Action::Vault(task) => {
+            Action::Vault(mut task) => {
+                if let Operation::ValiderAssociation(input) = task.operation {
+                    let approval = self.authorize_pairing(client, task.lock, input)?;
+                    task.operation =
+                        Operation::Association(devices::desktop::Step::Autoriser(approval));
+                }
                 let session = self
                     .session
                     .as_ref()
