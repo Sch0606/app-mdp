@@ -221,7 +221,13 @@ test('à une heure le code expire, le coffre reste fermé et le renvoi fonctionn
   await expect(page.getByText('Coffre local fermé')).toBeVisible()
 })
 
+async function prepareTimedFlow(page) {
+  // Évite le rendu WebGL continu sous horloge simulée sur le runner Windows.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+}
+
 test('deux renvois espacés de 60 s remplacent le code à chaque fois', async ({ page }) => {
+  await prepareTimedFlow(page)
   await register(page, { freeze: true })
   const resend = button(page, 'Renvoyer le code')
   for (const [index, previous] of ['000042', '123456'].entries()) {
@@ -242,6 +248,7 @@ test('deux renvois espacés de 60 s remplacent le code à chaque fois', async ({
 })
 
 test('revenir du coffre et se reconnecter avant confirmation conserve le délai de renvoi', async ({ page }) => {
+  await prepareTimedFlow(page)
   await page.clock.install()
   await register(page)
   await page.clock.fastForward(30_000)
@@ -259,6 +266,7 @@ test('revenir du coffre et se reconnecter avant confirmation conserve le délai 
 })
 
 test('chaque adresse conserve sa propre échéance et son propre code', async ({ page }) => {
+  await prepareTimedFlow(page)
   await register(page, { freeze: true })
   await page.clock.fastForward(30_000)
   await button(page, 'J’ai déjà un compte').click()
@@ -278,11 +286,14 @@ test('chaque adresse conserve sa propre échéance et son propre code', async ({
 })
 
 test('le quota simulé refuse même le bon code puis autorise une tentative manuelle', async ({ page }) => {
+  test.slow() // 32 soumissions réelles du formulaire sous horloge simulée.
+  await prepareTimedFlow(page)
   await register(page, { freeze: true })
   const alert = page.getByRole('alert')
   for (let attempt = 0; attempt < 30; attempt++) {
     await verify(page, '999999')
     await expect(alert).toContainText('Code incorrect')
+    expect(await callsTo(page, 'confirmer_email_cloud')).toBe(attempt + 1)
   }
   await verify(page, '000042')
   await expect(alert).toContainText('Trop de tentatives')
@@ -292,6 +303,7 @@ test('le quota simulé refuse même le bon code puis autorise une tentative manu
   await expect(page.getByText('Coffre local fermé')).toHaveCount(0)
   await verify(page, '000042')
   await expect(page.getByText('Coffre local fermé')).toBeVisible()
+  expect(await callsTo(page, 'confirmer_email_cloud')).toBe(32)
   expect(await callsTo(page, 'unlock')).toBe(0)
 })
 

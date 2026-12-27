@@ -154,6 +154,7 @@ for (const dark of [true, false]) {
 }
 
 test('expiration au bout d’une heure et refus sans appareil', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.clock.install()
   await open(page, { count: 0 })
   await requestCode(page)
