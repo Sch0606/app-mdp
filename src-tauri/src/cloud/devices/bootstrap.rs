@@ -48,7 +48,7 @@ pub(in crate::cloud) fn registration(
     backend: &impl Backend,
     email: &str,
 ) -> std::result::Result<String, ()> {
-    let device = Device::load(dir, backend, || true).map_err(|_| ())?;
+    let (device, backend) = Device::open(dir, backend, || true, false).map_err(|_| ())?;
     let hash = commitment(&device).map_err(|_| ())?;
     // Distinguer une tentative d’inscription locale d’une simple connexion.
     // Ce témoin public ne constitue jamais une autorisation.
@@ -93,7 +93,7 @@ pub(super) fn original_vault(
     let slot = format!("device.proposal.v1.{}", HEXLOWER.encode(&key));
     backend
         .read(&slot)
-        .map_err(|_| Error::Storage)?
+        .map_err(|_| Error::Keychain)?
         .map(|raw| {
             serde_json::from_slice::<Proposal>(&raw)
                 .map(|p| p.vault)
@@ -204,7 +204,7 @@ pub(in crate::cloud) fn bootstrap(
     if !dir.join("device-v1.json").try_exists().map_err(|_| false)? {
         return Ok(Bootstrap::Skipped);
     }
-    let device = Device::load(dir, backend, || true).map_err(|_| false)?;
+    let (device, backend) = Device::open(dir, backend, || true, false).map_err(|_| false)?;
     let hash = commitment(&device).map_err(|_| false)?;
     let slot = signup_slot(&hash, email).map_err(|_| false)?;
     if backend

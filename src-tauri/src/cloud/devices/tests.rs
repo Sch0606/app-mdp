@@ -571,13 +571,12 @@ fn failed_readback_does_not_publish_or_use_a_file_fallback() {
 #[ignore = "Accès au trousseau natif, emplacement synthétique aléatoire uniquement"]
 fn native_isolated_device_round_trip() {
     let dir = tempdir().unwrap();
-    let first = Device::load(dir.path(), &Native, || true).unwrap();
+    let (first, pins) = Device::open(dir.path(), &Native, || true, true).unwrap();
     let slot = first.public.slot();
     let result = Device::load(dir.path(), &Native, || true);
-    Native
-        .delete(&slot)
+    pins.delete(&slot)
         .expect("Nettoyage de la cible d’essai refusé");
-    assert!(Native.read(&slot).unwrap().is_none());
+    assert!(pins.read(&slot).unwrap().is_none());
     assert!(result.unwrap().public == first.public);
     assert!(matches!(
         Device::load(dir.path(), &Native, || true),

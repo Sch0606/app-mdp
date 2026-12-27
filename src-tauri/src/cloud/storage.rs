@@ -17,12 +17,33 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub(super) type Secret = Zeroizing<Vec<u8>>;
 
+pub(super) enum DeviceWriteError {
+    Unavailable,
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    MissingEntitlement,
+}
+
 pub(super) trait Backend: Send {
     fn read(&self, slot: &str) -> Result<Option<Secret>, ()>;
     fn write(&self, slot: &str, data: &[u8]) -> Result<(), ()>;
     fn delete(&self, slot: &str) -> Result<(), ()>;
+
+    fn add_device(&self, slot: &str, data: &[u8]) -> Result<(), DeviceWriteError> {
+        if !matches!(self.read(slot), Ok(None)) {
+            return Err(DeviceWriteError::Unavailable);
+        }
+        self.write(slot, data)
+            .map_err(|_| DeviceWriteError::Unavailable)
+    }
+
+    fn login_keychain(&self) -> Option<&dyn Backend> {
+        None
+    }
 }
 
+#[cfg(target_os = "macos")]
+pub(super) use macos::Keychain::DataProtection as Native;
+#[cfg(not(target_os = "macos"))]
 pub(super) struct Native;
 
 #[derive(Serialize, Deserialize)]

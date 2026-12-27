@@ -211,6 +211,42 @@ test('la première synchronisation reprend au retour du réseau sans nouvelle ac
   await expect(page.locator('#cloud-pairing-title')).toHaveCount(0)
 })
 
+for (const dark of [true, false]) {
+  test('le Mac peut choisir le trousseau de session ' + (dark ? 'au déverrouillage' : 'depuis Sauvegarde'), async ({ page }) => {
+    const choice = 'Utiliser le trousseau de session'
+    await connectToVault(page, dark, [
+      { etat: 'trousseau_mac', actif: false, disponible: true },
+      stage('confirmer', comparison), complete,
+    ])
+    await expect(button(page, choice)).toBeEnabled()
+    await expect(page.getByText(/La demande expire après cinq minutes/)).toHaveCount(0)
+    if (!dark) {
+      await button(page, 'Plus tard').click()
+      await page.locator('#settings-button').click()
+      await button(page, 'Sauvegarde').click()
+      await expect(page.getByText(/Synchronisation désactivée/)).toHaveCount(0)
+      await expect(button(page, 'Synchroniser ce coffre')).toHaveCount(0)
+    }
+    expect(await page.evaluate(() => window.operations)).toEqual(['connecter'])
+    await button(page, choice).click()
+    await expect(page.locator('.cloud-comparison span')).toHaveText(comparison.split(' '))
+    await button(page, 'Les codes sont identiques').click()
+    await expect(page.getByRole('heading', { name: 'Coffre synchronisé' })).toBeVisible()
+    expect(await page.evaluate(() => window.operations)).toEqual([
+      'connecter', 'connecter_avec_trousseau', { association: { rejoindre: comparison } },
+    ])
+  })
+}
+
+test('un trousseau verrouillé permet de réessayer sans changer de trousseau', async ({ page }) => {
+  await connectToVault(page, true, [{ etat: 'trousseau', actif: false, disponible: true }, complete])
+  await expect(page.getByText(/Déverrouillez-le et autorisez Clave/)).toBeVisible()
+  await expect(button(page, 'Utiliser le trousseau de session')).toHaveCount(0)
+  await button(page, 'Réessayer').click()
+  await expect(page.locator('#cloud-pairing-title')).toHaveCount(0)
+  expect(await page.evaluate(() => window.operations)).toEqual(['connecter', 'connecter'])
+})
+
 test('une pause volontaire reste en vigueur après le déverrouillage', async ({ page }) => {
   await start(page, { initial: 'connecte_persistant' })
   await page.evaluate(() => { window.syncStatus = 'suspendu' })

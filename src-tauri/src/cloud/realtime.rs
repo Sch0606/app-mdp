@@ -204,6 +204,9 @@ impl Control {
                     | "inactif"
                     | "suspendu"
                     | "inconnu"
+                    | "trousseau_mac"
+                    | "trousseau"
+                    | "identite"
                     | "stockage"
                     | "taille"
             ) {

@@ -29,6 +29,8 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, PartialEq, Eq)]
 enum Error {
     Storage,
+    Keychain,
+    LoginKeychainRequired,
     LostIdentity,
     Invalid,
     Denied,
@@ -56,7 +58,7 @@ pub(crate) fn prepare(dir: &Path, unlocked: impl Fn() -> bool) {
 
 pub(super) fn sync_status(dir: &Path, backend: &dyn Backend, account: &str) -> super::Status {
     let read = || -> Result<super::Status> {
-        if let Some(device) = Identity::read(dir)? {
+        if let Some((device, backend)) = Identity::read(dir, backend)? {
             if let Some(queue) = sync::Queue::read(&device, backend)? {
                 return queue.status(account);
             }

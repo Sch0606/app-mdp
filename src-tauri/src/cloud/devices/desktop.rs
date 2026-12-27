@@ -24,6 +24,8 @@ use tauri::{Emitter, Manager};
 pub(crate) enum Operation {
     Actualiser,
     Connecter,
+    #[cfg(target_os = "macos")]
+    ConnecterAvecTrousseau,
     Activer,
     PublierCoffre,
     Suspendre,
@@ -164,18 +166,25 @@ fn run(
         .path()
         .app_local_data_dir()
         .map_err(|_| Error::Storage)?;
-    let device = Device::load(&dir, &Native, open)?;
+    let (operation, allow_login) = match operation {
+        #[cfg(target_os = "macos")]
+        ConnecterAvecTrousseau if report.disponible => (Connecter, true),
+        #[cfg(target_os = "macos")]
+        ConnecterAvecTrousseau => return Err(Error::Denied),
+        other => (other, false),
+    };
+    let (device, pins) = Device::open(&dir, &Native, open, allow_login)?;
     let account = parse_id(&tokens.user.id)?;
     let project = parse_id(PROJECT)?;
     let slot = format!(
         "device.join.v1.{}",
         HEXLOWER.encode(&digest("join", &(project, account, &device.public))?)
     );
-    let original = original_vault(account, &device, &Native)?;
+    let original = original_vault(account, &device, pins)?;
     report.origine = original.is_some();
-    let joined = Native
+    let joined = pins
         .read(&slot)
-        .map_err(|_| Error::Storage)?
+        .map_err(|_| Error::Keychain)?
         .map(|r| Id::try_from(r.as_slice()).map_err(|_| Error::Storage))
         .transpose()?;
     let transfer: Option<Transfer> = if matches!(operation, Demander | Repondre) {
@@ -255,7 +264,7 @@ fn run(
     let mut g = Gateway {
         device: &device,
         scope,
-        pins: &Native,
+        pins,
         session,
         send: RefCell::new(&mut send),
         journal: RefCell::new(Journal::default()),
@@ -307,15 +316,15 @@ fn run(
                     if !open() {
                         return Err(Error::Denied);
                     }
-                    Native.write(&slot, &vault).map_err(|_| Error::Storage)?;
-                    if Native
+                    pins.write(&slot, &vault).map_err(|_| Error::Keychain)?;
+                    if pins
                         .read(&slot)
-                        .map_err(|_| Error::Storage)?
+                        .map_err(|_| Error::Keychain)?
                         .as_deref()
                         .map(Vec::as_slice)
                         != Some(&vault)
                     {
-                        return Err(Error::Storage);
+                        return Err(Error::Keychain);
                     }
                 }
                 report.etat = "association";
@@ -389,15 +398,15 @@ fn run(
             export("reponse", &answer)?;
             report.etat = "reponse";
         } else {
-            Native.write(&slot, &vault).map_err(|_| Error::Storage)?;
-            if Native
+            pins.write(&slot, &vault).map_err(|_| Error::Keychain)?;
+            if pins
                 .read(&slot)
-                .map_err(|_| Error::Storage)?
+                .map_err(|_| Error::Keychain)?
                 .as_deref()
                 .map(Vec::as_slice)
                 != Some(&vault)
             {
-                return Err(Error::Storage);
+                return Err(Error::Keychain);
             }
             let at = now()?;
             let entry = g
@@ -540,6 +549,8 @@ fn run(
             report.etat = "termine";
             report.attente = false;
         }
+        #[cfg(target_os = "macos")]
+        ConnecterAvecTrousseau => return Err(Error::Denied),
         Demander | Repondre | Suspendre | Association(_) | Connecter => return Err(Error::Denied),
     }
     Ok(())
@@ -571,7 +582,10 @@ pub(in crate::cloud) fn execute(
             Error::Size => "taille",
             Error::Stale => "ancienne",
             Error::Uncertain => "incertain",
-            Error::Storage | Error::LostIdentity => "stockage",
+            Error::LoginKeychainRequired => "trousseau_mac",
+            Error::Keychain => "trousseau",
+            Error::LostIdentity => "identite",
+            Error::Storage => "stockage",
             Error::Cancelled => "annule",
             _ => "erreur",
         };

@@ -52,7 +52,7 @@ impl Client<'_> {
     pub(super) fn pin(&self) -> Result<Option<Head>> {
         self.pins
             .read(&self.pin_slot()?)
-            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Keychain)?
             .map(|raw| serde_json::from_slice(&raw).map_err(|_| Error::Storage))
             .transpose()
     }
@@ -72,9 +72,9 @@ impl Client<'_> {
         let bytes = serde_json::to_vec(&head).map_err(|_| Error::Invalid)?;
         self.pins
             .write(&self.pin_slot()?, &bytes)
-            .map_err(|_| Error::Storage)?;
+            .map_err(|_| Error::Keychain)?;
         if self.pin()? != Some(head) {
-            return Err(Error::Storage);
+            return Err(Error::Keychain);
         }
         Ok(())
     }

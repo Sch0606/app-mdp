@@ -36,7 +36,7 @@ fn slot(device: &Identity) -> String {
 
 impl Queue {
     pub(super) fn read(device: &Identity, backend: &dyn Backend) -> Result<Option<Self>> {
-        let Some(raw) = backend.read(&slot(device)).map_err(|_| Error::Storage)? else {
+        let Some(raw) = backend.read(&slot(device)).map_err(|_| Error::Keychain)? else {
             return Ok(None);
         };
         serde_json::from_slice(&raw)
@@ -77,9 +77,9 @@ impl Queue {
     fn save(&self, g: &Gateway<'_>) -> Result<()> {
         let raw = serde_json::to_vec(self).map_err(|_| Error::Storage)?;
         let name = slot(&g.device.public);
-        g.pins.write(&name, &raw).map_err(|_| Error::Storage)?;
-        if g.pins.read(&name).map_err(|_| Error::Storage)?.as_deref() != Some(&raw) {
-            return Err(Error::Storage);
+        g.pins.write(&name, &raw).map_err(|_| Error::Keychain)?;
+        if g.pins.read(&name).map_err(|_| Error::Keychain)?.as_deref() != Some(&raw) {
+            return Err(Error::Keychain);
         }
         Ok(())
     }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { tauri, errorMessage } from '../lib/tauri.js'
 
 function canResume(report) {
-  return report.actif && !['acces', 'session', 'preuve', 'ancienne', 'corrompu', 'incompatible'].includes(report.etat)
+  return report.actif && !['acces', 'session', 'preuve', 'ancienne', 'corrompu', 'incompatible', 'trousseau', 'identite', 'stockage'].includes(report.etat)
 }
 
 export function useCloudSync(phase, blocked) {
@@ -30,8 +30,9 @@ export function useCloudSync(phase, blocked) {
     }
     const current = session.current
     const association = operation?.association
-    const onboarding = operation === 'connecter' || association !== undefined
-    if (operation === 'connecter' || association === 'offrir' || (association === 'chercher' && !started.current)) {
+    const connecting = operation === 'connecter' || operation === 'connecter_avec_trousseau'
+    const onboarding = connecting || association !== undefined
+    if (connecting || association === 'offrir' || (association === 'chercher' && !started.current)) {
       started.current = Date.now()
       if (operation !== 'connecter') setLink({ phase: 'connexion' })
     }
@@ -47,9 +48,9 @@ export function useCloudSync(phase, blocked) {
       const next = result.coffre
       // Une panne avant la création de la liaison exige de reprendre la
       // première connexion. « reprendre » ne traite que les coffres déjà liés.
-      const reconnect = operation === 'connecter' && !next.actif && next.etat === 'hors_ligne'
+      const reconnect = connecting && !next.actif && next.etat === 'hors_ligne'
       if (onboarding) {
-        const background = operation === 'connecter' && ['termine', 'suspendu', 'hors_ligne'].includes(next.etat)
+        const background = connecting && ['termine', 'suspendu', 'hors_ligne'].includes(next.etat)
         if (association === 'annuler' || background) setLink(null)
         else if (next.liaison) setLink(next.liaison)
         else if (next.etat === 'attente') setLink({ phase: 'interrompu' })

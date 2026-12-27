@@ -1,4 +1,5 @@
 use super::*;
+use crate::cloud::storage::DeviceWriteError;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 
@@ -16,7 +17,10 @@ pub(super) struct Identity {
 impl Identity {
     // Consulter la liaison depuis l’écran verrouillé sans créer d’identité
     // ni charger les clés privées de l’appareil.
-    pub(super) fn read(dir: &Path) -> Result<Option<Self>> {
+    pub(super) fn read<'a>(
+        dir: &Path,
+        backend: &'a dyn Backend,
+    ) -> Result<Option<(Self, &'a dyn Backend)>> {
         let path = dir.join(MARKER);
         if !path.try_exists()? {
             return Ok(None);
@@ -29,10 +33,17 @@ impl Identity {
             return Err(Error::Invalid);
         }
         let marker: Marker = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
-        marker
-            .public
-            .verify("installation", &marker.public, &marker.signature)?;
-        Ok(Some(marker.public))
+        marker.public.verify(
+            installation_domain(marker.login_keychain),
+            &marker.public,
+            &marker.signature,
+        )?;
+        let backend = if marker.login_keychain {
+            backend.login_keychain().ok_or(Error::Keychain)?
+        } else {
+            backend
+        };
+        Ok(Some((marker.public, backend)))
     }
 
     pub(super) fn slot(&self) -> String {
@@ -45,6 +56,18 @@ impl Identity {
 struct Marker {
     public: Identity,
     signature: Vec<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    login_keychain: bool,
+}
+
+// Le choix du trousseau est signé localement. Les marqueurs existants
+// gardent leur domaine et ne peuvent pas changer de trousseau.
+fn installation_domain(login_keychain: bool) -> &'static str {
+    if login_keychain {
+        "installation-macos-login"
+    } else {
+        "installation"
+    }
 }
 
 pub(super) struct Device {
@@ -64,6 +87,15 @@ impl Device {
         backend: &impl Backend,
         unlocked: impl Fn() -> bool,
     ) -> Result<Self> {
+        Self::open(dir, backend, unlocked, false).map(|(device, _)| device)
+    }
+
+    pub(super) fn open<'a>(
+        dir: &Path,
+        backend: &'a dyn Backend,
+        unlocked: impl Fn() -> bool,
+        allow_login: bool,
+    ) -> Result<(Self, &'a dyn Backend)> {
         if !unlocked() {
             return Err(Error::Denied);
         }
@@ -79,53 +111,73 @@ impl Device {
         if !unlocked() {
             return Err(Error::Denied);
         }
-        let public = if let Some(public) = Identity::read(dir)? {
-            public
+        let (public, backend) = if let Some(existing) = Identity::read(dir, backend)? {
+            existing
         } else {
             let (public, bytes) = Keys::generate()?;
             let slot = public.slot();
-            if backend.read(&slot).map_err(|_| Error::Storage)?.is_some() || !unlocked() {
+            let keys = Keys::restore(&public, &bytes)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            if !unlocked() {
                 return Err(Error::Denied);
             }
-            let signature = Keys::restore(&public, &bytes)?.sign("installation", &public)?;
-            let marker = Marker { public, signature };
-            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-            tmp.write_all(&serde_json::to_vec(&marker).map_err(|_| Error::Invalid)?)?;
-            tmp.as_file().sync_all()?;
-            backend.write(&slot, &bytes).map_err(|_| Error::Storage)?;
+            let (backend, login_keychain) = match backend.add_device(&slot, &bytes) {
+                Ok(()) => (backend, false),
+                Err(DeviceWriteError::MissingEntitlement) => {
+                    if !allow_login {
+                        return Err(Error::LoginKeychainRequired);
+                    }
+                    let login = backend.login_keychain().ok_or(Error::Keychain)?;
+                    login
+                        .add_device(&slot, &bytes)
+                        .map_err(|_| Error::Keychain)?;
+                    (login, true)
+                }
+                Err(DeviceWriteError::Unavailable) => return Err(Error::Keychain),
+            };
             // La publication d’un marqueur sans privées vérifiées est interdite.
-            let publish = || -> Result<()> {
+            let publish = || -> Result<Identity> {
                 let saved = backend
                     .read(&slot)
-                    .map_err(|_| Error::Storage)?
-                    .ok_or(Error::Storage)?;
+                    .map_err(|_| Error::Keychain)?
+                    .ok_or(Error::Keychain)?;
                 if !bool::from(subtle::ConstantTimeEq::ct_eq(
                     bytes.as_slice(),
                     saved.as_slice(),
                 )) {
-                    return Err(Error::Storage);
+                    return Err(Error::Keychain);
+                }
+                let signature = keys.sign(installation_domain(login_keychain), &public)?;
+                let marker = Marker {
+                    public,
+                    signature,
+                    login_keychain,
+                };
+                tmp.write_all(&serde_json::to_vec(&marker).map_err(|_| Error::Invalid)?)?;
+                tmp.as_file().sync_all()?;
+                if !unlocked() {
+                    return Err(Error::Denied);
                 }
                 tmp.persist_noclobber(&path).map_err(|_| Error::Storage)?;
-                Ok(())
+                Ok(marker.public)
             };
-            if let Err(error) = publish() {
+            let public = publish().inspect_err(|_| {
                 let _ = backend.delete(&slot);
-                return Err(error);
-            }
+            })?;
             #[cfg(unix)]
             File::open(dir)?.sync_all()?;
-            marker.public
+            (public, backend)
         };
 
         // Un marqueur existant sans son trousseau ne crée jamais de remplaçant.
         let bytes = backend
             .read(&public.slot())
-            .map_err(|_| Error::Storage)?
+            .map_err(|_| Error::Keychain)?
             .ok_or(Error::LostIdentity)?;
         if !unlocked() {
             return Err(Error::Denied);
         }
         let keys = Keys::restore(&public, &bytes)?;
-        Ok(Self { public, keys })
+        Ok((Self { public, keys }, backend))
     }
 }

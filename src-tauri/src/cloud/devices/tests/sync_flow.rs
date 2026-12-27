@@ -34,6 +34,100 @@ fn entry() -> PasswordEntry {
 }
 
 #[test]
+fn mac_login_keychain_requires_explicit_choice_and_survives_restart() {
+    use crate::cloud::{storage::DeviceWriteError, Status};
+
+    struct Mac {
+        missing_entitlement: bool,
+        login: Memory,
+    }
+
+    impl Backend for Mac {
+        fn read(&self, _: &str) -> std::result::Result<Option<Secret>, ()> {
+            Err(())
+        }
+        fn write(&self, _: &str, _: &[u8]) -> std::result::Result<(), ()> {
+            Err(())
+        }
+        fn delete(&self, _: &str) -> std::result::Result<(), ()> {
+            Err(())
+        }
+        fn add_device(&self, _: &str, _: &[u8]) -> std::result::Result<(), DeviceWriteError> {
+            Err(if self.missing_entitlement {
+                DeviceWriteError::MissingEntitlement
+            } else {
+                DeviceWriteError::Unavailable
+            })
+        }
+        fn login_keychain(&self) -> Option<&dyn Backend> {
+            Some(&self.login)
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let marker = dir.path().join("device-v1.json");
+    let mut mac = Mac {
+        missing_entitlement: false,
+        login: Memory::default(),
+    };
+    assert!(matches!(
+        Device::open(dir.path(), &mac, || true, true),
+        Err(Error::Keychain)
+    ));
+    mac.missing_entitlement = true;
+    assert!(matches!(
+        Device::load(dir.path(), &mac, || true),
+        Err(Error::LoginKeychainRequired)
+    ));
+    assert!(!marker.exists() && mac.login.0.lock().unwrap().is_empty());
+
+    let (device, pins) = Device::open(dir.path(), &mac, || true, true).unwrap();
+    let scope = Scope {
+        project: parse_id(PROJECT).unwrap(),
+        ..SCOPE
+    };
+    let account = bootstrap::uuid(scope.account);
+    let registry = LocalRegistry(dir.path().join("journal"));
+    let mut send = |_| panic!("Aucun envoi attendu");
+    let g = Gateway {
+        scope,
+        device: &device,
+        pins,
+        session: "test",
+        send: RefCell::new(&mut send),
+        journal: Default::default(),
+        challenge: None,
+    };
+    let client = Client {
+        registry: &registry,
+        ..g.client()
+    };
+    client.create("Poste de test", T).unwrap();
+    let state = client.observe(T).unwrap().1;
+    let machine = Machine::new();
+    let local = local(&machine);
+    let mut queue = Queue::activate(&g, &state, &local, local.epoch().unwrap()).unwrap();
+    let status = || sync_status(dir.path(), &mac, &account);
+    assert_eq!(status(), Status::Actif);
+    queue.pause(&g, true).unwrap();
+    assert_eq!(status(), Status::Suspendu);
+    let (reopened, pins) = Device::open(dir.path(), &mac, || true, false).unwrap();
+    assert!(reopened.public == device.public);
+    assert!(Queue::read(&reopened.public, pins).unwrap().unwrap().paused);
+
+    // Ni une perte de clé ni une modification du marqueur ne doivent ouvrir une autre identité.
+    mac.login.delete(&device.public.slot()).unwrap();
+    assert!(matches!(
+        Device::open(dir.path(), &mac, || true, true),
+        Err(Error::LostIdentity)
+    ));
+    let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    json["login_keychain"] = false.into();
+    fs::write(&marker, serde_json::to_vec(&json).unwrap()).unwrap();
+    assert!(Identity::read(dir.path(), &mac).is_err());
+}
+
+#[test]
 fn admin_cannot_skip_initial_publication_checks_or_unlock() {
     let a = Machine::new();
     let local = local(&a);

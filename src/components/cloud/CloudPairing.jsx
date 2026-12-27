@@ -5,6 +5,7 @@ import { messages } from './CloudSync.jsx'
 
 const steps = {
   connexion: ['Synchronisation', 'Vérification de cet ordinateur…'],
+  trousseau_mac: ['Associer ce Mac', messages.trousseau_mac],
   recherche: ['Recherche du coffre', 'Ouvrez le coffre sur le premier ordinateur avec le même compte Cloud. Laissez les deux coffres ouverts pour comparer les codes.'],
   offre: ['Un ordinateur demande l’accès', 'Attendez que le code apparaisse sur les deux écrans. Si vous n’êtes pas à l’origine de cette demande, annulez.'],
   demande: ['Ordinateur trouvé', 'Préparation de la vérification des deux ordinateurs…'],
@@ -33,16 +34,20 @@ export function CloudPairing({ link, busy, closeLink, run, error }) {
   const [title, description] = steps[phase] || ['Synchronisation interrompue', error || messages[phase] || messages.erreur]
   const done = phase === 'accepte' || phase === 'termine'
   const confirm = phase === 'confirmer' || phase === 'comparer'
-  const retry = ['interrompu', 'expire', 'hors_ligne', 'incertain', 'erreur'].includes(phase)
-  const waiting = Boolean(steps[phase]) && !done && !retry
+  const macKeychain = phase === 'trousseau_mac'
+  const retry = ['interrompu', 'expire', 'hors_ligne', 'incertain', 'erreur', 'trousseau', 'stockage'].includes(phase)
+  const waiting = Boolean(steps[phase]) && !done && !retry && !macKeychain
   const accept = () => run({ association: phase === 'confirmer' ? { rejoindre: code } : { autoriser: code } })
   return (
     <Dialog open title={title} labelledBy="cloud-pairing-title" description={description}
       dismissible={!busy} onClose={closeLink}
       actions={<>
         <button type="button" className={done ? 'primary-button' : 'secondary-button'} disabled={busy} onClick={closeLink}>
-          {waiting ? 'Annuler' : 'Retour au coffre'}
+          {macKeychain ? 'Plus tard' : waiting ? 'Annuler' : 'Retour au coffre'}
         </button>
+        {macKeychain && <button type="button" className="primary-button" disabled={busy} onClick={() => run('connecter_avec_trousseau')}>
+          Utiliser le trousseau de session
+        </button>}
         {confirm && code && <button type="button" className="primary-button" disabled={busy} onClick={accept}>
           {phase === 'confirmer' ? 'Les codes sont identiques' : 'Autoriser cet ordinateur'}
         </button>}

@@ -67,6 +67,12 @@ Choisir **Rester connecté sur cet appareil** après une connexion réussie. Le 
 
 Le mode hors ligne du coffre reste indépendant. Les fichiers d’état ne sont pas une preuve d’identité matérielle. Un attaquant disposant du profil système, des copies du trousseau ou du processus ouvert dépasse les garanties de cette protection. Les sauvegardes système, l’hibernation, les vidages mémoire et les pannes de courant doivent être qualifiés séparément.
 
+### Identité de synchronisation sur macOS
+
+Lors de la création d’une identité, si macOS signale [un droit manquant dans la signature](https://developer.apple.com/forums/thread/114456), Clave propose **Utiliser le trousseau de session**. Ce choix explicite concerne les clés de l’appareil, le registre et l’état de synchronisation. La mémorisation de la session Auth reste réservée au trousseau de protection des données. Une nouvelle connexion peut donc être nécessaire après avoir quitté Clave.
+
+Le [trousseau de session](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains) utilise les listes de contrôle d’accès de macOS. Il ne synchronise pas ces entrées via iCloud et n’offre pas la garantie `WhenUnlockedThisDeviceOnly`. Le marqueur d’installation signé indique quel trousseau relire. Un trousseau verrouillé, un accès refusé ou une identité existante dont les clés manquent ne déclenchent aucun changement de trousseau.
+
 ## Objectif E2EE et limites du modèle sans connaissance du contenu
 
 L’administrateur de la base doit pouvoir lire les lignes sans disposer d’une clé de déchiffrement. RLS sépare les comptes ordinaires et ne protège pas contre un administrateur privilégié. Le stockage chiffré du fournisseur ou TLS seul serait insuffisant. La future charge doit être chiffrée et authentifiée en Rust, y compris ses métadonnées métier. Les clés locales, codes de secours, PDF, sauvegardes, enveloppes biométriques, fichiers d’authentification, jetons et caches sont exclus du flux.

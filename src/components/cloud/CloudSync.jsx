@@ -23,7 +23,10 @@ export const messages = {
   preuve: 'La vérification de l’ordinateur a échoué.',
   corrompu: 'Le document distant est endommagé. Synchronisation suspendue.',
   incompatible: 'Impossible de réunir ces coffres en toute sécurité. Vos accès locaux sont conservés.',
-  stockage: 'Vérifiez le trousseau et l’espace disponible.',
+  trousseau_mac: 'Pour associer ce Mac, Clave peut enregistrer ses clés de synchronisation dans le trousseau de session de macOS. Ces clés resteront hors d’iCloud.',
+  trousseau: 'Clave ne peut pas accéder au trousseau système. Déverrouillez-le et autorisez Clave à y accéder, puis réessayez.',
+  identite: 'Les clés de cet ordinateur sont absentes ou invalides. Vérifiez que vous utilisez la session système d’origine. Vos accès restent locaux.',
+  stockage: 'Impossible de lire ou d’enregistrer les données de synchronisation sur cet ordinateur. Vérifiez les autorisations et l’espace disponible, puis réessayez.',
   taille: 'Le coffre dépasse la taille autorisée pour la synchronisation.',
   annule: 'Opération annulée.',
   erreur: 'Opération interrompue. Vérifiez les fichiers et les autorisations.',
@@ -40,6 +43,7 @@ const connection = {
 }
 
 export function CloudSync({ report, busy, error, run, realtime, automatic, link }) {
+  const macKeychain = report?.etat === 'trousseau_mac'
   const action = (label, operation) => (
     <button className="secondary-button" disabled={busy || Boolean(link)} type="button" onClick={() => run(operation)}>{label}</button>
   )
@@ -53,11 +57,12 @@ export function CloudSync({ report, busy, error, run, realtime, automatic, link 
         {report?.derniere > 0 && <> Dernière synchronisation réussie le {new Date(report.derniere * 1000).toLocaleString('fr-FR')}.</>}
       </p>
       {report?.actif && <p className="settings-copy" aria-live="polite">{connection[realtime]}</p>}
-      {report && !report.actif && !report.suspendu && <p className="settings-copy">Synchronisation désactivée. Les modifications restent locales.</p>}
+      {report?.etat === 'autorise' && !report.actif && !report.suspendu && <p className="settings-copy">Synchronisation désactivée. Les modifications restent locales.</p>}
       {report?.attente && <p className="settings-copy">Modifications en attente.</p>}
       <div className="settings-actions">
         {action('Actualiser les ordinateurs', 'actualiser')}
-        {report?.disponible && !report.actif && (report.suspendu
+        {report?.disponible && macKeychain && !link && action('Utiliser le trousseau de session', 'connecter_avec_trousseau')}
+        {report?.disponible && !report.actif && !macKeychain && (report.suspendu
           ? action('Reprendre la synchronisation', 'reactiver')
           : action('Synchroniser ce coffre', 'connecter'))}
         {report?.actif && report.admin && action('Ajouter un ordinateur', { association: 'offrir' })}
@@ -71,7 +76,7 @@ export function CloudSync({ report, busy, error, run, realtime, automatic, link 
           {action('Refuser', { refuser: id })}
         </div>
       ))}
-      {report && <details>
+      {report && !macKeychain && <details>
         <summary className="settings-copy">Association manuelle par fichiers</summary>
         <p className="settings-copy">Transférez les fichiers de vérification directement entre vos deux ordinateurs sur un support de confiance. N’acceptez que la réponse provenant de votre deuxième ordinateur.</p>
         <div className="settings-actions">
