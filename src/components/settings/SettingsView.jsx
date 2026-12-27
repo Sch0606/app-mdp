@@ -6,6 +6,7 @@ import { motionProps, spring } from '../../motion/presets.js'
 import { DelaySelector } from './DelaySelector.jsx'
 import { DesktopAutofillSettings } from './DesktopAutofillSettings.jsx'
 import { CloudSync } from '../cloud/CloudSync.jsx'
+import { ReleaseNotes } from '../overlays/ReleaseNotes.jsx'
 import { Switch } from '../ui/index.js'
 import { displayHotkey, isMac } from '../../lib/hotkeys.js'
 import { biometryMethodTitle } from '../../lib/biometry.js'
@@ -68,8 +69,9 @@ const managerFormats = [
   ['LastPass', 'Options avancées › Exporter › fichier CSV'],
 ]
 
-export function SettingsView({ cloudSync, initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, kitStatus, recoveryConfigured, version, updateStatus, updateAvailable, onClose, onPreference, onAction }) {
+export function SettingsView({ cloudSync, initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, kitStatus, recoveryConfigured, updates, onClose, onPreference, onAction }) {
   const reduced = useReducedMotion()
+  const { release, status, available, busy, restartRequired } = updates
   const [section, setSection] = useState(initialSection)
   const [passwords, setPasswords] = useState({ old: '', next: '', confirm: '' })
   const [recoveryPassword, setRecoveryPassword] = useState('')
@@ -373,15 +375,21 @@ export function SettingsView({ cloudSync, initialSection = 'security', preferenc
 
               {section === 'about' && (
                 <article className="settings-card settings-card-wide about-card">
-                  <div><p className="section-label">À propos</p><h2>Clave <span id="app-version">{version ? `v${version}` : ''}</span></h2></div>
-                  <p className="settings-copy" id="update-status">{updateStatus || 'Version installée.'}</p>
+                  <div><p className="section-label">À propos</p><h2>Clave <span id="app-version">{release ? `v${release.version}` : ''}</span></h2></div>
+                  <p className="settings-copy" id="update-status" role="status">{status}</p>
+                  {release?.notes && (
+                    <details className="about-notes">
+                      <summary>Nouveautés de Clave {release.version}</summary>
+                      <ReleaseNotes notes={release.notes} />
+                    </details>
+                  )}
                   <p className="settings-copy about-website">
                     Pour en savoir plus sur Clave, suivre les nouveautés ou l’installer sur un autre ordinateur :{' '}
                     <button className="link-button" id="open-website" type="button" onClick={() => onAction('open-website')}>visitez le site officiel</button>.
                   </p>
                   <div className="settings-actions">
-                    <button className="secondary-button" id="check-update" type="button" onClick={() => onAction('check-update')}>Rechercher une mise à jour</button>
-                    {updateAvailable && <button className="primary-button" id="install-update" type="button" onClick={() => onAction('install-update')}>Installer puis redémarrer</button>}
+                    <button className="secondary-button" id="check-update" type="button" disabled={busy || restartRequired} onClick={updates.check}>Rechercher une mise à jour</button>
+                    {available && <button className="primary-button" id="install-update" type="button" disabled={busy} onClick={updates.install}>{restartRequired ? 'Redémarrer Clave' : 'Installer puis redémarrer'}</button>}
                   </div>
                 </article>
               )}

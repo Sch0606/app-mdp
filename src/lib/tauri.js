@@ -1,4 +1,5 @@
 import { check as checkUpdate } from '@tauri-apps/plugin-updater'
+import { relaunch } from '@tauri-apps/plugin-process'
 
 function getTauri() {
   const api = window.__TAURI__
@@ -6,10 +7,10 @@ function getTauri() {
   return api
 }
 
-async function checkUpdater() {
+async function checkUpdater(options) {
   const api = getTauri()
-  if (api.updater?.check) return api.updater.check()
-  return checkUpdate()
+  if (api.updater?.check) return api.updater.check(options)
+  return checkUpdate(options)
 }
 
 export const tauri = {
@@ -34,7 +35,7 @@ export const tauri = {
     return api.core.invoke('plugin:opener|open_url', { url })
   },
   get process() {
-    return getTauri().process
+    return getTauri().process ?? { relaunch }
   },
   get app() {
     return getTauri().app

@@ -4,6 +4,10 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      notes:
+        description: Nouveautés de cette version en français
+        type: string
 
 permissions:
   contents: read
@@ -66,6 +70,8 @@ jobs:
         # les actions sont épinglées par commit pour qu’un tag déplacé ne puisse pas la lire.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Les nouveautés restent consultables après le redémarrage, même hors ligne.
+          VITE_CLAVE_RELEASE_NOTES: ${{ github.event.release.body || inputs.notes }}
           CLAVE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.CLAVE_SUPABASE_PUBLISHABLE_KEY }}
           CLAVE_REQUIRE_CLOUD: "1"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -74,7 +80,7 @@ jobs:
           releaseId: ${{ github.event.release.id }}
           tagName: v__VERSION__
           releaseName: Clave v__VERSION__
-          releaseBody: Consultez les notes de version pour connaitre les changements.
+          releaseBody: ${{ github.event.release.body || inputs.notes }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

@@ -1,15 +1,16 @@
 import { targetOf, invalidateSecrets } from './lib/vaultSecrets.js'
 import { useVaultHealth } from './hooks/useVaultHealth.js'
 import { useCloudSync } from './hooks/useCloudSync.js'
+import { useAppUpdates } from './hooks/useAppUpdates.js'
 import { TagColorsContext } from './hooks/useTagColor.js'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { LaunchScreen } from './components/auth/LaunchScreen.jsx'
 import { LockScreen } from './components/auth/LockScreen.jsx'
 import { Toast } from './components/overlays/Toast.jsx'
+import { UpdateNotice } from './components/overlays/UpdateNotice.jsx'
 import { tauri, errorMessage } from './lib/tauri.js'
 import { refreshVaultFromExternalChange } from './lib/externalVaultSync.js'
-import { updateErrorMessage } from './lib/updates.js'
 import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey, isValidLockHotkey } from './lib/hotkeys.js'
 import { motionProps } from './motion/presets.js'
 import { initialVaultState, loadSnapshot, vaultReducer } from './state/vaultReducer.js'
@@ -91,12 +92,7 @@ export function App() {
   const [commandOpen, setCommandOpen] = useState(false)
   const [activityItems, setActivityItems] = useState({ history: [], trash: [] })
   const [toast, setToast] = useState('')
-  const [version, setVersion] = useState('')
-  const [updateStatus, setUpdateStatus] = useState('Version installée.')
-  const [pendingUpdate, setPendingUpdate] = useState(null)
-  useEffect(() => () => {
-    pendingUpdate?.close?.().catch(() => {})
-  }, [pendingUpdate])
+  const updates = useAppUpdates(phase, configured)
   const [autofill, setAutofill] = useState({ enabled: false, running: false, port: 32191, tokenPreview: '', desktopEnabled: false, desktopSupported: false, desktopNeedsPermission: false, desktopPlatform: '' })
   const [preferences, setPreferences] = useState(() => ({
     autoLockDelay: storedDelay('clave-auto-lock-delay', [0, 60_000, 300_000, 600_000, 1_800_000], 300_000),
@@ -675,7 +671,6 @@ export function App() {
     setActivityItems({ history: [], trash: [] })
     setToast('')
     setError('')
-    setPendingUpdate(null)
     setScreen('vault')
     dispatch({ type: 'reset' })
     setConfigured(true)
@@ -728,11 +723,6 @@ export function App() {
     setDrawer(null)
     setShareTarget(null)
     setScreen('settings')
-    try {
-      setVersion(await tauri.app.getVersion())
-    } catch (_) {
-      setVersion('')
-    }
     try {
       const status = await tauri.invoke('autofill_status')
       if (!isCurrentSession(session)) return
@@ -818,28 +808,17 @@ export function App() {
           await finishRotation(session, removed, 'Kit activé. L’ancienne clé ne fonctionne plus.')
           break
         }
+        case 'open-release-notes':
         case 'open-website': {
           try {
-            await tauri.openUrl(SITE_URL)
+            await tauri.openUrl(type === 'open-release-notes'
+              ? `https://github.com/Sch0606/app-mdp/releases/tag/v${encodeURIComponent(updates.release.version)}`
+              : SITE_URL)
           } catch (cause) {
             showToast(errorMessage(cause, 'Le site n’a pas pu être ouvert.'))
           }
           break
         }
-        case 'check-update': {
-          setUpdateStatus('Recherche en cours…')
-          const update = await tauri.updater.check()
-          setPendingUpdate(update)
-          setUpdateStatus(update ? `Version ${update.version} disponible.` : 'Clave est à jour.')
-          break
-        }
-        case 'install-update':
-          if (pendingUpdate) {
-            setUpdateStatus('Installation de la mise à jour…')
-            await pendingUpdate.downloadAndInstall()
-            await tauri.process.relaunch()
-          }
-          break
         case 'record-hotkey': {
           stopHotkeyCapture.current?.()
           showToast('Appuyez sur les touches à utiliser pour verrouiller (Échap pour annuler).')
@@ -938,9 +917,7 @@ export function App() {
       }
     } catch (cause) {
       if (!isCurrentSession(session)) return
-      const message = type === 'check-update' || type === 'install-update'
-        ? updateErrorMessage(cause)
-        : errorMessage(cause)
+      const message = errorMessage(cause)
       if (type === 'confirm-recovery-kit') {
         const auth = await tauri.invoke('auth_status').catch(() => null)
         if (!isCurrentSession(session)) return
@@ -953,8 +930,6 @@ export function App() {
         return
       }
       showToast(message)
-      // Seules les erreurs de mise à jour s’affichent dans « À propos ».
-      if (type === 'check-update' || type === 'install-update') setUpdateStatus(message)
     }
   }
 
@@ -1292,7 +1267,8 @@ export function App() {
       : null
   const menuTarget = entryMenu?.target
   const commandEntries = useMemo(() => allEntries(vault.categories), [vault.categories])
-
+  const canShowUpdate = phase === 'unlocked' && screen === 'vault' && !drawer && !commandOpen
+    && !recoveryKit && !categoryDialog && !backupDialog && !shareTarget && !importPreview && !cloudSync.link
 
   return (
     <div className="clave-app" data-testid="clave-app" data-theme={darkMode ? 'dark' : 'light'}>
@@ -1332,9 +1308,7 @@ export function App() {
                     preferences={preferences}
                     darkMode={darkMode}
                     biometry={biometry}
-                    version={version}
-                    updateStatus={updateStatus}
-                    updateAvailable={Boolean(pendingUpdate)}
+                    updates={updates}
                     autofill={autofill}
                     systemLock={systemLock}
                     screenProtection={screenProtection}
@@ -1432,6 +1406,9 @@ export function App() {
         onAction={handleCommandAction}
       />
       </Suspense>
+      {canShowUpdate && updates.showNotice && (
+        <UpdateNotice updates={updates} onOpenNotes={() => handleSettingsAction('open-release-notes')} />
+      )}
       <Toast message={toast} onDismiss={() => setToast('')} />
     </div>
   )

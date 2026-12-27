@@ -1028,6 +1028,59 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
    Surfaces flottantes : menus, fenêtres, palette, notifications
    ========================================================================== */
 
+/* La mise à jour reste visible jusqu’au choix de l’utilisateur. */
+.update-notice {
+  position: fixed;
+  z-index: 60;
+  right: 20px;
+  bottom: 20px;
+  width: min(374px, calc(100vw - 40px));
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-lg);
+}
+.update-notice .clave-card {
+  --card-radius: var(--r-xl);
+  --card-pad: 18px;
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.update-notice header { display: flex; align-items: center; gap: 12px; }
+.update-notice header .settings-icon { width: 42px; height: 42px; }
+.update-notice header .icon-button { margin: -4px -4px 0 auto; align-self: flex-start; }
+.update-notice h2 { margin: 0; font-size: 16px; }
+.update-notice header p { margin: 2px 0 0; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.update-notice footer { display: flex; gap: 8px; flex-wrap: wrap; }
+.update-notice footer button { flex: 1 0 auto; }
+.update-notice .text-button { justify-self: start; color: var(--accent-text); }
+.update-error { margin: 0; color: var(--danger); font-size: 13px; }
+.update-notice + .toast-region .swipe-toast[data-inline='false'] { top: 20px; bottom: auto; }
+
+.about-notes summary { cursor: pointer; color: var(--accent-text); font-size: 13.5px; font-weight: 600; }
+.about-notes .release-notes { margin-top: 12px; }
+.release-notes {
+  display: grid;
+  gap: 8px;
+  max-height: min(36vh, 300px);
+  padding: 14px 6px 0 0;
+  border-top: 1px solid var(--border);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--text-2);
+}
+.release-notes h3, .release-notes p { margin: 0; font-size: inherit; }
+.release-notes h3:not(:first-child) { margin-top: 6px; }
+.release-item { position: relative; padding-left: 16px; }
+.release-item::before { content: ''; position: absolute; top: .56em; left: 2px; width: 5px; height: 5px; border-radius: var(--r-pill); background: var(--accent-text); }
+
+@media (max-width: 700px) {
+  .update-notice { right: 14px; bottom: calc(68px + env(safe-area-inset-bottom, 0px)); width: min(374px, calc(100vw - 28px)); }
+}
+
 .context-menu {
   position: fixed;
   z-index: 110;

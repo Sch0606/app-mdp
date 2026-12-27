@@ -1,6 +1,53 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { updateErrorMessage } from '../../src/lib/updates.js'
+import { installedRelease, isUpgrade, markReleaseSeen, rememberUpdate, updateErrorMessage } from '../../src/lib/updates.js'
+
+function installStorage(t) {
+  const data = new Map()
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) },
+  })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else delete globalThis.localStorage
+  })
+}
+
+test('distingue la mise à niveau du redémarrage et du retour à une version antérieure', () => {
+  assert.equal(isUpgrade('0.9.9', '0.10.0'), true)
+  assert.equal(isUpgrade('1.0.0-rc.2', '1.0.0'), true)
+  assert.equal(isUpgrade('1.0.0', '1.0.0+build.2'), false)
+  assert.equal(isUpgrade('1.0.0', '1.0.0-beta.1'), false)
+  assert.equal(isUpgrade('1.1.0', '1.0.0'), false)
+  assert.equal(isUpgrade('inconnu', '1.0.0'), false)
+})
+
+test('une première configuration ne présente pas les notes comme une mise à jour', (t) => {
+  installStorage(t)
+  assert.equal(installedRelease('1.0.0', false, 'Première version').unread, false)
+  assert.equal(installedRelease('1.0.0', true, 'Première version').unread, false)
+})
+
+test('les notes embarquées couvrent aussi la première mise à jour depuis une ancienne installation', (t) => {
+  installStorage(t)
+  assert.equal(installedRelease('1.0.0', true, 'Notes incluses').unread, true)
+  markReleaseSeen('1.0.0')
+  assert.equal(installedRelease('1.0.0', true, 'Notes incluses').unread, false)
+})
+
+test('ne reprend les notes du manifeste que pour la version réellement installée', (t) => {
+  installStorage(t)
+  markReleaseSeen('1.0.0')
+  rememberUpdate({ version: '1.1.0', rawJson: { notes: 'Nouveau filtre' } })
+  assert.deepEqual(installedRelease('1.0.0', true), { version: '1.0.0', unread: false, notes: '' })
+  assert.equal(installedRelease('1.1.0', true).notes, 'Nouveau filtre')
+  assert.equal(installedRelease('1.1.0', true, 'Notes intégrées').notes, 'Notes intégrées')
+  assert.equal(installedRelease('1.2.0', true).notes, '')
+  rememberUpdate(null)
+  assert.equal(installedRelease('1.1.0', true).notes, '')
+})
 
 test('une coupure réseau n’est pas présentée comme « aucune mise à jour »', () => {
   const offline = updateErrorMessage(new Error('error sending request for url (https://github.com/x/releases/latest/download/latest.json)'))
