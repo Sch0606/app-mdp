@@ -37,14 +37,15 @@ de verrouillage et choisissez **Se déconnecter sur cet appareil**.
    coffre local ou créez-le et conservez son kit de secours. Si les deux coffres
    contiennent des accès, l’association les réunira sur les deux ordinateurs.
    Les catégories homonymes resteront distinctes, avec un numéro ajouté à leur nom.
-3. Comparez tous les groupes du code sur les deux écrans. Si tout correspond,
-   confirmez sur le deuxième ordinateur, puis autorisez-le sur le premier dans les
-   cinq minutes. En cas de doute, annulez. Aucun fichier à échanger.
+3. Sur le premier ordinateur, vérifiez la demande et saisissez le code à six chiffres
+   de votre application d’authentification dans les cinq minutes. En cas de doute,
+   annulez la demande.
 
-Les modifications sont chiffrées sur l’appareil. Les notifications privées déclenchent
-une relecture vérifiée quand le coffre est ouvert et le compte connecté. Après une
-coupure, Clave reprend la synchronisation à la reconnexion. La pause est disponible
-dans **Paramètres › Sauvegarde**. Une pause ne révoque pas l’appareil.
+Les modifications sont chiffrées sur l’appareil. La synchronisation démarre au
+déverrouillage et reprend après une coupure réseau. L’indicateur **Synchronisation**,
+au-dessus de **Paramètres**, affiche son état et l’heure du dernier échange réussi.
+Cliquez dessus pour ouvrir **Paramètres › Sauvegarde** et mettre la synchronisation
+en pause ou la reprendre. Une pause ne révoque pas l’appareil.
 Une synchronisation propage aussi les suppressions. Conservez des sauvegardes distinctes.
 
 Les essais automatisés sur deux profils ne remplacent ni un essai sur deux machines

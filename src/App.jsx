@@ -76,6 +76,7 @@ export function App() {
   const stopHotkeyCapture = useRef(null)
   const [recoveryKit, setRecoveryKit] = useState(null)
   const cloudSync = useCloudSync(phase, Boolean(recoveryKit))
+  const { setRefreshError } = cloudSync
   const [systemLock, setSystemLock] = useState(defaultSystemLock)
   const [screenProtection, setScreenProtection] = useState(defaultScreenProtection)
   const [biometry, setBiometry] = useState(emptyBiometry)
@@ -179,6 +180,10 @@ export function App() {
     return () => document.removeEventListener('keydown', onCommandShortcut)
   }, [phase])
 
+  const refreshOpenActivity = useEventCallback(async () => {
+    if (vault.view === 'trash' || vault.view === 'history') await loadActivity(vault.view, true)
+  })
+
   useEffect(() => {
     if (phase !== 'unlocked') return undefined
 
@@ -187,6 +192,7 @@ export function App() {
 
     const session = sessionGeneration.current
     tauri.listen('vault-changed', async (event) => {
+      const cloud = event?.payload === 'cloud'
       try {
         const refreshed = await refreshVaultFromExternalChange({
           phase,
@@ -194,9 +200,15 @@ export function App() {
           isCurrent: () => active && isCurrentSession(session),
           dispatch,
         })
-        if (active && refreshed) showToast(event?.payload === 'cloud' ? 'Coffre actualisé depuis Clave Cloud.' : 'Accès enregistré depuis le navigateur.')
+        if (!active || !refreshed) return
+        if (cloud) await refreshOpenActivity()
+        if (!active || !isCurrentSession(session)) return
+        setRefreshError('')
+        if (!cloud) showToast('Accès enregistré depuis le navigateur.')
       } catch (cause) {
-        if (active) showToast(errorMessage(cause, 'Le coffre n’a pas pu être actualisé.'))
+        if (!active || !isCurrentSession(session)) return
+        if (cloud) setRefreshError('L’affichage du coffre n’a pas pu être actualisé. Verrouillez puis rouvrez le coffre.')
+        else showToast(errorMessage(cause, 'Le coffre n’a pas pu être actualisé.'))
       }
     }).then((unlisten) => {
       if (active) stopListening = unlisten
@@ -207,7 +219,7 @@ export function App() {
       active = false
       stopListening()
     }
-  }, [phase])
+  }, [phase, setRefreshError, refreshOpenActivity])
 
   useEffect(() => {
     let active = true
@@ -999,7 +1011,7 @@ export function App() {
     }
   }
 
-  async function loadActivity(view) {
+  async function loadActivity(view, background = false) {
     const session = sessionGeneration.current
     const request = ++activityRequestGeneration.current[view]
     const current = () => isCurrentSession(session) && request === activityRequestGeneration.current[view]
@@ -1009,6 +1021,7 @@ export function App() {
     } catch (cause) {
       if (current()) {
         setActivityItems(previous => ({ ...previous, [view]: [] }))
+        if (background) throw cause
         showToast(errorMessage(cause))
       }
     }
@@ -1195,7 +1208,7 @@ export function App() {
         break
       }
       case 'add-category': setCategoryDialog({ type: 'create', value: '' }); break
-      case 'open-settings': await openSettings(); break
+      case 'open-settings': await openSettings(payload); break
       case 'lock': await lockVault(); break
       default: break
     }
@@ -1299,7 +1312,7 @@ export function App() {
                 <motion.div key="vault-screen" {...motionProps(reduced)}>
                   <Suspense fallback={null}>
                     <TagColorsContext.Provider value={vault.tagColors}>
-                      <VaultWorkspace report={report} state={vault} activityItems={activityItems[vault.view]} showToolbarLock={preferences.showToolbarLock} detail={detailPane} editing={Boolean(drawer)} onAction={stableVaultAction} />
+                      <VaultWorkspace report={report} syncIndicator={cloudSync.indicator} state={vault} activityItems={activityItems[vault.view]} showToolbarLock={preferences.showToolbarLock} detail={detailPane} editing={Boolean(drawer)} onAction={stableVaultAction} />
                     </TagColorsContext.Provider>
                   </Suspense>
                 </motion.div>

@@ -9,6 +9,7 @@ export { AuroraBackdrop } from './AuroraBackdrop.jsx'
 export { Beam } from './Beam.jsx'
 export { Slider } from './Slider.jsx'
 export { CountUp } from './CountUp.jsx'
+export { AlertCircle, ChevronRight, Clock3, RefreshCw } from './icons.js'
 // Effets typographiques utilisés tels quels.
 export { default as DecryptedText } from './reactbits/DecryptedText/DecryptedText.jsx'
 export { default as ShinyText } from './reactbits/ShinyText/ShinyText.jsx'

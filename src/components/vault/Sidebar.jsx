@@ -2,8 +2,9 @@ import { motion } from 'motion/react'
 import { FolderKey, LockKeyhole, Plus, Settings, Star, Tag } from '../ui/icons.js'
 import { memo } from 'react'
 import { spring } from '../../motion/presets.js'
+import { CloudSyncIndicator } from '../cloud/CloudSyncIndicator.jsx'
 
-export const Sidebar = memo(function Sidebar({ categories, activeCategory, view, favoritesCount, onView, onSelect, onCategoryMenu, onAdd, onSettings, onLock }) {
+export const Sidebar = memo(function Sidebar({ syncIndicator, categories, activeCategory, view, favoritesCount, onView, onSelect, onCategoryMenu, onAdd, onSettings, onLock }) {
   return (
     <aside className="sidebar">
       <div className="sidebar-brand">
@@ -45,7 +46,8 @@ export const Sidebar = memo(function Sidebar({ categories, activeCategory, view,
       </button>
 
       <div className="sidebar-footer">
-        <button id="settings-button" type="button" onClick={onSettings} aria-label="Paramètres" title="Paramètres">
+        {syncIndicator && <CloudSyncIndicator status={syncIndicator} onOpen={() => onSettings('backup')} />}
+        <button id="settings-button" type="button" onClick={() => onSettings()} aria-label="Paramètres" title="Paramètres">
           <Settings size={18} />
           <span>Paramètres</span>
         </button>

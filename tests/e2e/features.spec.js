@@ -484,7 +484,8 @@ for (const essai of [false, true]) {
         window.dispatchEvent(new Event('online'))
         window.dispatchEvent(new Event('online'))
       })
-      await expect(page.getByText(/Synchronisation terminée/)).toBeVisible()
+      await expect.poll(() => page.evaluate(() => window.__calls.filter(c => c.command === 'gerer_ordinateurs_cloud').length)).toBe(2)
+      await expect(page.getByText(/Synchronisation terminée/)).toHaveCount(0)
     } else {
       await expect(page.getByText(/Synchronisation désactivée/)).toBeVisible()
       await expect(page.getByRole('button', { name: 'Synchroniser maintenant' })).toHaveCount(0)
@@ -508,10 +509,10 @@ for (const dark of [true, false]) {
       ['reconnexion', 'Reconnexion au service temps réel'], ['distant', 'Modification distante détectée'],
     ]) {
       await emit('realtime-cloud', state)
-      await expect(page.getByText(label)).toBeVisible()
+      await expect(page.getByText(label)).toHaveCount(0)
     }
     await emit('auto-cloud', true)
-    await expect(page.getByText('Synchronisation automatique en cours')).toBeVisible()
+    await expect(page.getByText('Synchronisation automatique en cours')).toHaveCount(0)
     await emit('auto-cloud', false)
     await expect(page.getByText('Dernière synchronisation réussie')).toBeVisible()
     await emit('realtime-cloud', 'deconnecte')

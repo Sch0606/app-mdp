@@ -1,9 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { canResume, cloudSyncStatus } from '../lib/cloudSyncStatus.js'
 import { tauri, errorMessage } from '../lib/tauri.js'
-
-function canResume(report) {
-  return report.actif && !['acces', 'session', 'preuve', 'ancienne', 'corrompu', 'incompatible', 'trousseau', 'identite', 'stockage'].includes(report.etat)
-}
 
 export function useCloudSync(phase, blocked) {
   const checked = useRef(false)
@@ -11,9 +8,12 @@ export function useCloudSync(phase, blocked) {
   const started = useRef(0)
   const [report, setReport] = useState(null)
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [realtime, setRealtime] = useState('deconnecte')
   const [automatic, setAutomatic] = useState(false)
+  const [channel, setChannel] = useState(null)
+  const [offline, setOffline] = useState(() => !navigator.onLine)
+  const [refreshError, setRefreshError] = useState('')
+  const [error, setError] = useState('')
+  const [codeError, setCodeError] = useState('')
   const session = useRef(0)
   const active = useRef(false)
   const queued = useRef(false)
@@ -30,16 +30,20 @@ export function useCloudSync(phase, blocked) {
     }
     const current = session.current
     const association = operation?.association
+    const validating = Boolean(operation?.valider_association)
     const connecting = operation === 'connecter' || operation === 'connecter_avec_trousseau'
-    const onboarding = connecting || association !== undefined
+    const onboarding = connecting || association !== undefined || validating
     if (connecting || association === 'offrir' || (association === 'chercher' && !started.current)) {
       started.current = Date.now()
-      if (operation !== 'connecter') setLink({ phase: 'connexion' })
+      // Une offre démarre forcément une association. Pour « connecter »,
+      // attendre de savoir si ce coffre a réellement besoin d’un autre appareil.
+      setLink(association === 'offrir' ? { phase: 'suivi' } : null)
     }
     clearTimeout(timer.current)
     active.current = true
     setBusy(true)
     setError('')
+    if (onboarding) setCodeError('')
     let retry = false
     try {
       const result = await tauri.invoke('gerer_ordinateurs_cloud', { operation })
@@ -48,21 +52,24 @@ export function useCloudSync(phase, blocked) {
       const next = result.coffre
       // Une panne avant la création de la liaison exige de reprendre la
       // première connexion. « reprendre » ne traite que les coffres déjà liés.
-      const reconnect = connecting && !next.actif && next.etat === 'hors_ligne'
+      const reconnect = (connecting || association === 'chercher') && !next.actif && next.etat === 'hors_ligne'
       if (onboarding) {
-        const background = connecting && ['termine', 'suspendu', 'hors_ligne'].includes(next.etat)
-        if (association === 'annuler' || background) setLink(null)
+        const silent = ['termine', 'accepte', 'suspendu', 'hors_ligne', 'attente', 'expire', 'annule', 'conflit']
+        if (association === 'annuler') setLink(null)
         else if (next.liaison) setLink(next.liaison)
-        else if (next.etat === 'attente') setLink({ phase: 'interrompu' })
+        else if (silent.includes(next.etat)) setLink(null)
         else setLink({ phase: next.etat })
       }
       setReport(next)
       resume.current = reconnect ? 'connecter' : canResume(next) ? 'reprendre' : null
       if (!resume.current) queued.current = false
-      if (next.etat === 'termine') setRealtime(previous => previous === 'distant' ? 'abonne' : previous)
       retry = reconnect || (!association && next.actif && ['hors_ligne', 'incertain', 'expire', 'attente'].includes(next.etat))
     } catch (cause) {
       if (session.current !== current) return
+      if (validating) {
+        setCodeError(errorMessage(cause, 'Impossible de vérifier le code.'))
+        return
+      }
       setError(errorMessage(cause, 'Impossible de vérifier le compte Cloud.'))
       if (onboarding) setLink(association === 'annuler' ? null : { phase: 'erreur' })
       retry = operation === 'reprendre'
@@ -72,7 +79,7 @@ export function useCloudSync(phase, blocked) {
         setBusy(false)
         if (queued.current) {
           queued.current = false
-          timer.current = setTimeout(() => submit('reprendre'), 800)
+          timer.current = setTimeout(() => submit('reprendre'), 0)
         } else if (retry && resume.current && retries.current < 3) {
           const delay = 2000 * 4 ** retries.current++ + Math.random() * 800
           timer.current = setTimeout(() => submit(resume.current), delay)
@@ -82,7 +89,7 @@ export function useCloudSync(phase, blocked) {
   }, [])
 
   useEffect(() => {
-    if (phase !== 'unlocked' || !report?.actif || !report.admin || (link && link.phase !== 'termine') || busy) return
+    if (phase !== 'unlocked' || !report?.actif || !report.admin || link || busy) return
     let alive = true
     const stop = tauri.listen('demande-association', () => {
       if (alive && opened.current && resume.current === 'reprendre') run({ association: 'offrir' })
@@ -96,19 +103,21 @@ export function useCloudSync(phase, blocked) {
   useEffect(() => {
     if (busy || phase !== 'unlocked' || !link || !started.current) return
     const search = link.phase === 'recherche'
-    const poll = search || ['offre', 'demande', 'defi', 'attente'].includes(link.phase)
-    if (!poll && !link.code) return
+    const poll = search || link.phase === 'suivi'
+    if (!poll && link.phase !== 'validation') return
     const remaining = started.current + 300000 - Date.now()
     const timeout = setTimeout(() => {
-      if (Date.now() >= started.current + 300000) setLink({ phase: 'expire' })
-      else if (poll) run({ association: search ? 'chercher' : 'suivre' })
+      if (Date.now() >= started.current + 300000) {
+        setLink(null)
+        setReport(previous => ({ ...previous, etat: 'expire' }))
+      } else if (poll) run({ association: search ? 'chercher' : 'suivre' })
     }, poll ? Math.min(remaining, search ? 3500 : 1800) : remaining)
     return () => clearTimeout(timeout)
   }, [busy, link, phase, run])
 
   function closeLink() {
     if (busy) return
-    if (['offre', 'demande', 'defi', 'confirmer', 'comparer', 'attente'].includes(link?.phase)) {
+    if (link?.phase === 'validation' || link?.phase === 'suivi') {
       run({ association: 'annuler' })
     }
     started.current = 0
@@ -117,44 +126,43 @@ export function useCloudSync(phase, blocked) {
 
   useEffect(() => {
     let alive = true
-    const stops = []
-    const listen = (name, handler) => tauri.listen(name, handler).then(stop => {
-      if (alive) stops.push(stop)
-      else stop()
-    }).catch(() => {})
-    const schedule = () => {
+    const disconnected = () => setOffline(true)
+    const connected = () => {
+      setOffline(false)
       if (!resume.current || !opened.current) return
       clearTimeout(timer.current)
-      setReport(previous => previous?.actif ? { ...previous, etat: 'attente' } : previous)
-      timer.current = setTimeout(() => run(resume.current), 800)
+      timer.current = setTimeout(() => run(resume.current), 0)
     }
-    listen('realtime-cloud', ({ payload }) => {
-      if (opened.current) setRealtime(payload)
+    // Rust pilote le canal et les transferts. Les événements ne déclenchent
+    // aucune nouvelle requête depuis la vue.
+    const listen = (name, update) => tauri.listen(name, ({ payload }) => {
+      if (alive && opened.current) update(payload)
     })
-    listen('auto-cloud', ({ payload }) => {
-      if (!opened.current) return
-      setAutomatic(payload === true)
-      if (!payload) setRealtime(previous => previous === 'distant' ? 'abonne' : previous)
-    })
-    listen('rapport-cloud', ({ payload }) => {
-      if (!opened.current || !payload?.actif) return
+    const reportListener = listen('rapport-cloud', payload => {
+      if (!payload?.actif) return
       resume.current = canResume(payload) ? 'reprendre' : null
-      if (!resume.current) {
+      if (!resume.current || payload.etat === 'termine') {
         clearTimeout(timer.current)
         queued.current = false
       }
       setError('')
       setReport(payload)
     })
-    listen('etat-cloud', ({ payload }) => {
-      if (opened.current) setReport(previous => ({ ...previous, etat: payload }))
-    })
-    window.addEventListener('online', schedule)
+    const listeners = [
+      reportListener,
+      listen('auto-cloud', setAutomatic),
+      listen('realtime-cloud', status => {
+        if (status !== 'distant') setChannel(status)
+      }),
+    ]
+    window.addEventListener('online', connected)
+    window.addEventListener('offline', disconnected)
     return () => {
       alive = false
-      stops.forEach(stop => stop())
+      for (const stop of listeners) stop.then(unlisten => unlisten()).catch(() => {})
       clearTimeout(timer.current)
-      window.removeEventListener('online', schedule)
+      window.removeEventListener('online', connected)
+      window.removeEventListener('offline', disconnected)
     }
   }, [run])
 
@@ -167,13 +175,15 @@ export function useCloudSync(phase, blocked) {
       setLink(null)
       resume.current = null
       retries.current = 0
-      setRealtime('deconnecte')
-      setAutomatic(false)
+      setCodeError('')
       active.current = false
       queued.current = false
       clearTimeout(timer.current)
       setReport(null)
       setBusy(false)
+      setAutomatic(false)
+      setChannel(null)
+      setRefreshError('')
       setError('')
     }
   }, [phase])
@@ -193,6 +203,7 @@ export function useCloudSync(phase, blocked) {
       }
       checked.current = true
       if (status === 'pret') run('connecter')
+      if (status === 'actif') setReport(previous => previous ?? { etat: 'initialisation', actif: true, disponible: true })
       if (status === 'suspendu') setReport({ etat: 'suspendu', suspendu: true, actif: false, disponible: true })
     }
     check()
@@ -201,5 +212,8 @@ export function useCloudSync(phase, blocked) {
       clearTimeout(retry)
     }
   }, [phase, blocked, run])
-  return { report, busy, error, run, realtime, automatic, link, closeLink }
+  const indicator = useMemo(() => cloudSyncStatus({
+    report, busy: busy || automatic, channel, offline, error: refreshError || error, link,
+  }), [report, busy, automatic, channel, offline, refreshError, error, link])
+  return { report, busy, error: refreshError || error, run, link, closeLink, codeError, indicator, setRefreshError }
 }
