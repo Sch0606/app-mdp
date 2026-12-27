@@ -47,11 +47,55 @@ impl Ledger {
             .clone_from(&other.space);
         branch.separate_entries(remote)?;
         branch.separate_categories(remote)?;
+        branch.separate_tags(remote)?;
         Self::merge(&branch, remote)
     }
 }
 
 impl VaultState {
+    // Lors de l’association, réserver les noms du premier ordinateur avant
+    // que merge_catalog ne départage les homonymes par identifiant aléatoire.
+    fn separate_tags(&mut self, remote: &Self) -> Result<()> {
+        let mut names: BTreeSet<_> = self.tags.union(&remote.tags).cloned().collect();
+        let mut renamed = BTreeMap::new();
+        let ours = self.causal.as_mut().ok_or(INVALID)?;
+        for label in ours.tags.values_mut().filter(|l| l.version.live()) {
+            label.original = None;
+            if !remote.tags.contains(&label.name) {
+                continue;
+            }
+            let mut number = 2;
+            let name = loop {
+                let suffix = format!("-{number}");
+                let prefix: String = label
+                    .name
+                    .chars()
+                    .take(MAX_TAG_LENGTH - suffix.len())
+                    .collect();
+                let candidate = format!("{prefix}{suffix}");
+                if names.insert(candidate.clone()) {
+                    break candidate;
+                }
+                number += 1;
+            };
+            self.tags.remove(&label.name);
+            self.tags.insert(name.clone());
+            if let Some(color) = self.tag_colors.remove(&label.name) {
+                self.tag_colors.insert(name.clone(), color);
+            }
+            renamed.insert(label.name.clone(), name.clone());
+            label.name = name;
+        }
+        for entry in self.categories.values_mut().flatten() {
+            for tag in &mut entry.tags {
+                if let Some(name) = renamed.get(tag) {
+                    tag.clone_from(name);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn separate_entries(&mut self, remote: &Self) -> Result<()> {
         // Deux migrations d’une même ancienne sauvegarde peuvent avoir gardé
         // les mêmes filiations, même si les coffres ont ensuite divergé.

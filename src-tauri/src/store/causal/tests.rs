@@ -347,16 +347,25 @@ fn stale_writer_and_foreign_vault_cannot_overwrite_the_current_document() {
 #[test]
 fn independent_migrations_keep_both_versions_even_after_a_purge() {
     let (_dir, first) = fixture();
+    first
+        .change_tag("a", Some("a".into()), Some(TagColor::Blue))
+        .unwrap();
     let remote = first.load_state().unwrap();
     let id = remote.categories["C"][0].lineage.clone();
     let mut local = remote.clone();
     local.causal = None;
+    local.tags.insert("a-2".into());
+    local.tag_colors.insert("a".into(), TagColor::Green);
     local.categories.get_mut("C").unwrap()[0].mdp = "modification locale fictive".into();
     Ledger::initialize(&mut local).unwrap();
     let combined = Ledger::associate(&local, &remote).unwrap();
     let local_copy = &combined.categories["C (2)"][0];
     assert_ne!(local_copy.lineage, id);
     assert_eq!(local_copy.mdp, local.categories["C"][0].mdp);
+    assert_eq!(local_copy.tags, ["a-3"]);
+    assert_eq!(combined.tag_colors["a-3"], TagColor::Green);
+    assert_eq!(combined.tag_colors["a"], TagColor::Blue);
+    assert!(combined.tags.contains("a-2"));
     assert_eq!(combined.categories["C"], remote.categories["C"]);
     assert_eq!(combined.history.len(), 2);
     assert!(combined
