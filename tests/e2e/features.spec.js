@@ -28,14 +28,47 @@ async function installTauri(page, options = {}) {
     const listeners = new Map()
     window.__calls = []
     window.__emit = (name, payload) => (listeners.get(name) || []).forEach((handler) => handler({ event: name, payload }))
+    if (options.decalage) {
+      vault.Perso.push({ ...vault.Perso[1], plateforme: 'Voisin' })
+      for (const row of vault.Perso) row.identity = crypto.randomUUID()
+      window.__retirerPremier = () => {
+        vault.Perso.shift()
+        window.__emit('vault-changed', null)
+      }
+    }
+    if (options.editionConcurrente) {
+      vault.Perso[1].identity = 'fiche-stable'
+      vault.Perso[1].site = 'https://gitlab.com/'
+      window.__actualiserSecret = () => {
+        vault.Perso[1].mdp = 'variante-fictive'
+        vault.Perso[1].updated_at++
+        window.__emit('vault-changed', null)
+      }
+    }
 
     const invoke = async (command, args = {}) => {
       window.__calls.push({ command, args })
       switch (command) {
+        case 'gerer_ordinateurs_cloud': return { coffre: {
+          etat: args.operation === 'actualiser' ? 'autorise' : 'termine',
+          admin: true, actif: options.essai, essai: options.essai,
+          demandes: [['candidat', 'Deuxième ordinateur · windows']], derniere: 1800000000,
+        } }
         case 'signaler_activite': return undefined
         case 'auth_status': return structuredClone(auth)
         case 'biometrie_status': return { isAvailable: !!options.biometry, isEnabled: !!options.biometry, biometryType: 'None', error: null }
         case 'charger': return structuredClone(vault)
+        case 'modifier': {
+          const row = vault[args.categorie][args.index]
+          if (options.editionConcurrente && args.referenceOrigine) {
+            row.notes = args.notes ?? row.notes
+            row.email = args.email
+          }
+          if (options.decalage && args.reference !== JSON.stringify([args.categorie, args.index, row.identity])) {
+            throw new Error('Cet accès a changé. Sélectionnez-le de nouveau.')
+          }
+          return undefined
+        }
         case 'unlock': auth = { ...auth, unlocked: true }; return structuredClone(auth)
         case 'lock': auth = { ...auth, unlocked: false }; return structuredClone(auth)
         case 'setup_master_password':
@@ -96,8 +129,16 @@ async function installTauri(page, options = {}) {
       }
     }
 
+    const bridge = window.demoVault(invoke)
     window.__TAURI__ = {
-      core: { invoke: window.demoVault(invoke) },
+      core: { invoke: async (command, args) => {
+        const result = await bridge(command, args)
+        if (options.editionConcurrente && command === 'charger') {
+          const row = result.categories.Perso[1]
+          row.reference = String(row.updated_at)
+        }
+        return result
+      } },
       clipboardManager: { writeText: async (value) => { window.__copied = value }, readText: async () => window.__copied || '', clear: async () => { window.__copied = '' } },
       updater: { check: async () => null },
       process: { relaunch: async () => {} },
@@ -112,6 +153,60 @@ async function installTauri(page, options = {}) {
   }, options)
   await page.goto('/')
   await expect(page.locator('#launch-screen')).toHaveCount(0, { timeout: 15000 })
+}
+
+test('un rechargement décale la fiche sans remplacer le brouillon ni modifier la voisine', async ({ page }) => {
+  await installTauri(page, { decalage: true })
+  await page.getByRole('button', { name: 'Afficher GitLab' }).press('Enter')
+  await page.locator('#detail-edit').click()
+  await page.locator('#plateforme').fill('Brouillon')
+  await page.evaluate(() => window.__retirerPremier())
+  await expect(page.locator('.entry-row')).toHaveCount(2)
+  await page.locator('.btn-ajouter').click()
+  await expect(page.getByText('Cet accès a changé. Sélectionnez-le de nouveau.')).toBeVisible()
+  await expect(page.locator('#plateforme')).toHaveValue('Brouillon')
+  await page.locator('#close-entry-drawer').click()
+  await expect(page.locator('.detail-title')).toContainText('GitLab')
+  await expect(page.getByRole('button', { name: 'Afficher Voisin' })).toBeVisible()
+})
+
+test('transmet les deux références après actualisation du secret sans renvoyer le secret', async ({ page }) => {
+  await installTauri(page, { editionConcurrente: true })
+  await page.getByRole('button', { name: 'Afficher GitLab' }).press('Enter')
+  await page.locator('#detail-edit').click()
+  await page.locator('#email').fill('autre@example.fr')
+  await page.evaluate(() => window.__actualiserSecret())
+  await expect(page.getByText('Accès enregistré depuis le navigateur.')).toBeVisible()
+  await expect(page.locator('#email')).toHaveValue('autre@example.fr')
+  await page.locator('.btn-ajouter').click()
+  await expect(page.getByText('Accès modifié.')).toBeVisible()
+  const args = await page.evaluate(() => window.__calls.find(item => item.command === 'modifier').args)
+  expect(args).toMatchObject({
+    referenceOrigine: '2000000', reference: '2000001', email: 'autre@example.fr',
+    site: 'https://gitlab.com/', mdp: null, notes: null, totpSecret: null,
+  })
+})
+
+for (const dark of [true, false]) {
+  test(`enregistre sans choix manuel ni exposition des variantes en thème ${dark ? 'sombre' : 'clair'}`, async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem('clave-dark-mode', String(value)), dark)
+    await installTauri(page, { editionConcurrente: true })
+    await page.getByRole('button', { name: 'Afficher GitLab' }).press('Enter')
+    await page.locator('#detail-edit').click()
+    await page.locator('#mdp').fill('secret-fictif-du-brouillon')
+    await page.locator('#entry-notes').fill('note-fictive')
+    await page.evaluate(() => window.__actualiserSecret())
+    await expect(page.getByText('Accès enregistré depuis le navigateur.')).toBeVisible()
+    await page.locator('.btn-ajouter').click()
+    await expect(page.getByText('Accès modifié.')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Modifications simultanées' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Valider les choix' })).toHaveCount(0)
+    await expect(page.locator('body')).not.toContainText(/variante-fictive|secret-fictif-du-brouillon|note-fictive/)
+    const calls = await page.evaluate(() => window.__calls.filter(c => c.command === 'modifier'))
+    expect(calls).toHaveLength(1)
+    expect(calls[0].args).toMatchObject({ referenceOrigine: '2000000', reference: '2000001', notes: 'note-fictive' })
+    expect(calls[0].args).not.toHaveProperty('choix')
+  })
 }
 
 test('ajoute des étiquettes, les affiche et filtre par étiquette', async ({ page }) => {
@@ -249,7 +344,10 @@ test('compare, écarte puis fusionne les doublons dans la santé du coffre', asy
 
   await card.getByRole('button', { name: 'Fusionner' }).click()
   const call = await page.evaluate(() => window.__calls.find((item) => item.command === 'fusionner_doublons'))
-  expect(call.args).toEqual({ categorieGardee: 'Perso', indexGarde: 1, categorieRetiree: 'Travail', indexRetire: 0 })
+  expect(call.args).toEqual({
+    categorieGardee: 'Perso', indexGarde: 1, referenceGardee: JSON.stringify(['Perso', 1]),
+    categorieRetiree: 'Travail', indexRetire: 0, referenceRetiree: JSON.stringify(['Travail', 0]),
+  })
   await expect(card.locator('header strong')).toHaveText('0')
 })
 
@@ -371,6 +469,60 @@ test('partage via le serveur officiel sans configuration, ou via son propre serv
   expect(await page.evaluate(() => [localStorage.getItem('clave-share-custom'), localStorage.getItem('clave-share-server')]))
     .toEqual(['true', 'https://partage.exemple.fr'])
 })
+
+for (const essai of [false, true]) {
+  test('ordinateurs Cloud, activation contrôlée et reprise ' + (essai ? 'sombre' : 'claire'), async ({ page }) => {
+    await page.addInitScript(dark => localStorage.setItem('clave-dark-mode', String(dark)), essai)
+    await installTauri(page, { essai })
+    await page.locator('#settings-button').click()
+    await page.getByRole('button', { name: 'Sauvegarde' }).click()
+    await page.getByRole('button', { name: 'Actualiser les ordinateurs' }).click()
+    await expect(page.getByRole('button', { name: 'Vérifier la demande' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Refuser', exact: true })).toBeVisible()
+    if (essai) {
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('online'))
+        window.dispatchEvent(new Event('online'))
+      })
+      await expect(page.getByText(/Synchronisation terminée/)).toBeVisible()
+    } else {
+      await expect(page.getByText(/Synchronisation désactivée/)).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Synchroniser maintenant' })).toHaveCount(0)
+    }
+    const calls = await page.evaluate(() => window.__calls.filter(c => c.command === 'gerer_ordinateurs_cloud'))
+    expect(calls.map(c => c.args)).toEqual(essai ? [{ operation: 'actualiser' }, { operation: 'reprendre' }] : [{ operation: 'actualiser' }])
+  })
+}
+
+for (const dark of [true, false]) {
+  test('états du canal privé sans relance React en mode ' + (dark ? 'sombre' : 'clair'), async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem('clave-dark-mode', String(value)), dark)
+    await installTauri(page, { essai: true })
+    await page.locator('#settings-button').click()
+    await page.getByRole('button', { name: 'Sauvegarde' }).click()
+    const emit = (name, payload) => page.evaluate(([n, p]) => window.__emit(n, p), [name, payload])
+    const report = { actif: true, etat: 'termine', derniere: 1800000000 }
+    await emit('rapport-cloud', report)
+    for (const [state, label] of [
+      ['connecte', 'Abonnement en cours'], ['abonne', 'Abonnement privé actif'],
+      ['reconnexion', 'Reconnexion au service temps réel'], ['distant', 'Modification distante détectée'],
+    ]) {
+      await emit('realtime-cloud', state)
+      await expect(page.getByText(label)).toBeVisible()
+    }
+    await emit('auto-cloud', true)
+    await expect(page.getByText('Synchronisation automatique en cours')).toBeVisible()
+    await emit('auto-cloud', false)
+    await expect(page.getByText('Dernière synchronisation réussie')).toBeVisible()
+    await emit('realtime-cloud', 'deconnecte')
+    await emit('rapport-cloud', { ...report, etat: 'acces' })
+    await expect(page.getByText('Accès refusé')).toBeVisible()
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect(page.getByText('Accès refusé')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Synchroniser maintenant' })).toBeEnabled()
+    expect(await page.evaluate(() => window.__calls.filter(c => c.command === 'gerer_ordinateurs_cloud'))).toEqual([])
+  })
+}
 
 test('importe depuis un gestionnaire en conservant les dossiers', async ({ page }) => {
   await installTauri(page)

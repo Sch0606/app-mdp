@@ -396,7 +396,7 @@ pub fn matching_accounts_from_store(
     if guard.lock_epoch() != epoch {
         return Err("locked".into());
     }
-    let categories = guard.load()
+    let categories = guard.load_for_autofill()
         .map(crate::vault_view::Scoped)
         .map_err(|_| "locked".to_string())?;
     matching_accounts(&categories, origin)
@@ -620,7 +620,7 @@ pub fn candidate_status_from_store(
     if guard.lock_epoch() != epoch {
         return Err("locked".into());
     }
-    let categories = guard.load()
+    let categories = guard.load_for_autofill()
         .map(crate::vault_view::Scoped)
         .map_err(|_| "locked".to_string())?;
     resolve_candidate(&categories, candidate)
@@ -635,7 +635,7 @@ pub fn save_candidate(
     if !candidate.session.is_empty() && guard.autofill_session() != Some(candidate.session.as_str()) {
         return Err("locked".into());
     }
-    let categories = guard.load().map(crate::vault_view::Scoped).map_err(|_| "locked".to_string())?;
+    let categories = guard.load_for_autofill().map(crate::vault_view::Scoped).map_err(|_| "locked".to_string())?;
     let resolution = resolve_candidate(&categories, candidate)?;
 
     match (&resolution.action, &resolution.target) {
@@ -1173,7 +1173,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 .lock()
                 .ok()
                 .filter(|store| store.lock_epoch() == epoch)
-                .and_then(|store| store.load().ok())
+                .and_then(|store| store.load_for_autofill().ok())
                 .map(crate::vault_view::Scoped);
             let Some(categories) = categories else {
                 respond_error(

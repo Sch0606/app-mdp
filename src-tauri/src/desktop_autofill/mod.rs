@@ -415,7 +415,7 @@ fn on_focus(app: &AppHandle, change: FocusChange) {
         return;
     }
     let loaded = match runtime.store().lock() {
-        Ok(store) => store.load(),
+        Ok(store) => store.load_for_autofill(),
         Err(_) => return,
     };
     let login = matching::login_context(&field.program, &field.title);
@@ -713,7 +713,7 @@ pub fn fill(
             .store()
             .lock()
             .map_err(|_| "Coffre indisponible.".to_string())?
-            .load()
+            .load_for_autofill()
             .map_err(|_| "Déverrouillez Clave pour remplir ce champ.".to_string())?;
         // Un fournisseur d’accessibilité lent ne doit pas retenir toute
         // la copie déchiffrée du coffre.

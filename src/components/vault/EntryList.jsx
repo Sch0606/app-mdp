@@ -58,7 +58,7 @@ export function EntryList({ entries, emptyTag, showCategory, favoritesOnly, filt
   const reduced = useReducedMotion()
   const [copiedKey, flashCopied] = useFlash()
   const copy = async entry => {
-    if (await onCopy(entry)) flashCopied(`${entry.category}-${entry.index}`)
+    if (await onCopy(entry)) flashCopied(entry.identity ?? entry.reference)
   }
   if (!entries.length) {
     const Icon = emptyTag ? Tag : favoritesOnly ? Star : KeyRound
@@ -83,18 +83,18 @@ export function EntryList({ entries, emptyTag, showCategory, favoritesOnly, filt
     <div id="liste-mdp" className="entry-list">
       <AnimatePresence initial={false} mode="popLayout">
         {entries.map((entry, visibleIndex) => {
-          const totpKey = `${entry.category}-${entry.index}`
+          const rowKey = entry.identity ?? entry.reference
           const strength = report?.indicators?.[entry.reference]
           return (
             <EntryRow
-              key={totpKey}
+              key={rowKey}
               entry={entry}
               showCategory={showCategory}
               strength={strength}
               reduced={reduced}
               animationIndex={visibleIndex}
               selected={selected?.category === entry.category && selected?.index === entry.index}
-              copied={copiedKey === totpKey}
+              copied={copiedKey === rowKey}
               onSelect={onSelect}
               onEdit={onEdit}
               onCopy={copy}

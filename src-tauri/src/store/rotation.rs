@@ -1,14 +1,14 @@
-//! Le fichier de données v5 contient aussi ses enveloppes. Le remplacement de
-//! ce seul fichier est le point de publication, y compris à la première rotation.
+//! Les enveloppes v5 et v6 sont authentifiées intégralement. Toutes les
+//! publications courantes passent par la relecture du même document v6.
 use super::*;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod archive;
 mod kit;
+mod migration;
+mod sync;
 
 pub(super) const PREFIX: &str = "{\"header\":{";
-const VERSION: u8 = 5;
-
-// Les commandes utilisent le même Mutex<PasswordStore>. Ce verrou protège
-// également deux instances du magasin dans un même processus lors du basculement.
-static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+const VERSION: u8 = 6;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +22,10 @@ pub(super) struct Header {
     // Omission indispensable pour reproduire exactement les données associées des premières v5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kit_id: Option<String>,
+    // Absent en v5. Une ancienne inscription v4 peut encore contenir la DEK
+    // ou le maître. La première rotation désactive cette compatibilité.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    legacy_access: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -33,18 +37,48 @@ pub(super) struct Bundle {
 
 impl Header {
     fn validate(&self) -> Result<(), StoreError> {
-        if self.version != VERSION
+        // Une ouverture par le maître ne déchiffre pas l'emplacement de
+        // secours. Refuser au moins toute enveloppe tronquée avant migration.
+        let valid_wrap = |value: &str| {
+            STANDARD
+                .decode(value)
+                .is_ok_and(|bytes| bytes.len() == 12 + 32 + 16)
+        };
+        let valid_salt = |salt: &str, legacy: bool| {
+            STANDARD.decode(salt.trim()).is_ok_and(|bytes| {
+                if legacy {
+                    (MIN_SALT_BYTES..=MAX_SALT_BYTES).contains(&bytes.len())
+                } else {
+                    bytes.len() == MIN_SALT_BYTES && STANDARD.encode(bytes) == salt
+                }
+            })
+        };
+        let legacy_master = self.legacy_access
+            && matches!(self.auth.version, 1 | 2)
+            && self.auth.kdf == LEGACY_KDF
+            && !self.auth.verifier.is_empty()
+            && (MIN_KDF_ITERATIONS..=MAX_KDF_ITERATIONS).contains(&self.auth.iterations);
+        if !matches!(self.version, 5 | VERSION)
+            || (self.legacy_access && (self.version != VERSION || self.biometric.is_some()))
             || self.format != VAULT_FORMAT
             || self.cipher != VAULT_CIPHER
-            || self.auth.version != AUTH_VERSION
-            || !self.auth.verifier.is_empty()
-            || self.auth.kdf != KDF_NAME
-            || self.auth.iterations != KDF_ITERATIONS
-            || self
-                .auth
-                .recovery
-                .as_ref()
-                .is_some_and(|s| s.kdf != KDF_NAME || s.iterations != KDF_ITERATIONS)
+            || !valid_wrap(&self.auth.wrapped_key)
+            || !valid_salt(&self.auth.salt, legacy_master)
+            || self.biometric.as_ref().is_some_and(|s| !valid_wrap(s))
+            || self.auth.recovery.as_ref().is_some_and(|s| {
+                !valid_wrap(&s.wrapped_key) || !valid_salt(&s.salt, s.kdf == LEGACY_KDF)
+            })
+            || (!legacy_master
+                && (self.auth.version != AUTH_VERSION
+                    || !self.auth.verifier.is_empty()
+                    || self.auth.kdf != KDF_NAME
+                    || self.auth.iterations != KDF_ITERATIONS))
+            || self.auth.recovery.as_ref().is_some_and(|s| {
+                !(self.legacy_access
+                    && s.kdf == LEGACY_KDF
+                    && (MIN_KDF_ITERATIONS..=MAX_KDF_ITERATIONS).contains(&s.iterations))
+                    && (s.kdf != KDF_NAME || s.iterations != KDF_ITERATIONS)
+            })
             || self.kit_id.as_ref().is_some_and(|id| {
                 self.auth.recovery.is_none()
                     || id.len() != 20
@@ -87,6 +121,12 @@ impl Header {
 }
 
 impl Bundle {
+    // Seulement après ouverture vérifiée. Le préfixe aléatoire du document
+    // permet de reconnaître les anciennes fiches jusqu’à leur première écriture.
+    pub(super) fn document_nonce(&self) -> &str {
+        &self.payload[..16]
+    }
+
     pub(super) fn parse(raw: &str) -> Result<Self, StoreError> {
         let bundle: Self = serde_json::from_str(raw)?;
         bundle.header.validate()?;
@@ -99,7 +139,13 @@ impl Bundle {
             &self.payload,
             &serde_json::to_vec(&self.header)?,
         )?);
-        Ok(serde_json::from_slice(&plain)?)
+        let state: VaultState = serde_json::from_slice(&plain)?;
+        if self.header.version == VERSION {
+            causal::Ledger::validate(&state)?;
+        } else if state.causal.is_some() {
+            return Err(StoreError::InvalidVersion);
+        }
+        Ok(state)
     }
 
     fn seal(header: Header, key: &[u8; 32], state: &VaultState) -> Result<Vec<u8>, StoreError> {
@@ -139,14 +185,18 @@ impl PasswordStore {
     // Le sérialiseur v5 écrit toujours header en première position. Une
     // enveloppe lue pour orienter une ouverture ne fait jamais foi seule.
     pub(super) fn has_bundle(&self) -> Result<bool, StoreError> {
-        if !self.data_file.try_exists()? {
+        let path = self.source_path()?;
+        if path == self.data_file {
+            return Ok(true);
+        }
+        if !path.try_exists()? {
             return Ok(false);
         }
-        if !fs::symlink_metadata(&self.data_file)?.is_file() {
+        if !fs::symlink_metadata(path)?.is_file() {
             return Err(StoreError::UnsupportedFormat);
         }
         let mut bytes = Vec::new();
-        fs::File::open(&self.data_file)?
+        fs::File::open(path)?
             .take(PREFIX.len() as u64)
             .read_to_end(&mut bytes)?;
         Ok(bytes == PREFIX.as_bytes())
@@ -157,7 +207,11 @@ impl PasswordStore {
             return Ok(None);
         }
         let mut bytes = Vec::new();
-        fs::File::open(&self.data_file)?
+        let path = self.source_path()?;
+        if !fs::symlink_metadata(path)?.is_file() {
+            return Err(StoreError::UnsupportedFormat);
+        }
+        fs::File::open(path)?
             .take(MAX_AUTH_BYTES + PREFIX.len() as u64)
             .read_to_end(&mut bytes)?;
         let raw = bytes
@@ -165,38 +219,105 @@ impl PasswordStore {
             .ok_or(StoreError::InvalidKey)?;
         let header = Header::deserialize(&mut serde_json::Deserializer::from_slice(raw))?;
         header.validate()?;
+        if (path == self.data_file) != (header.version == VERSION) {
+            return Err(StoreError::UnsupportedFormat);
+        }
         Ok(Some(header))
     }
 
-    pub(super) fn save_bundle(&self, state: &VaultState) -> Result<(), StoreError> {
+    pub(super) fn save_version(
+        &self,
+        state: &VaultState,
+        rename: Option<causal::Rename<'_>>,
+        expiration: bool,
+    ) -> Result<(), StoreError> {
+        if !self.write_change(state, rename, expiration)? {
+            return Err(StoreError::UncertainWrite);
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_expiration(&self, state: &VaultState) -> Result<(), StoreError> {
+        self.save_version(state, None, true)
+    }
+
+    /// Service local sans commande IPC ni transport. Uniquement une réplique
+    /// complète, authentifiée avec la clé courante, du même espace causal.
+    pub(crate) fn merge_snapshot(&self, encrypted: &str) -> Result<(), StoreError> {
+        if encrypted.len() as u64 > MAX_VAULT_BYTES {
+            return Err(StoreError::TooLarge);
+        }
+        let _writer = self.writer()?;
         let key = self.require_key()?;
-        let raw = read_bounded(&self.data_file, MAX_VAULT_BYTES)?;
-        let current = Bundle::parse(&raw)?;
-        drop(raw);
-        // Ne jamais réauthentifier un en-tête substitué avec une session ouverte.
-        current.open(key)?;
-        let bytes = Bundle::seal(current.header, key, state)?;
-        Self::write_atomically(&self.data_file, &bytes)
+        let current = Bundle::parse(&read_bounded(&self.data_file, MAX_VAULT_BYTES)?)?;
+        let remote = Bundle::parse(encrypted)?;
+        if current.header.version != VERSION
+            || remote.header.version != VERSION
+            || current.header.generation != remote.header.generation
+        {
+            return Err(StoreError::InvalidVersion);
+        }
+        let before = current.open(key)?;
+        let state = causal::Ledger::merge(&before, &remote.open(key)?)?;
+        if state != before {
+            let bytes = Bundle::seal(current.header, key, &state)?;
+            if !self.verified_replace(bytes, &state, Some(key), |_, _| Ok(()))? {
+                return Err(StoreError::UncertainWrite);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_change(
+        &self,
+        state: &VaultState,
+        rename: Option<causal::Rename<'_>>,
+        expiration: bool,
+    ) -> Result<bool, StoreError> {
+        let _writer = self.writer()?;
+        let key = self.require_key()?;
+        let current = Bundle::parse(&read_bounded(&self.data_file, MAX_VAULT_BYTES)?)?;
+        let before = current.open(key)?;
+        if current.header.version != VERSION {
+            return Err(StoreError::UnsupportedFormat);
+        }
+        let mut candidate = state.clone();
+        let expired = if expiration {
+            before
+                .trash
+                .iter()
+                .map(|t| t.entry.lineage.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        causal::Ledger::record(&before, &mut candidate, rename, &expired)?;
+        let bytes = Bundle::seal(current.header, key, &candidate)?;
+        self.verified_replace(bytes, &candidate, Some(key), |_, _| Ok(()))
     }
 
     pub(crate) fn pairing_generation(&self) -> Result<Option<String>, StoreError> {
-        Ok(self.bundle_header()?.map(|header| header.generation))
+        Ok(self
+            .bundle_header()?
+            .filter(|h| !h.legacy_access)
+            .map(|header| header.generation))
     }
 
     pub(crate) fn biometric_enrollment(&self) -> Result<Option<bool>, StoreError> {
         Ok(self
             .bundle_header()?
+            .filter(|h| !h.legacy_access)
             .map(|header| header.biometric.is_some()))
     }
 
     pub fn unlock_with_vault_key(&mut self, encoded: &str) -> Result<(), StoreError> {
-        let key = if let Some(header) = self.bundle_header()? {
+        let auth = self.read_auth_file()?;
+        let key = if let Some(header) = self.bundle_header()?.filter(|h| !h.legacy_access) {
             header.biometric_key(&*Self::decode_key(encoded)?)?
         } else {
-            self.read_auth_file()?;
             Self::decode_key(encoded)?
         };
-        self.open_verified(key, false, None)
+        self.open_verified(key, false, None, &auth)
             .map_err(|error| match error {
                 StoreError::Crypto => StoreError::InvalidKey,
                 other => other,
@@ -205,7 +326,9 @@ impl PasswordStore {
 
     pub(crate) fn unlock_biometric(&mut self, secret: &str) -> Result<(), StoreError> {
         match self.unlock_with_vault_key(secret) {
-            Err(StoreError::InvalidKey) if !self.has_bundle()? => self.unlock(secret.to_owned()),
+            Err(StoreError::InvalidKey) if self.biometric_enrollment()?.is_none() => {
+                self.unlock(secret.to_owned())
+            }
             result => result,
         }
     }
@@ -259,6 +382,7 @@ impl PasswordStore {
             auth: Self::build_auth_file(password, &key, recovery)?,
             biometric: None,
             kit_id: code.map(kit::identifier),
+            legacy_access: false,
         };
         if let Some(credential) = biometric {
             header.biometric = Some(Self::encrypt_payload_with_aad(
@@ -327,7 +451,7 @@ impl PasswordStore {
         let auth = self.read_auth_file()?;
         let old = Self::recovery_dek(&auth, &code)?;
         // Un ancien coffre vide et des données perdues seraient indiscernables.
-        if !self.data_file.try_exists()? {
+        if !self.source_path()?.try_exists()? {
             return Err(StoreError::MissingData);
         }
         let legacy = auth.version < AUTH_VERSION;
@@ -339,11 +463,11 @@ impl PasswordStore {
         }
         // La session de travail n’est jamais publiée en cas d’échec de la rotation.
         let mut work = Self::new(
-            self.data_file.clone(),
+            self.legacy_file.clone(),
             self.key_file.clone(),
             self.auth_file.clone(),
         );
-        work.vault_key = Some(old);
+        work.open_verified(old, legacy, None, &auth)?;
         let rotation = work.prepare_rotation(&password, Some(&code), None)?;
         let new_key = rotation.key.clone();
         work.publish(rotation, legacy, |_, _| Ok(()))?;
@@ -382,7 +506,7 @@ impl PasswordStore {
         legacy: bool,
         mut checkpoint: impl FnMut(Stage, &Path) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
-        let _writer = PUBLISH.lock().map_err(|_| StoreError::InvalidRotation)?;
+        let _writer = self.writer()?;
         if rotation.epoch != self.lock_epoch() {
             return Err(StoreError::InvalidRotation);
         }
@@ -406,7 +530,7 @@ impl PasswordStore {
     }
 
     fn generation_path(&self) -> PathBuf {
-        self.data_file.with_extension("generation")
+        self.legacy_file.with_extension("generation")
     }
 
     pub(super) fn recovery_status(&self) -> (Option<String>, Option<&'static str>) {
@@ -420,7 +544,7 @@ impl PasswordStore {
             }
         };
         let path = self.generation_path();
-        let warning = match (header.as_ref(), read_bounded(&path,64)) {
+        let warning = match (header.as_ref().filter(|h| !h.legacy_access), read_bounded(&path,64)) {
             (Some(h),Ok(g)) if g==h.generation => None,
             (None,Err(StoreError::Io(e))) if e.kind()==std::io::ErrorKind::NotFound => None,
             (Some(_),Err(_)) => Some("Génération sans témoin local lisible. Conservez vos kits et vérifiez le numéro actif après redémarrage."),
@@ -430,21 +554,7 @@ impl PasswordStore {
     }
 
     pub(super) fn save_restoration(&self, state: &VaultState) -> Result<bool, StoreError> {
-        let _writer = PUBLISH.lock().map_err(|_| StoreError::InvalidRotation)?;
-        let key = self.require_key()?;
-        let raw = read_bounded(&self.data_file, MAX_VAULT_BYTES)?;
-        let (bytes, bundle_key) = if raw.starts_with(PREFIX) {
-            let current = Bundle::parse(&raw)?;
-            current.open(key)?;
-            (Bundle::seal(current.header, key, state)?, Some(key))
-        } else {
-            self.open_sealed_vault(&serde_json::from_str(&raw)?)?;
-            (serde_json::to_vec_pretty(&self.seal_v4(state)?)?, None)
-        };
-        if bytes.len() as u64 > MAX_VAULT_BYTES {
-            return Err(StoreError::TooLarge);
-        }
-        self.verified_replace(bytes, state, bundle_key, |_, _| Ok(()))
+        self.write_change(state, None, false)
     }
 
     fn verified_replace(
@@ -475,8 +585,18 @@ impl PasswordStore {
             return Err(StoreError::Crypto);
         }
         checkpoint(Stage::Verified, temp.path())?;
+        #[cfg(test)]
+        migration::interrupt("vérifié")?;
         self.require_unlocked()?;
-        replace(temp, &self.data_file)
+        let result = replace(temp, &self.data_file, true)?;
+        if result {
+            if let Some(notify) = &self.on_commit {
+                notify();
+            }
+        }
+        #[cfg(test)]
+        migration::interrupt("écrit")?;
+        Ok(result)
     }
 
     fn has_retired_marker(&self) -> bool {
@@ -484,17 +604,29 @@ impl PasswordStore {
     }
 }
 
-const RETIRED: &[u8] = br#"{"version":5,"format":"clave-vault"}"#;
+const RETIRED: &[u8] = br#"{"version":6,"format":"clave-vault"}"#;
 
 #[cfg(not(windows))]
-fn replace(temp: tempfile::NamedTempFile, target: &Path) -> Result<bool, StoreError> {
+fn replace(
+    temp: tempfile::NamedTempFile,
+    target: &Path,
+    overwrite: bool,
+) -> Result<bool, StoreError> {
     let dir = fs::File::open(target.parent().ok_or(StoreError::InvalidKey)?)?;
-    temp.persist(target).map_err(|e| e.error)?;
+    if overwrite {
+        temp.persist(target).map_err(|e| e.error)?;
+    } else {
+        temp.persist_noclobber(target).map_err(|e| e.error)?;
+    }
     Ok(dir.sync_all().is_ok())
 }
 
 #[cfg(windows)]
-fn replace(mut temp: tempfile::NamedTempFile, target: &Path) -> Result<bool, StoreError> {
+fn replace(
+    mut temp: tempfile::NamedTempFile,
+    target: &Path,
+    overwrite: bool,
+) -> Result<bool, StoreError> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, SetFileAttributesW, FILE_ATTRIBUTE_NORMAL, MOVEFILE_REPLACE_EXISTING,
@@ -516,7 +648,12 @@ fn replace(mut temp: tempfile::NamedTempFile, target: &Path) -> Result<bool, Sto
             || MoveFileExW(
                 src.as_ptr(),
                 dst.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                MOVEFILE_WRITE_THROUGH
+                    | if overwrite {
+                        MOVEFILE_REPLACE_EXISTING
+                    } else {
+                        0
+                    },
             ) == 0
         {
             return Err(std::io::Error::last_os_error().into());

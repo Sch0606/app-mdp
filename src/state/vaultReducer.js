@@ -17,6 +17,27 @@ export function loadSnapshot(data) {
   return { type: 'load', categories: data.categories, tags: data.tags, tagColors: data.tagColors ?? {} }
 }
 
+// Une position peut maintenant appartenir à un voisin. En cas de doute,
+// laisser la fiche vide. La référence de version peut changer après édition.
+function locateSelection(state, categories) {
+  if (!state.selected) return null
+  const { category, index } = state.selected
+  const previous = state.categories[category]?.[index]
+  if (!previous) return null
+  let match = null
+  for (const [name, rows] of Object.entries(categories)) {
+    for (const [position, row] of rows.entries()) {
+      const same = previous.identity
+        ? row.identity === previous.identity
+        : row === previous || (previous.reference && row.reference === previous.reference)
+      if (!same) continue
+      if (match) return null
+      match = { category: name, index: position }
+    }
+  }
+  return match
+}
+
 export function vaultReducer(state, action) {
   switch (action.type) {
     case 'load': {
@@ -34,7 +55,8 @@ export function vaultReducer(state, action) {
           for (const tag of entry.tags || []) tags.add(tag)
         }
       }
-      const current = state.selected && categories[state.selected.category]?.[state.selected.index]
+      const candidate = locateSelection(state, categories)
+      const current = candidate && categories[candidate.category][candidate.index]
       const inView = (category, entry) => {
         if (state.view === 'tags') return true
         if (state.view === 'favorites') return entry.favorite
@@ -48,7 +70,7 @@ export function vaultReducer(state, action) {
         if (state.filter === 'favorites') return entry.favorite
         return true
       }
-      const selected = current && matches(state.selected.category, current) ? state.selected : null
+      const selected = current && matches(candidate.category, current) ? candidate : null
       const missingTag = tag && (state.view === 'tags'
         ? !tags.has(tag)
         : !Object.entries(categories).some(([category, entries]) => entries.some(entry => matches(category, entry))))
@@ -77,11 +99,16 @@ export function vaultReducer(state, action) {
         return { ...state, view: action.view, query: '', filter: 'all', selected: null }
       }
       return { ...state, view: action.view }
-    case 'select-entry':
-      return { ...state, selected: action.entry ? { category: action.entry.category, index: action.entry.index } : null }
+    case 'select-entry': {
+      const { category, index, reference } = action.entry ?? {}
+      const row = state.categories[category]?.[index]
+      const valid = row && (!reference || row.reference === reference)
+      return { ...state, selected: valid ? { category, index } : null }
+    }
     case 'mark-accessed': {
       const entries = state.categories[action.category]
       if (!entries?.[action.index]) return state
+      if (action.reference && entries[action.index].reference !== action.reference) return state
       const next = entries.map((entry, index) => index === action.index ? { ...entry, last_accessed: action.at } : entry)
       return { ...state, categories: { ...state.categories, [action.category]: next } }
     }

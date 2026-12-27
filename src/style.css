@@ -12,6 +12,7 @@
   --bg: #f6f7f6;
   --bg-sunken: #eef1ef;
   --surface: #ffffff;
+  --qr-paper: #ffffff;
   --surface-2: #f2f4f3;
   --surface-3: #e8ecea;
   --overlay: rgba(14, 22, 19, .36);
@@ -414,9 +415,33 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
 }
 .auth-brand { display: flex; align-items: center; gap: 12px; }
 .auth-brand-mark { flex: none; width: 40px; height: 40px; }
-.auth-brand > span:last-child { display: grid; gap: 1px; }
+.auth-brand > span { display: grid; gap: 1px; }
 .auth-brand strong { font-size: 15px; font-weight: 600; }
 .auth-brand small { color: var(--text-3); font-size: 12px; }
+.auth-brand .cloud-entry { margin-left: auto; color: var(--accent-text); background: var(--accent-soft); }
+.cloud-account .auth-heading { margin: 22px 0; overflow-wrap: anywhere; }
+.cloud-account .cloud-back { margin-left: -8px; color: var(--text-2); }
+.cloud-account .cloud-code { font-family: var(--mono); letter-spacing: .24em; }
+.cloud-notice { margin: 0; }
+.cloud-account .cloud-state { display: flex; align-items: center; gap: 7px; color: var(--accent-text); }
+.cloud-account .auth-form { grid-template-columns: minmax(0, 1fr); }
+.cloud-account .auth-submit { white-space: normal; }
+.cloud-security { display: grid; gap: 12px; margin-bottom: 12px; padding: 14px; background: var(--surface-2); border-radius: var(--r-lg); }
+.cloud-security .secondary-button { border-radius: var(--r-sm); }
+.cloud-devices { display: grid; min-width: 0; gap: 4px; padding: 8px; margin: 4px 0; border: 1px solid var(--border); border-radius: var(--r-md); font-size: 13px; }
+.cloud-devices legend { padding: 0 6px; color: var(--text-2); font-weight: 500; }
+.cloud-devices li, .cloud-devices label { display: flex; gap: 10px; align-items: center; padding: 6px 8px; }
+.cloud-devices li { justify-content: space-between; }
+.cloud-devices label { border-radius: var(--r-xs); cursor: pointer; }
+.cloud-devices label:has(:checked) { color: var(--accent-text); background: var(--accent-soft); }
+.cloud-devices input { margin: 0; accent-color: var(--accent); }
+.cloud-devices bdi { overflow-wrap: anywhere; }
+.cloud-devices .text-button { color: var(--danger); }
+.cloud-qr { justify-self: center; display: block; width: min(226px, 100%); aspect-ratio: 1; padding: 12px; background: var(--qr-paper); border-radius: var(--r-md); }
+.cloud-uri { min-height: 84px; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+.cloud-help, .cloud-notice { color: var(--text-2); font-size: 13px; line-height: 1.5; }
+.cloud-help summary { cursor: pointer; margin-top: 6px; color: var(--accent-text); }
+.cloud-help p { margin: 6px 0; }
 .auth-heading { margin: 28px 0 24px; }
 .auth-heading p { margin: 0 0 8px; color: var(--accent-text); font-size: 12px; font-weight: 600; }
 .auth-heading h1 { margin: 0; font-size: 26px; line-height: 1.15; letter-spacing: -0.025em; }
@@ -979,6 +1004,13 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
 .tag-chip button:hover { background: color-mix(in srgb, currentColor 14%, transparent); }
 
 .drawer-actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; margin-top: 6px; padding-top: 18px; border-top: 1px solid var(--border); }
+.edit-review { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-2); font-size: 13px; }
+.edit-review h3 { margin: 0; font-size: 15px; }
+.edit-review p { margin: 0; color: var(--text-2); line-height: 1.45; }
+.edit-review fieldset { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; padding: 0; min-width: 0; border: 0; }
+.edit-review legend { padding: 0; font-weight: 600; }
+.edit-review label { display: flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
+.entry-drawer .edit-review input { width: 16px; min-height: 16px; margin: 0; padding: 0; accent-color: var(--accent); }
 
 /* ==========================================================================
    Surfaces flottantes : menus, fenêtres, palette, notifications

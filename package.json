@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "tauri": "tauri",
-    "dev": "tauri dev",
+    "tauri": "node tools/tauri.cjs",
+    "dev": "node tools/tauri.cjs dev",
     "build": "tauri build",
     "web:dev": "vite",
     "web:build": "vite build",

@@ -33,6 +33,7 @@ impl Snapshot {
 
 #[derive(Serialize)]
 pub struct Summary {
+    identity: String,
     reference: String,
     plateforme: String,
     email: String,
@@ -55,6 +56,16 @@ pub struct Target {
     pub reference: String,
 }
 
+impl Target {
+    pub(crate) fn matches(&self, store: &PasswordStore, entry: &PasswordEntry, expected: &str) -> bool {
+        expected.len() == 43 && bool::from(
+            reference(&store.view_key[..], &self.categorie, self.index, entry)
+                .as_bytes()
+                .ct_eq(expected.as_bytes()),
+        )
+    }
+}
+
 pub fn main_only(label: &str) -> Result<(), String> {
     if label == "main" {
         Ok(())
@@ -63,21 +74,34 @@ pub fn main_only(label: &str) -> Result<(), String> {
     }
 }
 
-// Une référence n'est valide que pour cette session et cette version à cette position.
-// Les anciens coffres peuvent ne pas encore disposer d’un identifiant persistant.
+// La vue peut suivre une fiche pendant la session sans recevoir sa filiation.
+// Ce pseudonyme seul n’autorise aucune opération.
+fn identity(key: &[u8], lineage: &str) -> String {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepte toute taille de clé");
+    mac.update(b"clave/vue/identite/v1");
+    mac.update(lineage.as_bytes());
+    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
+}
+
+// La consultation seule ne périme pas un brouillon. Toutes les valeurs
+// éditables participent au contrôle, y compris les étiquettes et l’icône.
 pub fn reference(key: &[u8], category: &str, index: usize, entry: &PasswordEntry) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepte toute taille de clé");
+    mac.update(b"clave/vue/version/v1");
     mac.update(&(index as u64).to_be_bytes());
     mac.update(&entry.updated_at.to_be_bytes());
+    mac.update(&[u8::from(entry.favorite)]);
     for part in [
         category,
+        &entry.lineage,
+        &entry.icon_url,
         &entry.plateforme,
         &entry.email,
         &entry.site,
         &entry.mdp,
         &entry.notes,
         &entry.totp_secret,
-    ] {
+    ].into_iter().chain(entry.tags.iter().map(String::as_str)) {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part.as_bytes());
     }
@@ -109,6 +133,7 @@ pub fn project(store: &PasswordStore, data: CategoryMap) -> View {
                 .iter_mut()
                 .enumerate()
                 .map(|(index, e)| Summary {
+                    identity: identity(&store.view_key[..], &e.lineage),
                     reference: reference(&store.view_key[..], category, index, e),
                     plateforme: std::mem::take(&mut e.plateforme),
                     email: std::mem::take(&mut e.email),
@@ -144,13 +169,7 @@ pub fn selected<T>(
         .0
         .get(&target.categorie)
         .and_then(|v| v.get(target.index))
-        .filter(|e| {
-            bool::from(
-                reference(&store.view_key[..], &target.categorie, target.index, e)
-                    .as_bytes()
-                    .ct_eq(target.reference.as_bytes()),
-            )
-        })
+        .filter(|entry| target.matches(store, entry, &target.reference))
         .ok_or("Cet accès a changé. Sélectionnez-le de nouveau.")?;
     store.require_unlocked().map_err(|e| e.to_string())?;
     action(entry)
@@ -467,6 +486,47 @@ mod tests {
         other.notes.push('!');
         store.update_password("Pro".into(), 0, other).unwrap();
         assert!(selected(&store, &target, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn stale_targets_reject_twins_and_metadata_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let mut store = PasswordStore::new(p.join("data"), p.join("key"), p.join("auth"));
+        store.setup_master_password("phrase synthétique pour les tests".into()).unwrap();
+        let mut row = sample();
+        row.tags.push("initial".into());
+        store.add_passwords(vec![("C".into(), row.clone()), ("C".into(), row)]).unwrap();
+        let target = || Target {
+            categorie: "C".into(),
+            index: 0,
+            reference: project(&store, store.load().unwrap())["C"][0].reference.clone(),
+        };
+        let before = target();
+        let initial = project(&store, store.load().unwrap());
+        assert!(initial["C"][0].identity != initial["C"][1].identity);
+        let wire = serde_json::to_string(&initial).unwrap();
+        for row in &store.load().unwrap()["C"] {
+            assert!(!wire.contains(&row.lineage));
+        }
+        store.delete_password("C".into(), 0).unwrap();
+        assert!(selected(&store, &before, |_| Ok(())).is_err());
+        let after = project(&store, store.load().unwrap());
+        assert!(initial["C"][1].identity == after["C"][0].identity);
+        let before = target();
+        store.change_tag("initial", Some("nouveau".into()), None).unwrap();
+        assert!(selected(&store, &before, |_| Ok(())).is_err());
+        store.lock();
+        store.unlock("phrase synthétique pour les tests".into()).unwrap();
+        assert!(after["C"][0].identity != project(&store, store.load().unwrap())["C"][0].identity);
+        let row = sample();
+        let original = reference(&[1; 32], "C", 0, &row);
+        for changed in [
+            PasswordEntry { icon_url: "icone".into(), ..row.clone() },
+            PasswordEntry { favorite: true, ..row.clone() },
+        ] {
+            assert!(reference(&[1; 32], "C", 0, &changed) != original);
+        }
     }
 
     #[test]

@@ -24,7 +24,7 @@ export function demoVault(invoke) {
   function project(vault) {
     records = new Map()
     return Object.fromEntries(Object.entries(vault).map(([category, entries]) => [category, entries.map((entry, index) => {
-      const ref = JSON.stringify([category, index])
+      const ref = entry.identity ? JSON.stringify([category, index, entry.identity]) : JSON.stringify([category, index])
       records.set(ref, entry)
       for (const tag of entry.tags || []) tags.add(tag)
       return summary(entry, ref)

@@ -1,0 +1,76 @@
+const messages = {
+  inactif: 'Synchronisation désactivée.',
+  inconnu: 'Pour rejoindre le coffre, ouvrez l’invitation du premier ordinateur.',
+  demande: 'Demande envoyée. Faites-la vérifier sur le premier ordinateur dans les cinq minutes.',
+  invitation: 'Invitation enregistrée. Ouvrez-la directement sur le deuxième ordinateur.',
+  verification: 'Ouvrez la vérification sur le deuxième ordinateur et rapportez sa réponse.',
+  reponse: 'Remettez la réponse au premier ordinateur, puis actualisez après son accord.',
+  accepte: 'Ordinateur autorisé.',
+  refus: 'Demande refusée.',
+  autorise: 'Cet ordinateur est autorisé.',
+  attente: 'En attente de synchronisation ou d’autorisation.',
+  hors_ligne: 'Hors ligne. Les modifications restent sur cet ordinateur.',
+  incertain: 'Envoi à vérifier. Clave relira le coffre avant de réessayer.',
+  termine: 'Synchronisation terminée.',
+  conflit: 'Résolution des modifications concurrentes…',
+  ancienne: 'Version inattendue. Vérifiez le registre sur le premier ordinateur.',
+  session: 'Session expirée. Reconnectez-vous.',
+  acces: 'Accès refusé. Vérifiez que cet ordinateur est toujours autorisé.',
+  expire: 'Demande expirée. Recommencez la vérification.',
+  preuve: 'La vérification de l’ordinateur a échoué.',
+  corrompu: 'Le document distant est endommagé. Synchronisation suspendue.',
+  incompatible: 'Coffre incompatible. L’activation exige un coffre de test neuf et vide.',
+  stockage: 'Vérifiez le trousseau et l’espace disponible.',
+  taille: 'Le coffre dépasse la taille autorisée pour la synchronisation.',
+  annule: 'Opération annulée.',
+  erreur: 'Opération interrompue. Vérifiez les fichiers et les autorisations.',
+}
+
+const connection = {
+  connexion: 'Connexion au service temps réel…',
+  connecte: 'Temps réel connecté. Abonnement en cours…',
+  abonne: 'Temps réel connecté. Abonnement privé actif.',
+  distant: 'Modification distante détectée. Vérification en attente.',
+  reconnexion: 'Reconnexion au service temps réel…',
+  indisponible: 'Reconnexion en cours. Si le problème persiste, vérifiez votre connexion et votre session Cloud.',
+  deconnecte: 'Temps réel déconnecté.',
+}
+
+export function CloudSync({ report, busy, error, run, realtime, automatic }) {
+  const action = (label, operation) => (
+    <button className="secondary-button" disabled={busy} type="button" onClick={() => run(operation)}>{label}</button>
+  )
+  return (
+    <article className="settings-card settings-card-wide" aria-label="Clave Cloud">
+      <div><p className="section-label">Clave Cloud</p><h2>Ordinateurs et synchronisation</h2></div>
+      <p className="settings-copy" role="status">
+        {automatic ? 'Synchronisation automatique en cours…' :
+          busy && report?.etat !== 'conflit' ? 'Vérification et synchronisation en cours…' :
+          error || messages[report?.etat] || 'Consultez les demandes depuis un ordinateur connecté.'}
+        {report?.derniere > 0 && <> Dernière synchronisation réussie le {new Date(report.derniere * 1000).toLocaleString('fr-FR')}.</>}
+      </p>
+      {report?.actif && <p className="settings-copy" aria-live="polite">{connection[realtime]}</p>}
+      {report && !report.actif && <p className="settings-copy">Synchronisation désactivée. Les modifications restent locales.</p>}
+      {report?.attente && <p className="settings-copy">Modifications en attente.</p>}
+      <div className="settings-actions">
+        {action('Actualiser les ordinateurs', 'actualiser')}
+        {report?.admin && action('Créer une invitation', 'inviter')}
+        {report && !report.admin && !report.actif && <>
+          {action('Ouvrir une invitation', 'demander')}
+          {action('Répondre à la vérification', 'repondre')}
+        </>}
+        {report?.verification && action('Vérifier la réponse et autoriser', 'accepter')}
+        {report?.actif && action('Synchroniser maintenant', 'reprendre')}
+        {report?.essai && !report.actif && report.etat === 'autorise' && action('Activer sur ce coffre de test vide', 'activer')}
+      </div>
+      {report?.demandes?.map(([id, name]) => (
+        <div className="settings-actions" key={id}>
+          <strong>{name} · Membre</strong>
+          {action('Vérifier la demande', { verifier: id })}
+          {action('Refuser', { refuser: id })}
+        </div>
+      ))}
+      {report && <p className="settings-copy">Transférez les fichiers de vérification directement entre vos deux ordinateurs sur un support de confiance. N’acceptez que la réponse provenant de votre deuxième ordinateur.</p>}
+    </article>
+  )
+}

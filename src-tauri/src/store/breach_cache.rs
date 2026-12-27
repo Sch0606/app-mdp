@@ -17,7 +17,7 @@ impl PasswordStore {
     }
 
     pub(crate) fn load_breach_cache(&self) -> Result<Cache, StoreError> {
-        let raw = read_bounded(&self.data_file.with_extension("breaches"), MAX_BYTES)?;
+        let raw = read_bounded(&self.legacy_file.with_extension("breaches"), MAX_BYTES)?;
         let data = Zeroizing::new(Self::decrypt_payload_with_aad(
             self.require_key()?,
             &raw,
@@ -33,7 +33,7 @@ impl PasswordStore {
             return Err(StoreError::TooLarge);
         }
         write_private_file(
-            &self.data_file.with_extension("breaches"),
+            &self.legacy_file.with_extension("breaches"),
             encrypted.as_bytes(),
         )?;
         Ok(())

@@ -1,5 +1,7 @@
 use super::*;
 
+mod publication;
+
 const MASTER: &str = "synthétique-ancien";
 const NEXT: &str = "huit1234";
 
@@ -28,6 +30,44 @@ fn fixture() -> (tempfile::TempDir, PasswordStore, String) {
 
 fn bundle(store: &PasswordStore) -> Bundle {
     Bundle::parse(&fs::read_to_string(&store.data_file).unwrap()).unwrap()
+}
+
+#[test]
+fn one_complete_kit_recovers_on_a_clean_profile_with_matching_data_only() {
+    let (_source, mut original, code) = fixture();
+    let groups: Vec<_> = code.split('-').collect();
+    assert_eq!(groups.len(), 8);
+    let lines = [groups[..4].join("-"), groups[4..].join("-")];
+    let normalized = PasswordStore::normalize_recovery_key(&lines.join("\n"));
+    assert_eq!(data_encoding::BASE32_NOPAD.decode(normalized.as_bytes()).unwrap().len(), 20);
+    let credential = PasswordStore::new_biometric_credential();
+    for bundled in [false, true] {
+        if bundled {
+            let rotation = original.prepare_biometry(MASTER.into(), &code, Some(&credential)).unwrap();
+            original.commit_rotation(rotation).unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut other = restart(dir.path());
+        assert!(other.recover_with_key(code.clone(), NEXT.into()).is_err());
+        if !bundled {
+            other.write_auth_file(&original.read_auth_file().unwrap()).unwrap();
+            assert!(matches!(other.recover_with_key(code.clone(), NEXT.into()), Err(StoreError::MissingData)));
+        }
+        // Uniquement les fichiers synthétiques de cette fixture, aucun secret système.
+        fs::copy(&original.data_file, &other.data_file).unwrap();
+        for line in &lines {
+            assert!(matches!(other.recover_with_key(line.clone(), NEXT.into()), Err(StoreError::InvalidRecoveryKey)));
+        }
+        other.recover_with_key(lines.join("\n"), NEXT.into()).unwrap();
+        let mut reopened = restart(dir.path());
+        assert!(reopened.unlock(MASTER.into()).is_err());
+        assert!(reopened.unlock_biometric(&credential).is_err());
+        reopened.unlock(NEXT.into()).unwrap();
+        assert_eq!(reopened.load().unwrap()["Tests"][0].plateforme, "Portail");
+        reopened.lock();
+        reopened.recover_with_key(code.clone(), "troisième mot de passe".into()).unwrap();
+        assert!(reopened.load().unwrap()["Tests"][0].notes == "privée");
+    }
 }
 
 #[test]
@@ -294,7 +334,7 @@ fn independently_prepared_concurrent_rotations_have_only_one_winner() {
 }
 
 #[test]
-fn backup_remains_independent_and_v5_saves_preserve_history_and_trash() {
+fn backup_remains_independent_and_v6_saves_preserve_history_and_trash() {
     let (dir, mut store, kit) = fixture();
     let backup = store.export_backup("export synthétique".into()).unwrap();
     store.delete_password("Tests".into(), 0).unwrap();
@@ -507,12 +547,20 @@ fn backup_origin_is_authenticated_and_merge_keeps_the_current_kit() {
 
 #[test]
 fn previous_v5_headers_and_v3_exports_still_open() {
-    let (_dir, mut store, code) = fixture();
-    let mut candidate = store.prepare_rotation(NEXT, Some(&code), None).unwrap();
+    let (_dir, source, code) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = restart(dir.path());
+    let mut state = source.load_state().unwrap();
+    state.causal = None;
+    let mut candidate = source.prepare_rotation(NEXT, Some(&code), None).unwrap();
     candidate.header.kit_id = None;
-    store.commit_rotation(candidate).unwrap();
+    candidate.header.version = 5;
+    let bytes = Bundle::seal(candidate.header, &candidate.key, &state).unwrap();
+    write_private_file(&store.legacy_file, &bytes).unwrap();
+    store.unlock(NEXT.into()).unwrap();
     let raw = fs::read_to_string(&store.data_file).unwrap();
     assert!(!raw.contains("kit_id"));
+    assert_eq!(Bundle::parse(&raw).unwrap().header.version, VERSION);
     store.recover_with_key(code, MASTER.into()).unwrap();
     let salt = STANDARD.encode([4u8; 16]);
     let key = PasswordStore::argon_key("ancien12", &[4; 16]).unwrap();

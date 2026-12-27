@@ -132,6 +132,29 @@ pub fn read_limited(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, Stri
     Ok(bytes)
 }
 
+/// Même validation et épinglage DNS que pour Auth. Le client WebSocket
+/// négocie ensuite TLS avec le nom d’origine, sans suivre de redirection.
+pub(crate) async fn realtime_socket(url: Url) -> Result<tokio::net::TcpStream, ()> {
+    let (_, address) = tokio::task::spawn_blocking(move || validate_target(&url))
+        .await.map_err(|_| ())?.map_err(|_| ())?;
+    crate::pq_tls::install();
+    tokio::net::TcpStream::connect(address).await.map_err(|_| ())
+}
+
+/// Client à usage unique pour les requêtes Auth. Aucune redirection avec les
+/// identifiants, même vers une autre adresse publique.
+pub(crate) fn auth_client(url: &Url) -> Result<reqwest::blocking::Client, String> {
+    let (host, address) = validate_target(url)?;
+    crate::pq_tls::client_builder()
+        .https_only(true)
+        .no_proxy()
+        .resolve(&host, address)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| "Connexion au compte indisponible.".into())
+}
+
 /// GET sans suivi automatique des redirections : chaque saut est revalidé.
 pub fn safe_get(
     url: &str,

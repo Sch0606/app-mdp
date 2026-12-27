@@ -2,7 +2,7 @@ import { useSecretField } from '../../hooks/useSecretField.js'
 import { motion, useReducedMotion } from 'motion/react'
 import { Eye, EyeOff, KeyRound, Sparkles, X } from '../ui/icons.js'
 import { useEffect, useRef, useState } from 'react'
-import { embeddedIcon, normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
+import { embeddedIcon, MAX_TAGS, normalizeSiteUrl, normalizeTags, normalizeTotpSecret, siteIconFallback } from '../../lib/security.js'
 import { resolveSiteIcon } from '../../lib/siteIcon.js'
 import { Slider, Switch } from '../ui/index.js'
 import { TagInput } from './TagInput.jsx'
@@ -130,11 +130,11 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, initialTag
 
   async function submit(event) {
     event.preventDefault()
-    if (!form.plateforme.trim() || (!form.mdp && !storedPassword) || saving) return
+    if (!canSave) return
     setSaving(true)
     try {
       await onSave({
-        ...form, tags: normalizeTags([...form.tags, ...tagDraft.split(/[,;]/)]),
+        ...form, tags: form.tags.length >= MAX_TAGS ? form.tags : normalizeTags([...form.tags, ...tagDraft.split(/[,;]/)]),
         mdp: untouched('mdp') ? null : form.mdp,
         notes: untouched('notes') ? null : form.notes,
         totp_secret: untouched('totp_secret') ? null : normalizeTotpSecret(form.totp_secret),
@@ -178,6 +178,9 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, initialTag
       clearTimeout(timer)
     }
   }, [form.mdp, form.plateforme, form.email, form.site, open, storedPassword, autoRegen])
+
+  const canSave = Boolean(form.plateforme.trim() && (form.mdp || storedPassword))
+    && !saving
 
   if (!open) return null
   return (
@@ -278,7 +281,7 @@ export function EntryDrawer({ indicator, open, generateOnOpen, entry, initialTag
               <label><span>Notes</span><textarea id="entry-notes" autoComplete="off" spellCheck={false} autoCorrect="off" rows="4" placeholder={untouched('notes') && entry.has_notes ? 'Inchangé' : ''} value={notes.value ?? form.notes} onChange={(event) => update('notes', event.target.value)} /></label>
               <div className="drawer-actions">
                 <button type="button" className="secondary-button" onClick={onClose}>Annuler</button>
-                <button type="submit" className="primary-button btn-ajouter" disabled={!form.plateforme.trim() || (!form.mdp && !storedPassword) || saving}>{saving ? 'Enregistrement…' : 'Enregistrer'}</button>
+                <button type="submit" className="primary-button btn-ajouter" disabled={!canSave}>{saving ? 'Enregistrement…' : 'Enregistrer'}</button>
               </div>
             </form>
           </motion.section>

@@ -91,6 +91,17 @@ test('la dernière occurrence d’une étiquette se juge dans la section affich�
   assert.equal(vaultReducer(renamed, { type: 'load', categories }).filter, 'all')
 })
 
+test('charger et restaurer fournissent un instantané, une vue de catégories seule est refusée', () => {
+  const categories = { Test: [{ reference: 'session-locale', has_password: true }] }
+  const snapshot = { categories, tags: ['test'], tagColors: { test: 'green' } }
+  for (const data of [snapshot, { ...snapshot, durable: true }]) {
+    const vault = vaultReducer(initialVaultState, loadSnapshot(data))
+    assert.equal(vault.categories.Test[0].reference, 'session-locale')
+    assert.deepEqual(vault.tagColors, snapshot.tagColors)
+  }
+  assert.throws(() => loadSnapshot(categories), /Chargement du coffre impossible/)
+})
+
 test('les étiquettes sans accès ne disparaissent que sur suppression explicite ou verrouillage', () => {
   const categories = { Perso: [{ tags: ['dev'] }] }
   const opened = vaultReducer(initialVaultState, loadSnapshot({ categories, tags: ['dev', 'voyage'] }))

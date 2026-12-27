@@ -2,8 +2,7 @@ import { demoVault } from '../../src/dev/demoVault.js'
 import { test, expect } from '@playwright/test'
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript({ content: `window.demoVault = ${demoVault.toString()}` })
-  await page.addInitScript(() => {
+  const installBridge = (createVault) => {
     // Ces scénarios décrivent le thème clair ; le thème sombre est le défaut de l’app.
     if (localStorage.getItem('clave-dark-mode') === null) localStorage.setItem('clave-dark-mode', 'false')
     let vault = {
@@ -110,7 +109,7 @@ test.beforeEach(async ({ page }) => {
     }
 
     window.__TAURI__ = {
-      core: { invoke: window.demoVault(invoke) },
+      core: { invoke: createVault(invoke) },
       clipboardManager: {
         writeText: async (value) => { window.__copied = value },
         readText: async () => window.__copied || '',
@@ -140,7 +139,10 @@ test.beforeEach(async ({ page }) => {
       },
       transformCallback: () => 1,
     }
-  })
+  }
+  // Le pont et sa dépendance doivent être disponibles dans le même script,
+  // quel que soit l’ordre des scripts d’initialisation de la page.
+  await page.addInitScript({ content: `;(${installBridge.toString()})(${demoVault.toString()})` })
   await page.goto('/')
   await expect(page.getByTestId('vault-workspace')).toBeVisible()
 })
@@ -484,15 +486,23 @@ test('affiche des libelles utilisateur et l aide import', async ({ page }) => {
   await expect(page.locator('body')).not.toContainText('AES-GCM')
   await expect(page.locator('body')).not.toContainText('Générer un secret')
   await page.locator('#settings-button').click()
-  await page.getByRole('button', { name: 'Sauvegarde' }).click()
-  await expect(page.getByRole('heading', { name: 'Importer depuis un navigateur' })).toBeVisible()
-  await expect(page.getByRole('heading', { name: /Quel bouton choisir/ })).toBeVisible()
-  await expect(page.getByText('Créer une sauvegarde', { exact: true }).first()).toBeVisible()
-  await expect(page.getByText('Importer une sauvegarde', { exact: true }).first()).toBeVisible()
-  await expect(page.getByText(/Vérifiez la liste affichée/)).toBeVisible()
-  await expect(page.getByText(/Supprimez ensuite le fichier/)).toBeVisible()
-  await expect(page.getByRole('link', { name: /Chrome/ })).toHaveAttribute('href', /support\.google\.com/)
-  await expect(page.getByRole('link', { name: /Bitwarden/ })).toHaveAttribute('href', /bitwarden\.com/)
+  const nav = page.getByRole('navigation', { name: 'Sections des paramètres' })
+  const backup = nav.getByRole('button', { name: 'Sauvegarde', exact: true })
+  await backup.click()
+  await expect(backup).toHaveAttribute('aria-selected', 'true')
+  const panel = page.locator('[data-settings-panel="backup"]')
+  await expect(panel).toBeVisible()
+  const guide = panel.locator('.import-tutorial')
+  await expect(guide.getByRole('heading', { name: 'Importer depuis un navigateur' })).toBeVisible()
+  await expect(guide.getByRole('heading', { name: /Quel bouton choisir/ })).toBeVisible()
+  for (const name of ['Créer une sauvegarde', 'Importer une sauvegarde']) {
+    await expect(panel.getByRole('button', { name, exact: true })).toBeVisible()
+    await expect(guide.getByText(name, { exact: true })).toBeVisible()
+  }
+  await expect(guide.getByText(/Vérifiez la liste affichée/)).toBeVisible()
+  await expect(guide.getByText(/Supprimez ensuite le fichier/)).toBeVisible()
+  await expect(guide.getByRole('link', { name: /Chrome/ })).toHaveAttribute('href', /support\.google\.com/)
+  await expect(guide.getByRole('link', { name: /Bitwarden/ })).toHaveAttribute('href', /bitwarden\.com/)
 })
 
 test('renomme un espace depuis son menu contextuel', async ({ page }) => {

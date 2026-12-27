@@ -32,10 +32,7 @@ fn fixture(dir: &std::path::Path) -> AppState {
     }
 }
 
-#[test]
-#[ignore = "Exécuter séparément sur Windows avec WebView2"]
-fn windows_ipc() {
-    let dir = tempfile::tempdir().unwrap();
+pub(crate) fn local_context() -> tauri::Context<tauri::Wry> {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let mut ctx = context();
     ctx.config_mut().build.dev_url =
@@ -51,6 +48,14 @@ fn windows_ipc() {
             );
         }
     });
+    ctx
+}
+
+#[test]
+#[ignore = "Exécuter séparément sur Windows avec WebView2"]
+fn windows_ipc() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = local_context();
     let profile = dir.path().join("webview");
     let (tx, rx) = std::sync::mpsc::channel();
     let session = fixture(dir.path());
@@ -70,14 +75,17 @@ fn windows_ipc() {
     }).unwrap();
     let app = tauri::Builder::default().any_thread()
         .manage(session)
+        .manage(cloud::Cloud::unconfigured())
         .manage(locks)
         .manage(desktop_autofill::DesktopAutofill::default())
-        .invoke_handler(tauri::generate_handler![auth_status,charger,consulter_mot_de_passe,exporter,lock,suggestion_application,importer_selection,previsualiser_import,importer,annuler_cle_recuperation,confirmer_cle_recuperation,changer_mot_de_passe_maitre,verifier_fuites,definir_verrouillage_systeme])
+        .invoke_handler(tauri::generate_handler![auth_status,statut_cloud,memoriser_session_cloud,charger,consulter_mot_de_passe,exporter,lock,suggestion_application,importer_selection,previsualiser_import,importer,annuler_cle_recuperation,confirmer_cle_recuperation,changer_mot_de_passe_maitre,verifier_fuites,definir_verrouillage_systeme])
         .setup(move |app| {
             for (label, checks) in [
                 ("desktop-autofill", r#"
                   await invoke('suggestion_application')
                   await denied('auth_status')
+                  await denied('statut_cloud')
+                  await denied('memoriser_session_cloud')
                   await denied('charger')
                   await denied('verifier_fuites',{mode:'cache'})
                   await denied('definir_verrouillage_systeme',{onSessionLock:true,onSleep:true})
@@ -90,7 +98,14 @@ fn windows_ipc() {
                 "#),
                 ("main", r#"
                   if (!(await invoke('auth_status')).unlocked) throw Error()
+                  if (await invoke('statut_cloud') !== 'non_configure') throw Error()
+                  if (await invoke('memoriser_session_cloud') !== 'non_configure') throw Error()
                   const view = await invoke('charger')
+                  stage = 'snapshot'
+                  if (Object.keys(view).sort().join() !== 'categories,tagColors,tags'
+                    || !Array.isArray(view.tags) || !view.tagColors || !Array.isArray(view.categories.Test)
+                    || view.categories.Test.length !== 1 || typeof view.categories.Test[0].reference !== 'string'
+                    || !view.categories.Test[0].has_password) throw Error()
                   if (JSON.stringify(view).includes('valeur-fictive')) throw Error()
                   const cached = await invoke('verifier_fuites',{mode:'cache'})
                   if (cached.missing !== 1 || cached.requests || cached.checked) throw Error()
@@ -98,19 +113,20 @@ fn windows_ipc() {
                   if (!locks.onSessionLock || locks.onSleep) throw Error()
                   const reduced = await invoke('definir_verrouillage_systeme',{onSessionLock:false,onSleep:false})
                   if (reduced.onSessionLock || reduced.onSleep) throw Error()
-                  const cible = {categorie:'Test', index:0, reference:view.Test[0].reference}
+                  stage = 'reference'
+                  const cible = {categorie:'Test', index:0, reference:view.categories.Test[0].reference}
                   for (let n = 0; n < 5; n++) {
                     if (await invoke('consulter_mot_de_passe',{cible}) !== 'valeur-fictive') throw Error()
                   }
                   await denied('consulter_mot_de_passe',{cible:{...cible, reference:'périmée'}})
                   const selection = {entries:[{lot:LOT_TEST,index:0}]}
                   const imported = await invoke('importer_selection',selection)
-                  if (JSON.stringify(imported).includes('synthetique-test') || imported['Import navigateur'].length !== 1) throw Error()
+                  if (JSON.stringify(imported).includes('synthetique-test') || imported['Import navigateur'].length !== 1 || imported.categories) throw Error()
                   await denied('importer_selection',selection)
                   const backup = {lot:BACKUP_ID,password:'test sauvegarde 42!'}
                   await denied('importer',{...backup,lot:'invalide'})
                   const restored = await invoke('importer',backup)
-                  if (JSON.stringify(restored).includes('valeur-fictive') || !restored.durable || restored.categories.Test.length !== 1 || restored.categories['Import navigateur'].length !== 1) throw Error()
+                  if (JSON.stringify(restored).includes('valeur-fictive') || !restored.durable || restored.categories.Test.length !== 1 || restored.categories['Import navigateur'].length !== 1 || !Array.isArray(restored.tags) || !restored.tagColors) throw Error()
                   await denied('importer',backup)
                   const exported = await invoke('exporter',{password:'synthétique exemple 42!'})
                   if (!exported || exported.includes('valeur-fictive')) throw Error()
@@ -125,15 +141,22 @@ fn windows_ipc() {
                 let output = tx.clone();
                 let script = r#"
                   window.addEventListener('DOMContentLoaded',async () => {
+                    let stage = 'initialisation'
                     try {
-                      const invoke = window.__TAURI__.core.invoke
+                      const invoke = (command, args) => {
+                        stage = command
+                        return window.__TAURI__.core.invoke(command, args)
+                      }
                       const denied = async (...args) => {
                         try { await invoke(...args) } catch { return }
                         throw Error()
                       }
                       CHECKS
                       document.title = 'validation-ok'
-                    } catch { document.title = 'validation-error' }
+                    } catch (error) {
+                      // Ne jamais afficher les arguments, les réponses ou une exception brute.
+                      document.title = 'validation-error-' + stage + (error instanceof TypeError ? '-type' : '')
+                    }
                   },{once:true})
                 "#.replace("CHECKS", checks).replace("LOT_TEST", &lot).replace("BACKUP_ID", &backup_lot);
                 tauri::WebviewWindowBuilder::new(app,label,tauri::WebviewUrl::App("index.html".into()))
@@ -154,7 +177,14 @@ fn windows_ipc() {
                 Ok((label, title)) if title == "validation-ok" => {
                     passed.insert(label);
                 }
-                _ => break,
+                Ok((label, title)) => {
+                    eprintln!("Échec IPC dans {label} à l’étape {title}");
+                    break;
+                }
+                Err(_) => {
+                    eprintln!("Délai IPC dépassé. Fenêtres validées : {passed:?}");
+                    break;
+                }
             }
         }
         handle.exit(0);
@@ -170,7 +200,7 @@ fn windows_clipboard() {
     use std::ptr::null;
     use windows_sys::Win32::{
         System::{DataExchange::CountClipboardFormats, StationsAndDesktops::*},
-        UI::WindowsAndMessaging::CWF_CREATE_ONLY,
+        UI::WindowsAndMessaging::{CWF_CREATE_ONLY, WSF_VISIBLE},
     };
     // Le changement de station est global au processus. Seul un fils dédié
     // exécute ce bloc et Windows libère les handles à la fin de ce processus.
@@ -195,8 +225,16 @@ fn windows_clipboard() {
     // SAFETY : noms UTF-16 terminés, aucune station existante ouverte,
     // échec bloquant avant le moindre appel au presse-papiers.
     unsafe {
+        // Le nom implicite peut désigner la station existante de la session.
+        // Refuser toute réutilisation, même si le poste interdit les noms explicites.
         let station = CreateWindowStationW(name.as_ptr(), CWF_CREATE_ONLY, 0x10000000, null());
-        assert!(!station.is_null(), "{}", std::io::Error::last_os_error());
+        assert!(!station.is_null(), "Création exclusive de la station privée refusée. Aucun accès au presse-papiers. {}", std::io::Error::last_os_error());
+        let mut flags = USEROBJECTFLAGS::default();
+        assert_ne!(GetUserObjectInformationW(
+            station, UOI_FLAGS, (&raw mut flags).cast(), std::mem::size_of_val(&flags) as u32,
+            std::ptr::null_mut(),
+        ), 0);
+        assert_eq!(flags.dwFlags & WSF_VISIBLE as u32, 0);
         assert_ne!(SetProcessWindowStation(station), 0);
         let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x10000000, null());
         assert!(!desktop.is_null());

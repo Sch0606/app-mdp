@@ -268,6 +268,25 @@ test('restaure un accès puis le reste de sa catégorie sans doublon', async ({ 
   await expect(page.locator('#all-favorites')).toHaveAccessibleName('Favoris, 3 accès')
 })
 
+test('la purge individuelle puis celle du groupe exigent chacune un appui maintenu', async ({ page }) => {
+  await removeCategory(page, 'Travail, 2 accès')
+  await page.getByRole('tab', { name: 'Corbeille' }).click()
+  const group = page.locator('.trash-category')
+  await group.getByRole('button', { name: 'Travail', exact: true }).click()
+  const row = page.locator('.trash-children .activity-row').filter({ hasText: 'GitLab' })
+  const remove = row.getByRole('button', { name: 'Supprimer définitivement', exact: true })
+  await remove.click()
+  await expect(group).toContainText('2 accès')
+  await remove.click({ delay: 1600 })
+  await expect(group).toContainText('1 accès')
+  const purge = page.getByRole('button', { name: 'Supprimer définitivement la catégorie Travail' })
+  await purge.click()
+  await expect(group).toContainText('1 accès')
+  await purge.click({ delay: 1600 })
+  await expect(page.getByText('Corbeille vide')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Travail, 1 accès' })).toHaveCount(0)
+})
+
 test('la corbeille conserve aussi une catégorie vide', async ({ page }) => {
   await page.locator('#add-categorie').click()
   await page.locator('#create-category-input').fill('Archives')

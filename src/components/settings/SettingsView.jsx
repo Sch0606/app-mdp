@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { motionProps, spring } from '../../motion/presets.js'
 import { DelaySelector } from './DelaySelector.jsx'
 import { DesktopAutofillSettings } from './DesktopAutofillSettings.jsx'
+import { CloudSync } from '../cloud/CloudSync.jsx'
 import { Switch } from '../ui/index.js'
 import { displayHotkey, isMac } from '../../lib/hotkeys.js'
 import { biometryMethodTitle } from '../../lib/biometry.js'
@@ -67,7 +68,7 @@ const managerFormats = [
   ['LastPass', 'Options avancées › Exporter › fichier CSV'],
 ]
 
-export function SettingsView({ initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, kitStatus, recoveryConfigured, version, updateStatus, updateAvailable, onClose, onPreference, onAction }) {
+export function SettingsView({ cloudSync, initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, kitStatus, recoveryConfigured, version, updateStatus, updateAvailable, onClose, onPreference, onAction }) {
   const reduced = useReducedMotion()
   const [section, setSection] = useState(initialSection)
   const [passwords, setPasswords] = useState({ old: '', next: '', confirm: '' })
@@ -256,6 +257,7 @@ export function SettingsView({ initialSection = 'security', preferences, darkMod
                 </>
               )}
 
+              {section === 'backup' && <CloudSync {...cloudSync} />}
               {section === 'backup' && (
                 <article className="settings-card settings-card-wide">
                   <div><p className="section-label">Sauvegarde</p><h2>Sauvegarder et importer</h2></div>

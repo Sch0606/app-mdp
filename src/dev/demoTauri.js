@@ -19,6 +19,7 @@ export function installDemoTauri({ locked = false } = {}) {
       { plateforme: 'Figma', email: 'design@entreprise.fr', mdp: 'Fg-2026!secure', site: 'https://figma.com', notes: '', totp_secret: '', tags: [], favorite: true, updated_at: now - 60 * day },
     ],
   }
+  for (const entry of Object.values(vault).flat()) entry.identity = crypto.randomUUID()
   const trash = []
   const groups = new Map()
   function ensureCategory(name) {
@@ -36,6 +37,7 @@ export function installDemoTauri({ locked = false } = {}) {
     switch (command) {
       case 'signaler_activite': return undefined
       case 'auth_status': return structuredClone(auth)
+      case 'statut_cloud': return 'non_configure'
       case 'creer_cle_recuperation': return 'A1234567890123456789'
       case 'annuler_cle_recuperation': return
       case 'confirmer_cle_recuperation':
@@ -134,7 +136,7 @@ export function installDemoTauri({ locked = false } = {}) {
         return
       }
       case 'ajouter':
-        ;(vault[args.categorie] ||= []).push({ plateforme: args.plateforme, email: args.email, mdp: args.mdp, site: args.site, notes: args.notes, totp_secret: args.totpSecret, tags: args.tags, updated_at: Math.floor(Date.now() / 1000) })
+        ;(vault[args.categorie] ||= []).push({ identity: crypto.randomUUID(), plateforme: args.plateforme, email: args.email, mdp: args.mdp, site: args.site, notes: args.notes, totp_secret: args.totpSecret, tags: args.tags, updated_at: Math.floor(Date.now() / 1000) })
         return undefined
       default: return undefined
     }

@@ -1,0 +1,55 @@
+//! Les clés ne quittent pas ce module. Le transport reçoit des preuves publiques.
+mod bootstrap;
+pub(super) use bootstrap::{bootstrap, registration, Bootstrap};
+mod crypto;
+mod identity;
+mod gateway;
+mod sync;
+pub(super) mod desktop;
+#[cfg_attr(not(test), allow(dead_code))]
+mod protocol;
+#[cfg_attr(not(test), allow(dead_code))]
+mod registry;
+#[cfg_attr(not(test), allow(dead_code))]
+mod remote;
+#[cfg(test)]
+pub(super) mod tests;
+
+use super::storage::{Backend, Native, Secret};
+use crypto::{digest, random, Envelope, Key, Keys};
+use identity::{Device, Identity};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+type Id = [u8; 16];
+type Hash = [u8; 32];
+type Result<T> = std::result::Result<T, Error>;
+
+// Aucun détail issu du trousseau ni des paquets reçus dans les erreurs.
+#[derive(Debug, PartialEq, Eq)]
+enum Error {
+    Storage,
+    LostIdentity,
+    Invalid,
+    Denied,
+    Stale,
+    Expired,
+    Conflict,
+    Network,
+    Session,
+    Revoked,
+    Corrupt,
+    Format,
+    Size,
+    Pending,
+    Signature,
+    Uncertain,
+    Cancelled,
+}
+
+pub(crate) fn prepare(dir: &Path, unlocked: impl Fn() -> bool) {
+    // Ne jamais conserver les privées dans l’état partagé de l’application.
+    if Device::load(dir, &Native, unlocked).is_err() {
+        eprintln!("Identité d’appareil indisponible. Le coffre local reste accessible.");
+    }
+}

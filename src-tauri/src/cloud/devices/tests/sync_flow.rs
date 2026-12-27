@@ -1,0 +1,349 @@
+use super::super::{
+    bootstrap::{original_vault, parse_id, PROJECT},
+    gateway::Gateway,
+    sync::Queue,
+};
+use super::*;
+use crate::{store::PasswordEntry, AppState};
+use std::cell::{Cell, RefCell};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::UNIX_EPOCH;
+
+fn local(machine: &Machine) -> AppState {
+    let mut store = machine.vault();
+    store
+        .setup_master_password("mot de passe synthétique 35".into())
+        .unwrap();
+    AppState {
+        store: Arc::new(Mutex::new(store)),
+        unlock_guard: Default::default(),
+        gate: Default::default(),
+    }
+}
+
+fn entry() -> PasswordEntry {
+    PasswordEntry {
+        plateforme: "Compte synthétique".into(),
+        notes: "note privée de test".into(),
+        totp_secret: "JBSWY3DPEHPK3PXP".into(),
+        mdp: "mdp-fictif-123".into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn no_activation_on_existing_data_and_no_downgrade() {
+    let a = Machine::new();
+    let local = local(&a);
+    let mut send = |_| panic!("Aucun envoi attendu");
+    let g = Gateway {
+        scope: SCOPE,
+        device: &a.device,
+        pins: &a.storage,
+        session: "test",
+        send: RefCell::new(&mut send),
+        journal: Default::default(),
+        challenge: None,
+    };
+    let epoch = local.epoch().unwrap();
+    local
+        .active_session(epoch)
+        .unwrap()
+        .add_password("A".into(), entry())
+        .unwrap();
+    let reg = LocalRegistry(a.dir.path().join("journal"));
+    a.client(&reg).create("Premier", T).unwrap();
+    let state = a.client(&reg).observe(T).unwrap().1;
+    assert!(matches!(
+        Queue::activate(&g, &state, &local, epoch),
+        Err(Error::Format)
+    ));
+    assert!(Queue::load(&g).unwrap().is_none());
+    local.store.lock().unwrap().lock();
+    assert!(matches!(
+        Queue::activate(&g, &state, &local, epoch),
+        Err(Error::Denied)
+    ));
+}
+
+#[test]
+fn two_profiles_race_offline_and_lost_commit() {
+    let Some(engine) = std::env::var("CLAVE_TEST_DESKTOP_SQL").ok() else {
+        return local_replicas();
+    };
+    assert!(matches!(engine.as_str(), "postgres" | "pglite"));
+    let mut child = Command::new("node")
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/sql/desktop.mjs"
+        ))
+        .args([&engine, "--sync"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let (a, b) = (Machine::new(), Machine::new());
+    let (la, lb) = (local(&a), local(&b));
+    let email = "synthetique@example.invalid";
+    let account = "11111111-1111-4111-8111-111111111111";
+    let sa = "33333333-3333-4333-8333-333333333333";
+    let sb = "44444444-4444-4444-8444-444444444444";
+    let hash = registration(a.dir.path(), &a.storage, email).unwrap();
+    writeln!(input, "{}", serde_json::json!({"clave_device_v1":hash})).unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "ok");
+    let exchange = RefCell::new(|id: u8, body: Vec<u8>| -> Result<Secret> {
+        let raw = std::str::from_utf8(&body).unwrap();
+        assert!(
+            !raw.contains("mdp-fictif")
+                && !raw.contains("JBSWY3DPEHPK3PXP")
+                && !raw.contains("note privée")
+        );
+        writeln!(input, "{id}{raw}").unwrap();
+        let mut reply = Vec::new();
+        assert!(output.read_until(b'\n', &mut reply).unwrap() > 0);
+        if reply == b"conflit\n" {
+            return Err(Error::Conflict);
+        }
+        Ok(Secret::new(reply))
+    });
+    let mut send_a = |raw| exchange.borrow_mut()(0, raw);
+    assert_eq!(
+        bootstrap(a.dir.path(), &a.storage, email, account, sa, |raw| send_a(
+            raw
+        )
+        .map_err(|_| false)),
+        Ok(Bootstrap::Confirmed)
+    );
+    let account = parse_id(account).unwrap();
+    let scope = Scope {
+        project: parse_id(PROJECT).unwrap(),
+        account,
+        vault: original_vault(account, &a.device, &a.storage)
+            .unwrap()
+            .unwrap(),
+    };
+    let mut ga = Gateway {
+        device: &a.device,
+        pins: &a.storage,
+        scope,
+        session: sa,
+        send: RefCell::new(&mut send_a),
+        journal: Default::default(),
+        challenge: None,
+    };
+    let now = || UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let root = ga.refresh(now()).unwrap();
+    let journal = Journal {
+        entries: ga.journal.borrow().entries.clone(),
+        envelopes: vec![],
+    };
+    let race = Cell::new(false);
+    let offline = Cell::new(false);
+    let lost = Cell::new(false);
+    let ea = la.epoch().unwrap();
+    let eb = lb.epoch().unwrap();
+    let mut initial = |raw| exchange.borrow_mut()(1, raw);
+    let gb = Gateway {
+        device: &b.device,
+        pins: &b.storage,
+        scope,
+        session: sb,
+        send: RefCell::new(&mut initial),
+        journal: RefCell::new(journal),
+        challenge: None,
+    };
+    gb.client().remember(root.head).unwrap();
+    let request = gb
+        .client()
+        .request("Deuxième ordinateur", Role::Member, now())
+        .unwrap();
+    gb.client().register(request, now()).unwrap();
+    assert!(gb.client().current_key(now()).is_err());
+    ga.refresh(now()).unwrap();
+    let (challenge, verification) = ga.client().challenge(b.id(), now()).unwrap();
+    let (answer, compared) = gb.client().answer(&challenge, now()).unwrap();
+    ga.challenge = Some(challenge);
+    ga.client()
+        .approve(verification, answer, compared, Role::Member, now())
+        .unwrap();
+    let (aa, bb) = (ga.refresh(now()).unwrap(), gb.refresh(now()).unwrap());
+    let qa = Queue::activate(&ga, &aa, &la, ea).unwrap();
+    la.active_session(ea)
+        .unwrap()
+        .add_password("A".into(), entry())
+        .unwrap();
+    sync::run(&ga, &aa, &la, ea, qa, |_| {}).unwrap();
+    let qb = Queue::activate(&gb, &bb, &lb, eb).unwrap();
+    sync::run(&gb, &bb, &lb, eb, qb, |_| {}).unwrap();
+    // Rattrapage à révision identique. Le serveur ne renvoie pas CLS6 et
+    // le moteur ne doit ni écraser le fichier ni republier.
+    let before = lb.active_session(eb).unwrap().sync_stamp().unwrap();
+    let (_, revision) = sync::run(
+        &gb,
+        &bb,
+        &lb,
+        eb,
+        Queue::load(&gb).unwrap().unwrap(),
+        |_| panic!("Aucun changement attendu"),
+    )
+    .unwrap();
+    assert_eq!(revision, 1);
+    assert_eq!(before, lb.active_session(eb).unwrap().sync_stamp().unwrap());
+    drop(gb);
+    let mut send_b = |raw: Vec<u8>| {
+        if offline.get() {
+            return Err(Error::Network);
+        }
+        let publishing = raw.starts_with(br#"{"op":"publish","#);
+        if publishing && race.replace(false) {
+            sync::run(&ga, &aa, &la, ea, Queue::load(&ga)?.unwrap(), |_| {})?;
+        }
+        let reply = exchange.borrow_mut()(1, raw)?;
+        if publishing && lost.replace(false) {
+            return Err(Error::Network);
+        }
+        Ok(reply)
+    };
+    let gb = Gateway {
+        device: &b.device,
+        pins: &b.storage,
+        scope,
+        session: sb,
+        send: RefCell::new(&mut send_b),
+        journal: Default::default(),
+        challenge: None,
+    };
+    let bb = gb.refresh(now()).unwrap();
+    edit(&la, |e| e.notes = "édition A".into());
+    edit(&lb, |e| e.email = "b@example.invalid".into());
+    let conflict = Cell::new(false);
+    let resume = |epoch| {
+        sync::run(
+            &gb,
+            &bb,
+            &lb,
+            epoch,
+            Queue::load(&gb).unwrap().unwrap(),
+            |s| {
+                if s == "conflit" {
+                    conflict.set(true)
+                }
+            },
+        )
+    };
+    offline.set(true);
+    assert_eq!(resume(eb), Err(Error::Network));
+    lb.store.lock().unwrap().lock();
+    let mut reboot = b.vault();
+    reboot.unlock("mot de passe synthétique 35".into()).unwrap();
+    *lb.store.lock().unwrap() = reboot;
+    offline.set(false);
+    race.set(true);
+    lost.set(true);
+    assert_eq!(resume(lb.epoch().unwrap()), Err(Error::Uncertain));
+    assert!(conflict.get() && !lost.get());
+    resume(lb.epoch().unwrap()).unwrap();
+    let frame = exchange.borrow_mut()(0, b"signal".to_vec()).unwrap();
+    crate::cloud::realtime::tests::receive_sql(&frame, || {
+        let latest = ga.refresh(now()).unwrap();
+        sync::run(
+            &ga,
+            &latest,
+            &la,
+            ea,
+            Queue::load(&ga).unwrap().unwrap(),
+            |_| {},
+        )
+        .unwrap()
+        .1
+    });
+    for l in [&la, &lb] {
+        let map = l.store.lock().unwrap().load().unwrap();
+        assert_eq!(map["A"][0].notes, "édition A");
+        assert_eq!(map["A"][0].email, "b@example.invalid");
+        assert_eq!(map["A"][0].totp_secret, entry().totp_secret);
+    }
+    drop(gb);
+    ga.challenge = None;
+    ga.client().revoke(b.id(), now()).unwrap();
+    let rotated = ga.refresh(now()).unwrap();
+    assert_eq!(rotated.epoch, 2);
+    assert!(rotated.active(&b.id()).is_err());
+    sync::run(
+        &ga,
+        &rotated,
+        &la,
+        ea,
+        Queue::load(&ga).unwrap().unwrap(),
+        |_| {},
+    )
+    .unwrap();
+    writeln!(input, "fin").unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+fn edit(local: &AppState, change: impl FnOnce(&mut PasswordEntry)) {
+    let store = local.store.lock().unwrap();
+    let mut row = store.load().unwrap()["A"][0].clone();
+    change(&mut row);
+    store.update_password("A".into(), 0, row).unwrap();
+}
+
+fn local_replicas() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let (la, lb) = (local(&a), local(&b));
+    let registry = LocalRegistry(a.dir.path().join("journal"));
+    a.client(&registry).create("Premier", T).unwrap();
+    enroll(&a, &b, &registry, Role::Member);
+    let ka = a.client(&registry).current_key(T).unwrap();
+    let kb = b.client(&registry).current_key(T).unwrap();
+    let ctx = |revision| crate::store::SyncContext {
+        project: SCOPE.project,
+        owner: SCOPE.account,
+        vault: SCOPE.vault,
+        epoch: 1,
+        revision,
+    };
+    let sa = la.store.lock().unwrap();
+    let sb = lb.store.lock().unwrap();
+    sa.add_password("A".into(), entry()).unwrap();
+    let (space, _, doc, _) = sa
+        .reconcile(
+            ctx(0),
+            ka.as_ref(),
+            None,
+            &sa.sync_identity().unwrap().0,
+            false,
+        )
+        .unwrap();
+    let (_, changed, reply, _) = sb
+        .reconcile(
+            ctx(1),
+            kb.as_ref(),
+            doc.as_deref(),
+            &sb.sync_identity().unwrap().0,
+            true,
+        )
+        .unwrap();
+    assert!(changed && reply.is_none());
+    sb.delete_password("A".into(), 0).unwrap();
+    let (_, _, deleted, _) = sb
+        .reconcile(ctx(1), kb.as_ref(), doc.as_deref(), &space, false)
+        .unwrap();
+    let (_, changed, reply, _) = sa
+        .reconcile(ctx(2), ka.as_ref(), deleted.as_deref(), &space, false)
+        .unwrap();
+    assert!(changed && reply.is_none() && sa.load().unwrap()["A"].is_empty());
+    assert!(sa
+        .reconcile(ctx(1), ka.as_ref(), doc.as_deref(), &space, false)
+        .unwrap()
+        .2
+        .is_some());
+    assert!(sa.load().unwrap()["A"].is_empty());
+}

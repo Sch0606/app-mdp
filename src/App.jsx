@@ -1,5 +1,6 @@
 import { targetOf, invalidateSecrets } from './lib/vaultSecrets.js'
 import { useVaultHealth } from './hooks/useVaultHealth.js'
+import { useCloudSync } from './hooks/useCloudSync.js'
 import { TagColorsContext } from './hooks/useTagColor.js'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
@@ -13,7 +14,7 @@ import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey, isVal
 import { motionProps } from './motion/presets.js'
 import { initialVaultState, loadSnapshot, vaultReducer } from './state/vaultReducer.js'
 import { msUntilNextSwitch, resolveDarkMode } from './lib/theme.js'
-import { allEntries, generateSecurePassword, normalizeSiteUrl, normalizeTags } from './lib/security.js'
+import { allEntries, generateSecurePassword, MAX_TAGS, normalizeSiteUrl, normalizeTags } from './lib/security.js'
 
 const BackupDialog = lazy(() => import('./components/overlays/BackupDialog.jsx').then((module) => ({ default: module.BackupDialog })))
 const CategoryContextMenu = lazy(() => import('./components/overlays/CategoryContextMenu.jsx').then((module) => ({ default: module.CategoryContextMenu })))
@@ -59,6 +60,7 @@ export function App() {
   const permissionRequest = useRef(0)
   const lastHeartbeat = useRef(Date.now())
   const [phase, setPhase] = useState('loading')
+  const cloudSync = useCloudSync(phase)
   const [screen, setScreen] = useState('vault')
   const [configured, setConfigured] = useState(true)
   const [recoveryAvailable, setRecoveryAvailable] = useState(false)
@@ -184,7 +186,7 @@ export function App() {
     let stopListening = () => {}
 
     const session = sessionGeneration.current
-    tauri.listen('vault-changed', async () => {
+    tauri.listen('vault-changed', async (event) => {
       try {
         const refreshed = await refreshVaultFromExternalChange({
           phase,
@@ -192,7 +194,7 @@ export function App() {
           isCurrent: () => active && isCurrentSession(session),
           dispatch,
         })
-        if (active && refreshed) showToast('Accès enregistré depuis le navigateur.')
+        if (active && refreshed) showToast(event?.payload === 'cloud' ? 'Coffre actualisé depuis Clave Cloud.' : 'Accès enregistré depuis le navigateur.')
       } catch (cause) {
         if (active) showToast(errorMessage(cause, 'Le coffre n’a pas pu être actualisé.'))
       }
@@ -458,6 +460,7 @@ export function App() {
     const session = sessionGeneration.current
     const category = drawer.category
     const index = drawer.index
+    const current = vault.categories[category]?.[index]
     const payload = {
       categorie: category,
       plateforme: form.plateforme.trim(),
@@ -467,12 +470,27 @@ export function App() {
       notes: form.notes,
       totpSecret: form.totp_secret?.trim() ?? null,
       iconUrl: form.icon_url || '',
-      tags: normalizeTags(form.tags || []),
+      tags: form.tags?.length > MAX_TAGS ? form.tags : normalizeTags(form.tags || []),
     }
 
     try {
-      await tauri.invoke(index == null ? 'ajouter' : 'modifier',
-        index == null ? payload : { ...payload, index, reference: drawer.entry.reference })
+      if (index == null) {
+        await tauri.invoke('ajouter', payload)
+      } else {
+        // Après une actualisation, seule la même fiche à la même position
+        // peut faire vérifier ses deux versions par le magasin.
+        const original = drawer.entry
+        const refreshed = original.identity && original.identity === current?.identity
+          && original.reference !== current.reference
+        // Le navigateur enregistre notamment la barre finale de l’origine.
+        // Une normalisation du formulaire ne constitue pas un changement de site.
+        if (refreshed && form.site === original.site) payload.site = original.site
+        await tauri.invoke('modifier', {
+          ...payload, index,
+          reference: refreshed ? current.reference : original.reference,
+          ...(refreshed && { referenceOrigine: original.reference }),
+        })
+      }
       if (!isCurrentSession(session)) return
       setDrawer(null)
       const next = await tauri.invoke('charger')
@@ -481,7 +499,8 @@ export function App() {
       if (index == null) dispatch({ type: 'select-entry', entry: { category, index: next.categories[category].length - 1 } })
       showToast(index == null ? 'Accès ajouté.' : 'Accès modifié.')
     } catch (cause) {
-      if (isCurrentSession(session)) showToast(errorMessage(cause))
+      if (!isCurrentSession(session)) return
+      showToast(errorMessage(cause))
     }
   }
 
@@ -502,7 +521,7 @@ export function App() {
     dispatch({ type: 'select-entry', entry: null })
     setCommandOpen(false)
     try {
-      const result = await tauri.invoke('supprimer_acces', { categorie: target.category, index: target.index })
+      const result = await tauri.invoke('supprimer_acces', targetOf(target))
       if (!isCurrentSession(session)) return
       if (result && typeof result === 'object') {
         dispatch({ type: 'load', categories: result })
@@ -520,7 +539,7 @@ export function App() {
     const session = sessionGeneration.current
     const favorite = !target.favorite
     try {
-      const result = await tauri.invoke('definir_favori', { categorie: target.category, index: target.index, favorite })
+      const result = await tauri.invoke('definir_favori', { ...targetOf(target), favorite })
       if (!isCurrentSession(session)) return
       if (result && typeof result === 'object') {
         dispatch({ type: 'load', categories: result })
@@ -1155,8 +1174,10 @@ export function App() {
           const result = await tauri.invoke('fusionner_doublons', {
             categorieGardee: payload.keep.category,
             indexGarde: payload.keep.index,
+            referenceGardee: payload.keep.reference,
             categorieRetiree: payload.drop.category,
             indexRetire: payload.drop.index,
+            referenceRetiree: payload.drop.reference,
           })
           if (!isCurrentSession(session)) break
           dispatch({ type: 'load', categories: result })
@@ -1204,9 +1225,9 @@ export function App() {
   // Date la consultation côté coffre, puis localement pour le filtre « Récents ».
   function markAccessed(entry) {
     const session = sessionGeneration.current
-    tauri.invoke('marquer_consulte', { categorie: entry.category, index: entry.index })
+    tauri.invoke('marquer_consulte', targetOf(entry))
       .then(() => {
-        if (isCurrentSession(session)) dispatch({ type: 'mark-accessed', category: entry.category, index: entry.index, at: Math.floor(Date.now() / 1000) })
+        if (isCurrentSession(session)) dispatch({ type: 'mark-accessed', category: entry.category, index: entry.index, reference: entry.reference, at: Math.floor(Date.now() / 1000) })
       })
       .catch(() => {})
   }
@@ -1305,6 +1326,7 @@ export function App() {
               ) : (
                 <Suspense key="settings-screen" fallback={null}>
                   <SettingsView
+                    cloudSync={cloudSync}
                     initialSection={settingsSection}
                     preferences={preferences}
                     darkMode={darkMode}
