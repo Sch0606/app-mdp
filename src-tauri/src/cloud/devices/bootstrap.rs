@@ -84,11 +84,21 @@ struct Proposal {
     at: u64,
 }
 
-pub(super) fn original_vault(account: Id, device: &Device, backend: &dyn Backend) -> Result<Option<Id>> {
+pub(super) fn original_vault(
+    account: Id,
+    device: &Device,
+    backend: &dyn Backend,
+) -> Result<Option<Id>> {
     let key = digest("proposal", &(parse_id(PROJECT)?, account, &device.public))?;
     let slot = format!("device.proposal.v1.{}", HEXLOWER.encode(&key));
-    backend.read(&slot).map_err(|_| Error::Storage)?
-        .map(|raw| serde_json::from_slice::<Proposal>(&raw).map(|p| p.vault).map_err(|_| Error::Storage))
+    backend
+        .read(&slot)
+        .map_err(|_| Error::Storage)?
+        .map(|raw| {
+            serde_json::from_slice::<Proposal>(&raw)
+                .map(|p| p.vault)
+                .map_err(|_| Error::Storage)
+        })
         .transpose()
 }
 

@@ -718,13 +718,15 @@ pub fn fill(
         // Un fournisseur d’accessibilité lent ne doit pas retenir toute
         // la copie déchiffrée du coffre.
         let categories = crate::vault_view::Scoped(categories);
-        let value = zeroize::Zeroizing::new(selected_value(
-            &categories,
-            &selection.account,
-            &selection.version,
-            selection.value,
-        )?
-        .to_owned());
+        let value = zeroize::Zeroizing::new(
+            selected_value(
+                &categories,
+                &selection.account,
+                &selection.version,
+                selection.value,
+            )?
+            .to_owned(),
+        );
         drop(categories);
         let current =
             || runtime.desktop_enabled() && state.0.lock().is_ok_and(|session| session.current(id));

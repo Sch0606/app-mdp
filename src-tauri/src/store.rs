@@ -189,7 +189,9 @@ pub(crate) struct VaultContents {
 
 impl VaultState {
     fn reserved_lineages(&self) -> BTreeSet<String> {
-        self.categories.values().flatten()
+        self.categories
+            .values()
+            .flatten()
             .chain(self.trash.iter().map(|r| &r.entry))
             .chain(self.history.iter().map(|r| &r.entry))
             .filter(|entry| !entry.lineage.is_empty())
@@ -216,7 +218,10 @@ impl VaultState {
         item
     }
 
-    fn take_trash(&mut self, target: TrashTarget) -> Result<(String, Vec<TrashRecord>), StoreError> {
+    fn take_trash(
+        &mut self,
+        target: TrashTarget,
+    ) -> Result<(String, Vec<TrashRecord>), StoreError> {
         match target {
             TrashTarget::Entry(index) => {
                 if index >= self.trash.len() {
@@ -226,10 +231,14 @@ impl VaultState {
                 Ok((item.categorie.clone(), vec![item]))
             }
             TrashTarget::Category(id) => {
-                let index = self.trashed_categories.iter().position(|g| g.id == id)
+                let index = self
+                    .trashed_categories
+                    .iter()
+                    .position(|g| g.id == id)
                     .ok_or(StoreError::NotFound)?;
                 let category = self.trashed_categories.remove(index);
-                let (items, remaining) = std::mem::take(&mut self.trash).into_iter()
+                let (items, remaining) = std::mem::take(&mut self.trash)
+                    .into_iter()
                     .partition(|item| item.group.as_ref() == Some(&id));
                 self.trash = remaining;
                 Ok((category.categorie, items))
@@ -303,7 +312,7 @@ struct KeySlot {
 #[serde(deny_unknown_fields)]
 struct BackupFile {
     version: u8,
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     generation: Option<String>,
     kdf: String,
     iterations: u32,
@@ -399,13 +408,17 @@ pub enum StoreError {
     StaleEntry,
     #[error("Deux modifications sont incompatibles. Le brouillon reste ouvert et le coffre n’a pas été modifié.")]
     EditConflict,
-    #[error("Les versions du coffre sont incohérentes. Conservez les fichiers et leurs sauvegardes.")]
+    #[error(
+        "Les versions du coffre sont incohérentes. Conservez les fichiers et leurs sauvegardes."
+    )]
     InvalidVersion,
     #[error("L’enregistrement a été interrompu. Rouvrez le coffre pour vérifier son état.")]
     UncertainWrite,
     #[error("Saisissez la clé du kit actuel. Si elle est perdue, créez un nouveau kit avant de continuer.")]
     KitRequired,
-    #[error("Le PDF ne correspond pas au fichier provisoire enregistré. Le kit actif reste inchangé.")]
+    #[error(
+        "Le PDF ne correspond pas au fichier provisoire enregistré. Le kit actif reste inchangé."
+    )]
     InvalidKitFile,
     #[error("Impossible d’enregistrer ce kit dans Téléchargements. Le kit actif reste inchangé.")]
     KitSave,
@@ -598,7 +611,11 @@ impl PasswordStore {
         let key = Self::unwrap_key(&kek, &auth.wrapped_key, legacy, "master", &auth.salt)
             .map_err(|_| StoreError::InvalidPassword)?;
         let upgraded = if legacy {
-            Some(Self::build_auth_file(&password, &key, auth.recovery.clone())?)
+            Some(Self::build_auth_file(
+                &password,
+                &key,
+                auth.recovery.clone(),
+            )?)
         } else {
             None
         };
@@ -657,10 +674,18 @@ impl PasswordStore {
         if self.pending_kit.as_ref().is_some_and(|kit| kit.expired()) {
             self.pending_kit = None;
         }
-        if self.pending_backup.as_ref().is_some_and(|b| b.expires <= Instant::now()) {
+        if self
+            .pending_backup
+            .as_ref()
+            .is_some_and(|b| b.expires <= Instant::now())
+        {
             self.pending_backup = None;
         }
-        if self.import_batch.as_ref().is_some_and(|b| b.expires <= Instant::now()) {
+        if self
+            .import_batch
+            .as_ref()
+            .is_some_and(|b| b.expires <= Instant::now())
+        {
             self.import_batch = None;
         }
         if !self.idle_expired() {
@@ -671,7 +696,9 @@ impl PasswordStore {
     }
 
     pub fn autofill_session(&self) -> Option<&str> {
-        self.require_key().ok().map(|_| self.autofill_session.as_str())
+        self.require_key()
+            .ok()
+            .map(|_| self.autofill_session.as_str())
     }
 
     pub fn revoke_autofill(&mut self) {
@@ -689,14 +716,21 @@ impl PasswordStore {
     // L’authentification seule ne donne aucun droit au remplissage ou aux autres IPC.
     pub fn prepare_open(&mut self) -> AuthStatus {
         let ticket = STANDARD.encode(*Self::generate_key());
-        self.opening = Some(Opening { ticket: ticket.clone(), loaded: false });
+        self.opening = Some(Opening {
+            ticket: ticket.clone(),
+            loaded: false,
+        });
         self.idle_deadline = Some(Instant::now() + Duration::from_secs(30));
-        AuthStatus { ouverture: Some(ticket), ..self.auth_status() }
+        AuthStatus {
+            ouverture: Some(ticket),
+            ..self.auth_status()
+        }
     }
 
     pub fn finish_open(&mut self, ticket: Option<String>) -> Result<VaultContents, StoreError> {
         if self.opening.as_ref().is_some_and(|o| o.loaded)
-            || self.opening.as_ref().map(|o| &o.ticket) != ticket.as_ref() {
+            || self.opening.as_ref().map(|o| &o.ticket) != ticket.as_ref()
+        {
             return Err(StoreError::Locked);
         }
         let opening = self.opening.take();
@@ -721,7 +755,11 @@ impl PasswordStore {
     }
 
     pub fn confirm_open(&mut self, ticket: &str) -> Result<(), StoreError> {
-        if !self.opening.as_ref().is_some_and(|o| o.loaded && o.ticket == ticket) {
+        if !self
+            .opening
+            .as_ref()
+            .is_some_and(|o| o.loaded && o.ticket == ticket)
+        {
             return Err(StoreError::Locked);
         }
         if self.idle_expired() {
@@ -916,17 +954,30 @@ impl PasswordStore {
         // aléatoires de ce document authentifié. L’ordre ne sert qu’à attribuer
         // une fois les filiations manquantes, AVANT tout déplacement. L’écriture
         // ordinaire suivante les conserve déjà. Aucun champ métier en entrée.
-        let missing = state.categories.values().flatten().any(|e| e.lineage.is_empty())
+        let missing = state
+            .categories
+            .values()
+            .flatten()
+            .any(|e| e.lineage.is_empty())
             || state.trash.iter().any(|t| t.entry.lineage.is_empty());
-        let mut ids = if missing { state.reserved_lineages() } else { BTreeSet::new() };
+        let mut ids = if missing {
+            state.reserved_lineages()
+        } else {
+            BTreeSet::new()
+        };
         let mut ordinal = 0u64;
         let mut assign = || {
             use sha2::Digest;
-            let Some(nonce) = document_nonce else { return Self::fresh_lineage(&mut ids) };
+            let Some(nonce) = document_nonce else {
+                return Self::fresh_lineage(&mut ids);
+            };
             loop {
                 ordinal += 1;
-                let digest = Sha256::new().chain_update(b"clave/lineage/v1")
-                    .chain_update(nonce.as_bytes()).chain_update(ordinal.to_be_bytes()).finalize();
+                let digest = Sha256::new()
+                    .chain_update(b"clave/lineage/v1")
+                    .chain_update(nonce.as_bytes())
+                    .chain_update(ordinal.to_be_bytes())
+                    .finalize();
                 let id = STANDARD.encode(&digest[..16]);
                 if ids.insert(id.clone()) {
                     return id;
@@ -940,9 +991,13 @@ impl PasswordStore {
         }
         for record in &mut state.history {
             if record.entry.lineage.is_empty() && record.action != "suppression" {
-                if let Some(entry) = state.categories.get(&record.categorie)
+                if let Some(entry) = state
+                    .categories
+                    .get(&record.categorie)
                     .and_then(|entries| entries.get(record.entry_index))
-                    .filter(|entry| entry.created_at == record.entry.created_at || record.entry.created_at == 0)
+                    .filter(|entry| {
+                        entry.created_at == record.entry.created_at || record.entry.created_at == 0
+                    })
                 {
                     record.entry.lineage.clone_from(&entry.lineage);
                 }
@@ -953,8 +1008,10 @@ impl PasswordStore {
         let mut groups = BTreeMap::new();
         for (index, item) in state.trash.iter().enumerate() {
             if item.entry.lineage.is_empty() {
-                groups.entry((item.categorie.clone(), item.entry.created_at))
-                    .and_modify(|position| *position = None).or_insert(Some(index));
+                groups
+                    .entry((item.categorie.clone(), item.entry.created_at))
+                    .and_modify(|position| *position = None)
+                    .or_insert(Some(index));
             }
         }
         for index in groups.values().flatten() {
@@ -963,8 +1020,13 @@ impl PasswordStore {
         if !groups.is_empty() {
             for record in &mut state.history {
                 if record.entry.lineage.is_empty() {
-                    if let Some(Some(index)) = groups.get(&(record.categorie.clone(), record.entry.created_at)) {
-                        record.entry.lineage.clone_from(&state.trash[*index].entry.lineage);
+                    if let Some(Some(index)) =
+                        groups.get(&(record.categorie.clone(), record.entry.created_at))
+                    {
+                        record
+                            .entry
+                            .lineage
+                            .clone_from(&state.trash[*index].entry.lineage);
                     }
                 }
             }
@@ -976,7 +1038,9 @@ impl PasswordStore {
         let recent = |timestamp| now.saturating_sub(timestamp) < PURGE_AFTER_SECONDS;
         let count = state.trash.len() + state.trashed_categories.len();
         state.trash.retain(|item| recent(item.timestamp));
-        state.trashed_categories.retain(|group| recent(group.timestamp));
+        state
+            .trashed_categories
+            .retain(|group| recent(group.timestamp));
         count != state.trash.len() + state.trashed_categories.len()
     }
 
@@ -1004,7 +1068,7 @@ impl PasswordStore {
         self.save_version(state, None, false)
     }
 
-    fn seal_v4(&self,state:&VaultState)->Result<SealedVault,StoreError>{
+    fn seal_v4(&self, state: &VaultState) -> Result<SealedVault, StoreError> {
         let plaintext = Zeroizing::new(serde_json::to_vec(state)?);
         Ok(SealedVault {
             version: VAULT_VERSION,
@@ -1051,7 +1115,10 @@ impl PasswordStore {
     }
 
     /// Ajoute plusieurs accès en une seule écriture (imports).
-    pub fn add_passwords(&self, items: Vec<(String, PasswordEntry)>) -> Result<CategoryMap, StoreError> {
+    pub fn add_passwords(
+        &self,
+        items: Vec<(String, PasswordEntry)>,
+    ) -> Result<CategoryMap, StoreError> {
         let mut state = self.load_state()?;
         let now = Self::now();
         let mut reserved = state.reserved_lineages();
@@ -1233,7 +1300,10 @@ impl PasswordStore {
     }
     pub fn trash_contents(&self) -> Result<(Vec<TrashRecord>, Vec<TrashedCategory>), StoreError> {
         let mut state = self.load_state()?;
-        Ok((std::mem::take(&mut state.trash), std::mem::take(&mut state.trashed_categories)))
+        Ok((
+            std::mem::take(&mut state.trash),
+            std::mem::take(&mut state.trashed_categories),
+        ))
     }
 
     #[cfg(test)]
@@ -1244,9 +1314,13 @@ impl PasswordStore {
     pub fn restore_trash(&self, target: impl Into<TrashTarget>) -> Result<CategoryMap, StoreError> {
         let mut state = self.load_state()?;
         let (category, items) = state.take_trash(target.into())?;
-        let mut occupied: BTreeSet<_> = state.categories.values().flatten()
+        let mut occupied: BTreeSet<_> = state
+            .categories
+            .values()
+            .flatten()
             .chain(state.trash.iter().map(|t| &t.entry))
-            .map(|e| e.lineage.clone()).collect();
+            .map(|e| e.lineage.clone())
+            .collect();
         let entries = state.categories.entry(category.clone()).or_default();
         let timestamp = Self::now();
         for item in items {
@@ -1272,15 +1346,22 @@ impl PasswordStore {
     fn purge_versions(state: &mut VaultState, removed: &[TrashRecord]) -> Result<(), StoreError> {
         // Avant les identifiants, deux entrées pouvaient être créées à la même
         // seconde. En cas d’ambiguïté, ne valider aucune suppression partielle.
-        let legacy: std::collections::HashSet<_> = removed.iter()
+        let legacy: std::collections::HashSet<_> = removed
+            .iter()
             .filter(|item| item.entry.lineage.is_empty())
-            .map(|r| (r.categorie.as_str(), r.entry.created_at)).collect();
-        if state.trash.iter().any(|other| other.entry.lineage.is_empty()
-            && legacy.contains(&(other.categorie.as_str(), other.entry.created_at))) {
+            .map(|r| (r.categorie.as_str(), r.entry.created_at))
+            .collect();
+        if state.trash.iter().any(|other| {
+            other.entry.lineage.is_empty()
+                && legacy.contains(&(other.categorie.as_str(), other.entry.created_at))
+        }) {
             return Err(StoreError::AmbiguousHistory);
         }
-        let ids: std::collections::HashSet<_> = removed.iter()
-            .map(|r| r.entry.lineage.as_str()).filter(|id| !id.is_empty()).collect();
+        let ids: std::collections::HashSet<_> = removed
+            .iter()
+            .map(|r| r.entry.lineage.as_str())
+            .filter(|id| !id.is_empty())
+            .collect();
         state.history.retain(|record| {
             if !record.entry.lineage.is_empty() {
                 return !ids.contains(record.entry.lineage.as_str());
@@ -1317,25 +1398,41 @@ impl PasswordStore {
         let mut restored = item.entry;
         let timestamp = Self::now();
         let active = state.categories.iter().find_map(|(name, rows)| {
-            rows.iter().position(|row| row.lineage == restored.lineage).map(|i| (name.clone(), i))
+            rows.iter()
+                .position(|row| row.lineage == restored.lineage)
+                .map(|i| (name.clone(), i))
         });
         state.tags.extend(restored.tags.iter().cloned());
         let (category, entry_index) = if let Some((name, i)) = active {
             // Le déplacement d'un voisin ou une restauration précédente peut
             // avoir changé l'index. Seule la filiation désigne l'original.
-            let row = &mut state.categories.get_mut(&name).ok_or(StoreError::NotFound)?[i];
-            if item.action == "suppression" && same_entry_content(row, &restored) && row.tags == restored.tags {
+            let row = &mut state
+                .categories
+                .get_mut(&name)
+                .ok_or(StoreError::NotFound)?[i];
+            if item.action == "suppression"
+                && same_entry_content(row, &restored)
+                && row.tags == restored.tags
+            {
                 return Ok(std::mem::take(&mut state.categories));
             }
             restored.updated_at = timestamp;
             let previous = std::mem::replace(row, restored.clone());
             state.history.push(ActivityRecord {
-                id: Self::new_lineage(), categorie: name.clone(), action: "modification".into(),
-                entry: previous, timestamp, entry_index: i,
+                id: Self::new_lineage(),
+                categorie: name.clone(),
+                action: "modification".into(),
+                entry: previous,
+                timestamp,
+                entry_index: i,
             });
             (name, i)
         } else {
-            if let Some(i) = state.trash.iter().position(|t| t.entry.lineage == restored.lineage) {
+            if let Some(i) = state
+                .trash
+                .iter()
+                .position(|t| t.entry.lineage == restored.lineage)
+            {
                 state.remove_trashed_entry(i);
             }
             restored.updated_at = timestamp;
@@ -1373,7 +1470,11 @@ impl PasswordStore {
         Ok(std::mem::take(&mut state.categories))
     }
 
-    pub fn create_tag(&self, name: String, color: Option<TagColor>) -> Result<VaultContents, StoreError> {
+    pub fn create_tag(
+        &self,
+        name: String,
+        color: Option<TagColor>,
+    ) -> Result<VaultContents, StoreError> {
         let tag = tag_name(&name)?;
         let mut state = self.load_state()?;
         if !state.tags.insert(tag.clone()) {
@@ -1420,7 +1521,13 @@ impl PasswordStore {
                 }
             }
         }
-        self.save_version(&state, replacement.as_deref().map(|new| causal::Rename::Tag(tag, new)), false)?;
+        self.save_version(
+            &state,
+            replacement
+                .as_deref()
+                .map(|new| causal::Rename::Tag(tag, new)),
+            false,
+        )?;
         Ok(state.into_contents())
     }
 
@@ -1454,14 +1561,15 @@ impl PasswordStore {
         if let Some(entries) = state.categories.remove(&old_name) {
             state.categories.insert(new_name.clone(), entries);
             // Une catégorie déjà supprimée est indépendante d’une nouvelle homonyme.
-            let grouped: std::collections::HashSet<_> = state.trash.iter()
+            let grouped: std::collections::HashSet<_> = state
+                .trash
+                .iter()
                 .filter(|item| item.group.is_some())
-                .map(|item| item.entry.lineage.as_str()).collect();
-            for record in state
-                .history
-                .iter_mut()
-                .filter(|record| record.categorie == old_name && !grouped.contains(record.entry.lineage.as_str()))
-            {
+                .map(|item| item.entry.lineage.as_str())
+                .collect();
+            for record in state.history.iter_mut().filter(|record| {
+                record.categorie == old_name && !grouped.contains(record.entry.lineage.as_str())
+            }) {
                 record.categorie = new_name.clone();
             }
             for item in state
@@ -1471,7 +1579,11 @@ impl PasswordStore {
             {
                 item.categorie = new_name.clone();
             }
-            self.save_version(&state, Some(causal::Rename::Category(&old_name, &new_name)), false)?;
+            self.save_version(
+                &state,
+                Some(causal::Rename::Category(&old_name, &new_name)),
+                false,
+            )?;
         }
 
         Ok(())
@@ -1518,7 +1630,11 @@ impl PasswordStore {
             state.categories.insert("Perso".to_string(), Vec::new());
         }
 
-        self.save_version(&state, Some(causal::Rename::DeleteCategory(&categorie)), false)
+        self.save_version(
+            &state,
+            Some(causal::Rename::DeleteCategory(&categorie)),
+            false,
+        )
     }
 
     fn backup_associated_data(version: u8, kdf: &str, iterations: u32, salt: &str) -> Vec<u8> {
@@ -1539,7 +1655,11 @@ impl PasswordStore {
     pub fn export_backup(&self, password: String) -> Result<String, StoreError> {
         let password = Zeroizing::new(password);
         Self::validate_new_password(&password)?;
-        let VaultContents { categories, mut tags, tag_colors } = self.load_state()?.into_contents();
+        let VaultContents {
+            categories,
+            mut tags,
+            tag_colors,
+        } = self.load_state()?.into_contents();
         let categories = crate::vault_view::Scoped(categories);
         // Les accès contiennent déjà leurs étiquettes. Conserver le format le
         // plus ancien qui représente les étiquettes et leurs couleurs sans perte.
@@ -1549,11 +1669,20 @@ impl PasswordStore {
             }
         }
         let (version, payload) = if !tag_colors.is_empty() {
-            (BACKUP_VERSION, serde_json::to_vec(&(&categories.0, tags, tag_colors))?)
+            (
+                BACKUP_VERSION,
+                serde_json::to_vec(&(&categories.0, tags, tag_colors))?,
+            )
         } else if tags.is_empty() {
-            (GENERATION_BACKUP_VERSION, serde_json::to_vec(&categories.0)?)
+            (
+                GENERATION_BACKUP_VERSION,
+                serde_json::to_vec(&categories.0)?,
+            )
         } else {
-            (TAGS_BACKUP_VERSION, serde_json::to_vec(&(&categories.0, tags))?)
+            (
+                TAGS_BACKUP_VERSION,
+                serde_json::to_vec(&(&categories.0, tags))?,
+            )
         };
         let payload = Zeroizing::new(payload);
         drop(categories);
@@ -1640,19 +1769,26 @@ impl PasswordStore {
         .map_err(|_| StoreError::InvalidPassword)?;
         let decrypted = Zeroizing::new(decrypted);
         let (categories, tags, tag_colors) = match backup.version {
-            BACKUP_VERSION => serde_json::from_slice(&decrypted).map_err(|_| StoreError::UnsupportedFormat)?,
+            BACKUP_VERSION => {
+                serde_json::from_slice(&decrypted).map_err(|_| StoreError::UnsupportedFormat)?
+            }
             TAGS_BACKUP_VERSION => {
-                let (entries, tags) = serde_json::from_slice(&decrypted).map_err(|_| StoreError::UnsupportedFormat)?;
+                let (entries, tags) = serde_json::from_slice(&decrypted)
+                    .map_err(|_| StoreError::UnsupportedFormat)?;
                 (entries, tags, BTreeMap::new())
             }
             _ => {
-                let entries = serde_json::from_slice(&decrypted).map_err(|_| StoreError::UnsupportedFormat)?;
+                let entries = serde_json::from_slice(&decrypted)
+                    .map_err(|_| StoreError::UnsupportedFormat)?;
                 (entries, BTreeSet::<String>::new(), BTreeMap::new())
             }
         };
         let categories = crate::vault_view::Scoped(categories);
         drop(decrypted);
-        let tags = tags.iter().map(|name| tag_name(name)).collect::<Result<_, _>>()?;
+        let tags = tags
+            .iter()
+            .map(|name| tag_name(name))
+            .collect::<Result<_, _>>()?;
 
         let destination = self.backup_generation()?;
         let origin = match backup.generation {
@@ -1704,10 +1840,22 @@ impl PasswordStore {
                     // les deux variantes plutôt que tronquer silencieusement.
                     !matched.contains(&e.lineage)
                         && same_entry_content(e, &entry)
-                        && (e.tags == entry.tags || e.tags.iter().chain(&entry.tags).collect::<BTreeSet<_>>().len() <= MAX_TAGS)
+                        && (e.tags == entry.tags
+                            || e.tags
+                                .iter()
+                                .chain(&entry.tags)
+                                .collect::<BTreeSet<_>>()
+                                .len()
+                                <= MAX_TAGS)
                 };
-                let position = entries.iter().position(|e| e.lineage == entry.lineage && same(e))
-                    .or_else(|| entries.iter().position(|e| !incoming.contains(&e.lineage) && same(e)));
+                let position = entries
+                    .iter()
+                    .position(|e| e.lineage == entry.lineage && same(e))
+                    .or_else(|| {
+                        entries
+                            .iter()
+                            .position(|e| !incoming.contains(&e.lineage) && same(e))
+                    });
                 if let Some(index) = position {
                     let current = &mut entries[index];
                     matched.insert(current.lineage.clone());
@@ -1717,7 +1865,9 @@ impl PasswordStore {
                     continue;
                 }
                 if entry.lineage.len() != 24
-                    || !STANDARD.decode(&entry.lineage).is_ok_and(|bytes| bytes.len() == 16)
+                    || !STANDARD
+                        .decode(&entry.lineage)
+                        .is_ok_and(|bytes| bytes.len() == 16)
                     || !reserved.insert(entry.lineage.clone())
                 {
                     entry.lineage = Self::fresh_lineage(&mut reserved);
@@ -2271,7 +2421,11 @@ mod tests {
     fn legacy_v3_vault_is_migrated_to_the_sealed_format() {
         let dir = tempfile::tempdir().unwrap();
         let key = PasswordStore::generate_key();
-        fs::write(dir.path().join("secret.key"), STANDARD.encode(key.as_slice())).unwrap();
+        fs::write(
+            dir.path().join("secret.key"),
+            STANDARD.encode(key.as_slice()),
+        )
+        .unwrap();
         let legacy = serde_json::json!({
             "version": 3,
             "encrypted": true,
@@ -2396,26 +2550,48 @@ mod tests {
         assert!(store.auth_file.exists());
         assert!(!store.pending_auth().exists());
         assert!(store.data_file.exists());
-        assert!(fs::read(store.legacy_file.with_added_extension("pre-v6.clave-backup")).unwrap() == sealed);
+        assert!(
+            fs::read(
+                store
+                    .legacy_file
+                    .with_added_extension("pre-v6.clave-backup")
+            )
+            .unwrap()
+                == sealed
+        );
     }
 
     #[test]
     fn corrupted_ciphertext_blocks_selection_and_relocks_on_reload() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = unlocked_store(dir.path());
-        store.add_password("Test".into(), PasswordEntry {
-            plateforme: "Portail".into(), mdp: "secret-synthétique".into(), ..Default::default()
-        }).unwrap();
+        store
+            .add_password(
+                "Test".into(),
+                PasswordEntry {
+                    plateforme: "Portail".into(),
+                    mdp: "secret-synthétique".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         let data = crate::vault_view::Scoped(store.load().unwrap());
         let target = crate::vault_view::Target {
-            categorie: "Test".into(), index: 0,
-            reference: crate::vault_view::reference(&store.view_key[..], "Test", 0, &data["Test"][0]),
+            categorie: "Test".into(),
+            index: 0,
+            reference: crate::vault_view::reference(
+                &store.view_key[..],
+                "Test",
+                0,
+                &data["Test"][0],
+            ),
         };
         store.idle_deadline = Some(Instant::now());
         assert!(crate::vault_view::selected(&store, &target, |_| Ok(())).is_err());
         store.lock_if_idle();
         store.unlock("mot-de-passe-solide".into()).unwrap();
-        let mut sealed: serde_json::Value = serde_json::from_slice(&fs::read(&store.data_file).unwrap()).unwrap();
+        let mut sealed: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store.data_file).unwrap()).unwrap();
         let mut payload = sealed["payload"].as_str().unwrap().to_string();
         let replacement = if payload.starts_with('A') { "B" } else { "A" };
         payload.replace_range(..1, replacement);
@@ -2451,10 +2627,7 @@ mod tests {
         fs::write(&store.data_file, "{ corrompu").unwrap();
 
         assert!(store.save(&CategoryMap::new()).is_err());
-        assert_eq!(
-            fs::read_to_string(&store.data_file).unwrap(),
-            "{ corrompu"
-        );
+        assert_eq!(fs::read_to_string(&store.data_file).unwrap(), "{ corrompu");
     }
 
     #[test]
@@ -2555,13 +2728,15 @@ mod tests {
         assert!(store
             .change_master_password(
                 "mauvais-secret".to_string(),
-                "nouveau-secret-long".to_string(), &kit
+                "nouveau-secret-long".to_string(),
+                &kit
             )
             .is_err());
         store
             .change_master_password(
                 "ancien-secret-long".to_string(),
-                "nouveau-secret-long".to_string(), &kit,
+                "nouveau-secret-long".to_string(),
+                &kit,
             )
             .unwrap();
 
@@ -2699,7 +2874,9 @@ mod tests {
 
         let raw = fs::read_to_string(&store.data_file).unwrap();
         assert!(raw.contains("\"version\":6"));
-        assert!(!fs::read_to_string(data_file).unwrap().contains("plain-password"));
+        assert!(!fs::read_to_string(data_file)
+            .unwrap()
+            .contains("plain-password"));
         assert!(!raw.contains("plain-password"));
     }
 
@@ -2832,15 +3009,28 @@ mod tests {
         let b = tempfile::tempdir().unwrap();
         let source = unlocked_store(a.path());
         let target = unlocked_store(b.path());
-        source.add_passwords(vec![("C".into(), named("A")), ("C".into(), named("A"))]).unwrap();
+        source
+            .add_passwords(vec![("C".into(), named("A")), ("C".into(), named("A"))])
+            .unwrap();
         let backup = source.export_backup("export synthétique".into()).unwrap();
-        let import = || target.import_backup("export synthétique".into(), backup.clone()).unwrap();
+        let import = || {
+            target
+                .import_backup("export synthétique".into(), backup.clone())
+                .unwrap()
+        };
         assert!(source.load().unwrap() == import());
         assert!(source.load().unwrap() == import());
         target.update_password("C".into(), 0, named("B")).unwrap();
         let rows = import();
         assert_eq!(rows["C"].len(), 3);
-        assert_eq!(rows["C"].iter().map(|e| &e.lineage).collect::<BTreeSet<_>>().len(), 3);
+        assert_eq!(
+            rows["C"]
+                .iter()
+                .map(|e| &e.lineage)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            3
+        );
         assert!(import() == rows);
     }
 
@@ -2872,7 +3062,9 @@ mod tests {
         let before = target.load().unwrap();
         let expected = source.load().unwrap();
         for _ in 0..2 {
-            let rows = target.import_backup("export synthétique".into(), backup.clone()).unwrap();
+            let rows = target
+                .import_backup("export synthétique".into(), backup.clone())
+                .unwrap();
             assert_eq!(rows["C"].len(), 6);
             assert!(rows["C"].starts_with(&before["C"]));
             assert!(rows["C"].ends_with(&expected["C"]));
@@ -2917,7 +3109,9 @@ mod tests {
     fn permanent_deletion_removes_versions_but_preserves_neighbours_and_backup() {
         let dir = tempfile::tempdir().unwrap();
         let store = unlocked_store(dir.path());
-        store.add_passwords(vec![("C".into(), named("A")), ("C".into(), named("B"))]).unwrap();
+        store
+            .add_passwords(vec![("C".into(), named("A")), ("C".into(), named("B"))])
+            .unwrap();
         let backup = store.export_backup("test sauvegarde".into()).unwrap();
         store.update_password("C".into(), 0, named("A2")).unwrap();
         store.delete_password("C".into(), 0).unwrap();
@@ -2931,7 +3125,9 @@ mod tests {
         assert!(store.history().unwrap().is_empty());
         assert!(store.restore_history(0).is_err());
         assert!(store.restore_trash(0).is_err());
-        store.import_backup("test sauvegarde".into(), backup).unwrap();
+        store
+            .import_backup("test sauvegarde".into(), backup)
+            .unwrap();
         assert_eq!(names(&store, "C"), vec!["A", "B"]);
     }
 
@@ -2943,7 +3139,9 @@ mod tests {
         store.update_password("C".into(), 0, named("A2")).unwrap();
         store.delete_password("C".into(), 0).unwrap();
         let mut old = store.load_state().unwrap();
-        for r in &mut old.history { r.entry.lineage.clear(); }
+        for r in &mut old.history {
+            r.entry.lineage.clear();
+        }
         old.trash[0].entry.lineage.clear();
         old.causal = None;
         let legacy = tempfile::tempdir().unwrap();
@@ -2962,21 +3160,33 @@ mod tests {
     fn ambiguous_legacy_purge_is_transactional() {
         let dir = tempfile::tempdir().unwrap();
         let store = unlocked_store(dir.path());
-        store.add_passwords(vec![("C".into(), named("A")), ("C".into(), named("B"))]).unwrap();
+        store
+            .add_passwords(vec![("C".into(), named("A")), ("C".into(), named("B"))])
+            .unwrap();
         store.delete_category("C".into()).unwrap();
         let mut old = store.load_state().unwrap();
-        for r in &mut old.history { r.entry.lineage.clear(); }
-        for r in &mut old.trash { r.entry.lineage.clear(); }
+        for r in &mut old.history {
+            r.entry.lineage.clear();
+        }
+        for r in &mut old.trash {
+            r.entry.lineage.clear();
+        }
         old.causal = None;
         let legacy = tempfile::tempdir().unwrap();
         let mut source = store_in(legacy.path());
         source.fixture_v4("ancien fictif", &old);
         source.lock();
         let raw = fs::read(&source.legacy_file).unwrap();
-        assert!(matches!(source.unlock("ancien fictif".into()), Err(StoreError::AmbiguousHistory)));
+        assert!(matches!(
+            source.unlock("ancien fictif".into()),
+            Err(StoreError::AmbiguousHistory)
+        ));
         assert!(!source.data_file.exists() && fs::read(&source.legacy_file).unwrap() == raw);
         let item = old.trash.remove(0);
-        assert!(matches!(PasswordStore::purge_versions(&mut old, &[item]), Err(StoreError::AmbiguousHistory)));
+        assert!(matches!(
+            PasswordStore::purge_versions(&mut old, &[item]),
+            Err(StoreError::AmbiguousHistory)
+        ));
         assert_eq!(old.history.len(), 4);
         assert_eq!(store.trash().unwrap().len(), 2);
         assert_eq!(store.history().unwrap().len(), 4);
@@ -3118,7 +3328,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = store_in(dir.path());
         let mut state = VaultState::default();
-        state.categories.insert("Test".into(), vec![named("Original")]);
+        state
+            .categories
+            .insert("Test".into(), vec![named("Original")]);
         store.fixture_v4("mot-de-passe-solide", &state);
         let biometric = store.vault_key_for_biometry().unwrap();
         let salt = STANDARD.encode([2; 16]);
@@ -3139,7 +3351,15 @@ mod tests {
         assert_eq!(store.read_auth_file().unwrap().version, 2);
         store.unlock("ancien12".into()).unwrap();
         assert_eq!(store.read_auth_file().unwrap().kdf, KDF_NAME);
-        assert!(fs::read(store.legacy_file.with_added_extension("pre-v6.clave-backup")).unwrap() == original);
+        assert!(
+            fs::read(
+                store
+                    .legacy_file
+                    .with_added_extension("pre-v6.clave-backup")
+            )
+            .unwrap()
+                == original
+        );
         store.lock();
         store.unlock_with_vault_key(&biometric).unwrap();
         store.lock();
@@ -3277,7 +3497,11 @@ mod tests {
         assert_eq!(locked.read_auth_file().unwrap().version, AUTH_VERSION);
 
         locked
-            .change_master_password("mot-de-passe-solide".into(), "autre-secret-long".into(), &key)
+            .change_master_password(
+                "mot-de-passe-solide".into(),
+                "autre-secret-long".into(),
+                &key,
+            )
             .unwrap();
         let mut again = store_in(dir.path());
         again
@@ -3289,9 +3513,14 @@ mod tests {
     fn standalone_tags_persist_across_sessions_and_can_be_changed_without_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = unlocked_store(dir.path());
-        assert!(matches!(store.create_tag(" # ".into(), None), Err(StoreError::InvalidTag)));
+        assert!(matches!(
+            store.create_tag(" # ".into(), None),
+            Err(StoreError::InvalidTag)
+        ));
         assert!(store.create_tag("a,b".into(), None).is_err());
-        store.create_tag(" #Équipe Produit ".into(), Some(TagColor::Green)).unwrap();
+        store
+            .create_tag(" #Équipe Produit ".into(), Some(TagColor::Green))
+            .unwrap();
         assert!(matches!(
             store.create_tag("équipe-produit".into(), Some(TagColor::Blue)),
             Err(StoreError::TagAlreadyExists)
@@ -3304,14 +3533,30 @@ mod tests {
         assert!(contents.categories.values().all(Vec::is_empty));
         assert!(contents.tags.contains("équipe-produit"));
         assert_eq!(contents.tag_colors["équipe-produit"], TagColor::Green);
-        reopened.change_tag("équipe-produit", Some("Comptes partagés".into()), Some(TagColor::Green)).unwrap();
+        reopened
+            .change_tag(
+                "équipe-produit",
+                Some("Comptes partagés".into()),
+                Some(TagColor::Green),
+            )
+            .unwrap();
         let renamed = reopened.finish_open(None).unwrap();
-        assert_eq!(renamed.tags, BTreeSet::from(["comptes-partagés".to_string()]));
-        assert_eq!(renamed.tag_colors, BTreeMap::from([("comptes-partagés".into(), TagColor::Green)]));
+        assert_eq!(
+            renamed.tags,
+            BTreeSet::from(["comptes-partagés".to_string()])
+        );
+        assert_eq!(
+            renamed.tag_colors,
+            BTreeMap::from([("comptes-partagés".into(), TagColor::Green)])
+        );
         reopened.change_tag("comptes-partagés", None, None).unwrap();
         assert!(reopened.finish_open(None).unwrap().tags.is_empty());
         assert!(reopened.change_tag("comptes-partagés", None, None).is_err());
-        assert!(reopened.create_tag("comptes-partagés".into(), None).unwrap().tag_colors.is_empty());
+        assert!(reopened
+            .create_tag("comptes-partagés".into(), None)
+            .unwrap()
+            .tag_colors
+            .is_empty());
     }
 
     #[test]
@@ -3323,17 +3568,24 @@ mod tests {
         let mut old = store.load_state().unwrap();
         old.categories.insert("Pro".into(), vec![entry.clone()]);
         assert!(serde_json::to_value(&old).unwrap().get("tags").is_none());
-        assert!(serde_json::to_value(&old).unwrap().get("tag_colors").is_none());
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("tag_colors")
+            .is_none());
         store.normalize_state(&mut old, None);
         store.save_state(&old).unwrap();
         let migrated = store.finish_open(None).unwrap();
         assert_eq!(migrated.tags.len(), 2);
         assert!(migrated.tag_colors.is_empty());
-        store.change_tag("travail", Some("travail".into()), Some(TagColor::Blue)).unwrap();
+        store
+            .change_tag("travail", Some("travail".into()), Some(TagColor::Blue))
+            .unwrap();
         let colored = store.finish_open(None).unwrap();
         assert_eq!(colored.tag_colors["travail"], TagColor::Blue);
         assert_eq!(colored.categories["Pro"][0].tags, ["travail", "ancien"]);
-        store.change_tag("travail", Some("travail".into()), None).unwrap();
+        store
+            .change_tag("travail", Some("travail".into()), None)
+            .unwrap();
         let automatic = store.finish_open(None).unwrap();
         assert!(automatic.tag_colors.is_empty());
         assert!(colored.categories == automatic.categories);
@@ -3357,7 +3609,10 @@ mod tests {
         source.create_tag("vacances".into(), None).unwrap();
         let backup = source.export_backup("export-test".into()).unwrap();
         assert!(!backup.contains("vacances"));
-        assert_eq!(serde_json::from_str::<BackupFile>(&backup).unwrap().version, 5);
+        assert_eq!(
+            serde_json::from_str::<BackupFile>(&backup).unwrap().version,
+            5
+        );
 
         let target_dir = tempfile::tempdir().unwrap();
         let mut target = unlocked_store(target_dir.path());
@@ -3378,17 +3633,28 @@ mod tests {
         let mut entry = named("Portail");
         entry.tags = vec!["bureau".into()];
         source.add_password("Pro".into(), entry).unwrap();
-        source.change_tag("bureau", Some("bureau".into()), Some(TagColor::Purple)).unwrap();
-        source.create_tag("voyage".into(), Some(TagColor::Orange)).unwrap();
-        source.create_tag("famille".into(), Some(TagColor::Pink)).unwrap();
+        source
+            .change_tag("bureau", Some("bureau".into()), Some(TagColor::Purple))
+            .unwrap();
+        source
+            .create_tag("voyage".into(), Some(TagColor::Orange))
+            .unwrap();
+        source
+            .create_tag("famille".into(), Some(TagColor::Pink))
+            .unwrap();
         let backup = source.export_backup("export-test".into()).unwrap();
-        assert_eq!(serde_json::from_str::<BackupFile>(&backup).unwrap().version, 6);
+        assert_eq!(
+            serde_json::from_str::<BackupFile>(&backup).unwrap().version,
+            6
+        );
         assert!(!backup.contains("voyage"));
         assert!(!backup.contains("purple"));
 
         let target_dir = tempfile::tempdir().unwrap();
         let mut target = unlocked_store(target_dir.path());
-        target.create_tag("famille".into(), Some(TagColor::Olive)).unwrap();
+        target
+            .create_tag("famille".into(), Some(TagColor::Olive))
+            .unwrap();
         target.import_backup("export-test".into(), backup).unwrap();
         let contents = target.finish_open(None).unwrap();
         assert_eq!(contents.tag_colors["bureau"], TagColor::Purple);
@@ -3405,29 +3671,50 @@ mod tests {
         a.tags = vec!["ancienne".into(), "travail".into()];
         let mut b = named("B");
         b.tags = vec!["ancienne".into()];
-        store.add_passwords(vec![
-            ("Perso".into(), a.clone()),
-            ("Pro".into(), b.clone()),
-            ("Pro".into(), b),
-        ]).unwrap();
+        store
+            .add_passwords(vec![
+                ("Perso".into(), a.clone()),
+                ("Pro".into(), b.clone()),
+                ("Pro".into(), b),
+            ])
+            .unwrap();
         store.delete_password("Pro".into(), 1).unwrap();
         let before = store.load().unwrap();
-        assert!(store.change_tag("ancienne", Some("#".into()), None).is_err());
+        assert!(store
+            .change_tag("ancienne", Some("#".into()), None)
+            .is_err());
         assert_eq!(store.load().unwrap(), before);
-        store.change_tag("travail", Some("travail".into()), Some(TagColor::Blue)).unwrap();
-        store.change_tag("ancienne", Some("ancienne".into()), Some(TagColor::Pink)).unwrap();
-        let contents = store.change_tag("ancienne", Some("#Travail".into()), Some(TagColor::Pink)).unwrap();
+        store
+            .change_tag("travail", Some("travail".into()), Some(TagColor::Blue))
+            .unwrap();
+        store
+            .change_tag("ancienne", Some("ancienne".into()), Some(TagColor::Pink))
+            .unwrap();
+        let contents = store
+            .change_tag("ancienne", Some("#Travail".into()), Some(TagColor::Pink))
+            .unwrap();
         assert_eq!(contents.tags, BTreeSet::from(["travail".to_string()]));
-        assert_eq!(contents.tag_colors, BTreeMap::from([("travail".into(), TagColor::Blue)]));
+        assert_eq!(
+            contents.tag_colors,
+            BTreeMap::from([("travail".into(), TagColor::Blue)])
+        );
         let renamed = contents.categories;
         for category in ["Perso", "Pro"] {
             assert_eq!(renamed[category][0].tags, ["travail"]);
             assert_eq!(renamed[category][0].mdp, before[category][0].mdp);
-            assert_eq!(renamed[category][0].updated_at, before[category][0].updated_at);
+            assert_eq!(
+                renamed[category][0].updated_at,
+                before[category][0].updated_at
+            );
         }
         store.change_tag("travail", None, None).unwrap();
         assert!(store.load_state().unwrap().tags.is_empty());
-        assert!(store.load().unwrap().values().flatten().all(|e| e.tags.is_empty()));
+        assert!(store
+            .load()
+            .unwrap()
+            .values()
+            .flatten()
+            .all(|e| e.tags.is_empty()));
         assert_eq!(store.trash().unwrap()[0].entry.tags, ["ancienne"]);
     }
 
@@ -3584,7 +3871,9 @@ Compte perso"
         store.delete_password("Pro".into(), 0).unwrap();
         let mut favorite = named("A");
         favorite.favorite = true;
-        store.add_passwords(vec![("Pro".into(), favorite), ("Pro".into(), named("B"))]).unwrap();
+        store
+            .add_passwords(vec![("Pro".into(), favorite), ("Pro".into(), named("B"))])
+            .unwrap();
         store.delete_category("Pro".into()).unwrap();
         store.add_password("Pro".into(), named("C")).unwrap();
         store.delete_category("Pro".into()).unwrap();
@@ -3599,8 +3888,14 @@ Compte perso"
         assert!(restored["Pro"][1].favorite);
         assert_eq!(restored["Pro"][1].mdp, "A-secret-123");
         assert!(store.restore_trash(first()).is_err());
-        store.delete_trash(TrashTarget::Category(groups[1].id.clone())).unwrap();
-        assert!(store.history().unwrap().iter().all(|r| r.entry.plateforme != "C"));
+        store
+            .delete_trash(TrashTarget::Category(groups[1].id.clone()))
+            .unwrap();
+        assert!(store
+            .history()
+            .unwrap()
+            .iter()
+            .all(|r| r.entry.plateforme != "C"));
         let (remaining, groups) = store.trash_contents().unwrap();
         assert!(groups.is_empty());
         assert_eq!(remaining.len(), 1);
@@ -3614,7 +3909,9 @@ Compte perso"
         store.add_category("Vide".into()).unwrap();
         store.delete_category("Vide".into()).unwrap();
         let group = store.trash_contents().unwrap().1.pop().unwrap();
-        let restored = store.restore_trash(TrashTarget::Category(group.id)).unwrap();
+        let restored = store
+            .restore_trash(TrashTarget::Category(group.id))
+            .unwrap();
         assert!(restored["Vide"].is_empty());
         store.delete_category("Vide".into()).unwrap();
         let mut state = store.load_state().unwrap();

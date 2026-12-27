@@ -2,16 +2,16 @@
 mod bootstrap;
 pub(super) use bootstrap::{bootstrap, registration, Bootstrap};
 mod crypto;
-mod identity;
-mod gateway;
-mod sync;
 pub(super) mod desktop;
+mod gateway;
+mod identity;
 #[cfg_attr(not(test), allow(dead_code))]
 mod protocol;
 #[cfg_attr(not(test), allow(dead_code))]
 mod registry;
 #[cfg_attr(not(test), allow(dead_code))]
 mod remote;
+mod sync;
 #[cfg(test)]
 pub(super) mod tests;
 

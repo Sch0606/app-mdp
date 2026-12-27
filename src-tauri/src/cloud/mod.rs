@@ -7,8 +7,8 @@ pub(crate) use realtime::Control;
 mod storage;
 mod transport;
 
-pub(crate) use mfa::{Proof, Security};
 pub(crate) use devices::desktop::{enabled as sync_enabled, Operation, Task};
+pub(crate) use mfa::{Proof, Security};
 use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant, SystemTime};
@@ -403,11 +403,20 @@ impl Auth {
                 return Ok(self.status())
             }
             Action::Vault(task) => {
-                let session = self.session.as_ref().filter(|s| !s.pending)
+                let session = self
+                    .session
+                    .as_ref()
+                    .filter(|s| !s.pending)
                     .ok_or(Error::Revoked)?;
-                let sid = session.verified_session().ok_or(Error::InsufficientAssurance)?;
+                let sid = session
+                    .verified_session()
+                    .ok_or(Error::InsufficientAssurance)?;
                 return Ok(Status::Coffre(devices::desktop::execute(
-                    task, &session.tokens, &sid, client, &mut self.approval,
+                    task,
+                    &session.tokens,
+                    &sid,
+                    client,
+                    &mut self.approval,
                 )));
             }
             Action::Security(action) => return self.security(client, action),

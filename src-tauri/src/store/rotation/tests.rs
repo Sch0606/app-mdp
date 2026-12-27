@@ -39,33 +39,53 @@ fn one_complete_kit_recovers_on_a_clean_profile_with_matching_data_only() {
     assert_eq!(groups.len(), 8);
     let lines = [groups[..4].join("-"), groups[4..].join("-")];
     let normalized = PasswordStore::normalize_recovery_key(&lines.join("\n"));
-    assert_eq!(data_encoding::BASE32_NOPAD.decode(normalized.as_bytes()).unwrap().len(), 20);
+    assert_eq!(
+        data_encoding::BASE32_NOPAD
+            .decode(normalized.as_bytes())
+            .unwrap()
+            .len(),
+        20
+    );
     let credential = PasswordStore::new_biometric_credential();
     for bundled in [false, true] {
         if bundled {
-            let rotation = original.prepare_biometry(MASTER.into(), &code, Some(&credential)).unwrap();
+            let rotation = original
+                .prepare_biometry(MASTER.into(), &code, Some(&credential))
+                .unwrap();
             original.commit_rotation(rotation).unwrap();
         }
         let dir = tempfile::tempdir().unwrap();
         let mut other = restart(dir.path());
         assert!(other.recover_with_key(code.clone(), NEXT.into()).is_err());
         if !bundled {
-            other.write_auth_file(&original.read_auth_file().unwrap()).unwrap();
-            assert!(matches!(other.recover_with_key(code.clone(), NEXT.into()), Err(StoreError::MissingData)));
+            other
+                .write_auth_file(&original.read_auth_file().unwrap())
+                .unwrap();
+            assert!(matches!(
+                other.recover_with_key(code.clone(), NEXT.into()),
+                Err(StoreError::MissingData)
+            ));
         }
         // Uniquement les fichiers synthétiques de cette fixture, aucun secret système.
         fs::copy(&original.data_file, &other.data_file).unwrap();
         for line in &lines {
-            assert!(matches!(other.recover_with_key(line.clone(), NEXT.into()), Err(StoreError::InvalidRecoveryKey)));
+            assert!(matches!(
+                other.recover_with_key(line.clone(), NEXT.into()),
+                Err(StoreError::InvalidRecoveryKey)
+            ));
         }
-        other.recover_with_key(lines.join("\n"), NEXT.into()).unwrap();
+        other
+            .recover_with_key(lines.join("\n"), NEXT.into())
+            .unwrap();
         let mut reopened = restart(dir.path());
         assert!(reopened.unlock(MASTER.into()).is_err());
         assert!(reopened.unlock_biometric(&credential).is_err());
         reopened.unlock(NEXT.into()).unwrap();
         assert_eq!(reopened.load().unwrap()["Tests"][0].plateforme, "Portail");
         reopened.lock();
-        reopened.recover_with_key(code.clone(), "troisième mot de passe".into()).unwrap();
+        reopened
+            .recover_with_key(code.clone(), "troisième mot de passe".into())
+            .unwrap();
         assert!(reopened.load().unwrap()["Tests"][0].notes == "privée");
     }
 }

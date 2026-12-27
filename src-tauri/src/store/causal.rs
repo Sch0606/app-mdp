@@ -376,15 +376,22 @@ impl Ledger {
     }
 
     pub(super) fn pristine(&self) -> bool {
-        self.clock.len() == 1 && self.clock.get(&self.author) == Some(&1)
-            && self.rows.is_empty() && self.purged.is_empty()
-            && self.categories.is_empty() && self.tags.is_empty()
+        self.clock.len() == 1
+            && self.clock.get(&self.author) == Some(&1)
+            && self.rows.is_empty()
+            && self.purged.is_empty()
+            && self.categories.is_empty()
+            && self.tags.is_empty()
             && self.retired_groups.is_empty()
     }
 
     pub(super) fn same_state(left: &VaultState, right: &VaultState) -> Result<bool> {
         let mut aligned = right.clone();
-        aligned.causal.as_mut().ok_or(INVALID)?.author
+        aligned
+            .causal
+            .as_mut()
+            .ok_or(INVALID)?
+            .author
             .clone_from(&left.causal.as_ref().ok_or(INVALID)?.author);
         Ok(left == &aligned)
     }

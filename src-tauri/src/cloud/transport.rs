@@ -324,12 +324,20 @@ impl Transport for Supabase {
             }
         })?;
         let size = body.len() as u64;
-        let publication = endpoint == Endpoint::Gateway && (body.starts_with(br#"{"op":"publish","#)
-            || (body.starts_with(br#"{"op":"append","#) && size > 512 * 1024));
+        let publication = endpoint == Endpoint::Gateway
+            && (body.starts_with(br#"{"op":"publish","#)
+                || (body.starts_with(br#"{"op":"append","#) && size > 512 * 1024));
         let mut request = client
             .request(endpoint.method(), url)
             .header("apikey", &self.key)
-            .header("Content-Type", if publication { "application/vnd.clave.sync+json" } else { "application/json" });
+            .header(
+                "Content-Type",
+                if publication {
+                    "application/vnd.clave.sync+json"
+                } else {
+                    "application/json"
+                },
+            );
         if endpoint.method() != reqwest::Method::GET && endpoint.method() != reqwest::Method::DELETE
         {
             request = request.body(reqwest::blocking::Body::sized(

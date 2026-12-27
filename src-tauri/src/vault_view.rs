@@ -1,7 +1,10 @@
 //! Types IPC à liste blanche. Le format persistant reste privé au coffre.
 use super::{
     importers::ImportCandidate,
-    store::{CategoryMap, PasswordEntry, PasswordStore, TagColor, TrashRecord, TrashedCategory, VaultContents},
+    store::{
+        CategoryMap, PasswordEntry, PasswordStore, TagColor, TrashRecord, TrashedCategory,
+        VaultContents,
+    },
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use hmac::{Hmac, Mac};
@@ -57,12 +60,18 @@ pub struct Target {
 }
 
 impl Target {
-    pub(crate) fn matches(&self, store: &PasswordStore, entry: &PasswordEntry, expected: &str) -> bool {
-        expected.len() == 43 && bool::from(
-            reference(&store.view_key[..], &self.categorie, self.index, entry)
-                .as_bytes()
-                .ct_eq(expected.as_bytes()),
-        )
+    pub(crate) fn matches(
+        &self,
+        store: &PasswordStore,
+        entry: &PasswordEntry,
+        expected: &str,
+    ) -> bool {
+        expected.len() == 43
+            && bool::from(
+                reference(&store.view_key[..], &self.categorie, self.index, entry)
+                    .as_bytes()
+                    .ct_eq(expected.as_bytes()),
+            )
     }
 }
 
@@ -101,7 +110,10 @@ pub fn reference(key: &[u8], category: &str, index: usize, entry: &PasswordEntry
         &entry.mdp,
         &entry.notes,
         &entry.totp_secret,
-    ].into_iter().chain(entry.tags.iter().map(String::as_str)) {
+    ]
+    .into_iter()
+    .chain(entry.tags.iter().map(String::as_str))
+    {
         mac.update(&(part.len() as u64).to_be_bytes());
         mac.update(part.as_bytes());
     }
@@ -211,7 +223,9 @@ pub enum TrashItem {
     },
 }
 
-pub fn project_trash((rows, categories): (Vec<TrashRecord>, Vec<TrashedCategory>)) -> Vec<TrashItem> {
+pub fn project_trash(
+    (rows, categories): (Vec<TrashRecord>, Vec<TrashedCategory>),
+) -> Vec<TrashItem> {
     let mut groups = BTreeMap::new();
     let mut items = Vec::new();
     for (index, row) in rows.into_iter().enumerate() {
@@ -371,11 +385,18 @@ mod tests {
         );
         assert_public(Activity::from_entry("Pro".into(), 1, sample()));
         let row = |group| TrashRecord {
-            categorie: "Pro".into(), timestamp: 1, entry: sample(), group,
+            categorie: "Pro".into(),
+            timestamp: 1,
+            entry: sample(),
+            group,
         };
         let trash = project_trash((
             vec![row(None), row(Some("lot".into()))],
-            vec![TrashedCategory { id: "lot".into(), categorie: "Pro".into(), timestamp: 2 }],
+            vec![TrashedCategory {
+                id: "lot".into(),
+                categorie: "Pro".into(),
+                timestamp: 2,
+            }],
         ));
         assert_public(&trash);
         let json = serde_json::to_value(trash).unwrap();
@@ -493,14 +514,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
         let mut store = PasswordStore::new(p.join("data"), p.join("key"), p.join("auth"));
-        store.setup_master_password("phrase synthétique pour les tests".into()).unwrap();
+        store
+            .setup_master_password("phrase synthétique pour les tests".into())
+            .unwrap();
         let mut row = sample();
         row.tags.push("initial".into());
-        store.add_passwords(vec![("C".into(), row.clone()), ("C".into(), row)]).unwrap();
+        store
+            .add_passwords(vec![("C".into(), row.clone()), ("C".into(), row)])
+            .unwrap();
         let target = || Target {
             categorie: "C".into(),
             index: 0,
-            reference: project(&store, store.load().unwrap())["C"][0].reference.clone(),
+            reference: project(&store, store.load().unwrap())["C"][0]
+                .reference
+                .clone(),
         };
         let before = target();
         let initial = project(&store, store.load().unwrap());
@@ -514,16 +541,26 @@ mod tests {
         let after = project(&store, store.load().unwrap());
         assert!(initial["C"][1].identity == after["C"][0].identity);
         let before = target();
-        store.change_tag("initial", Some("nouveau".into()), None).unwrap();
+        store
+            .change_tag("initial", Some("nouveau".into()), None)
+            .unwrap();
         assert!(selected(&store, &before, |_| Ok(())).is_err());
         store.lock();
-        store.unlock("phrase synthétique pour les tests".into()).unwrap();
+        store
+            .unlock("phrase synthétique pour les tests".into())
+            .unwrap();
         assert!(after["C"][0].identity != project(&store, store.load().unwrap())["C"][0].identity);
         let row = sample();
         let original = reference(&[1; 32], "C", 0, &row);
         for changed in [
-            PasswordEntry { icon_url: "icone".into(), ..row.clone() },
-            PasswordEntry { favorite: true, ..row.clone() },
+            PasswordEntry {
+                icon_url: "icone".into(),
+                ..row.clone()
+            },
+            PasswordEntry {
+                favorite: true,
+                ..row.clone()
+            },
         ] {
             assert!(reference(&[1; 32], "C", 0, &changed) != original);
         }

@@ -39,9 +39,7 @@ fn access(slot: &str, operation: Operation<'_>) -> Result<Option<Secret>, ()> {
                         .map(|bytes| Some(Secret::new(bytes)))
                         .map_err(|_| ())
                 }
-                Operation::Write(data) => {
-                    item.set_secret(data, content_type).map_err(|_| ())?
-                }
+                Operation::Write(data) => item.set_secret(data, content_type).map_err(|_| ())?,
                 Operation::Delete => item.delete().map_err(|_| ())?,
             }
         }

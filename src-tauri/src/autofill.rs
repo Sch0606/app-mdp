@@ -14,8 +14,8 @@ use std::{
 
 use hmac::{Hmac, Mac};
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
-use sha2::Sha256;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use tauri::{AppHandle, Emitter, Manager};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use url::Url;
@@ -340,16 +340,26 @@ fn site_matches(entry_site: &str, request: &Url) -> bool {
     if saved.host() == request.host() {
         return true;
     }
-    if saved.port().is_some() || on_shared_hosting(&entry_host) || on_shared_hosting(&request_host) {
+    if saved.port().is_some() || on_shared_hosting(&entry_host) || on_shared_hosting(&request_host)
+    {
         return false;
     }
-    if entry_host == request_host && registrable_domain(&entry_host).as_deref() == Some(&entry_host) {
+    if entry_host == request_host && registrable_domain(&entry_host).as_deref() == Some(&entry_host)
+    {
         return true;
     }
     match request.host_str() {
-        Some("accounts.google.com") => matches!(entry_host.as_str(), "gmail.com" | "google.com" | "mail.google.com" | "youtube.com"),
-        Some("login.live.com" | "login.microsoftonline.com") => matches!(entry_host.as_str(), "microsoft.com" | "outlook.com" | "hotmail.com" | "live.com" | "office.com"),
-        Some("account.apple.com" | "idmsa.apple.com") => matches!(entry_host.as_str(), "apple.com" | "icloud.com"),
+        Some("accounts.google.com") => matches!(
+            entry_host.as_str(),
+            "gmail.com" | "google.com" | "mail.google.com" | "youtube.com"
+        ),
+        Some("login.live.com" | "login.microsoftonline.com") => matches!(
+            entry_host.as_str(),
+            "microsoft.com" | "outlook.com" | "hotmail.com" | "live.com" | "office.com"
+        ),
+        Some("account.apple.com" | "idmsa.apple.com") => {
+            matches!(entry_host.as_str(), "apple.com" | "icloud.com")
+        }
         _ => false,
     }
 }
@@ -396,7 +406,8 @@ pub fn matching_accounts_from_store(
     if guard.lock_epoch() != epoch {
         return Err("locked".into());
     }
-    let categories = guard.load_for_autofill()
+    let categories = guard
+        .load_for_autofill()
         .map(crate::vault_view::Scoped)
         .map_err(|_| "locked".to_string())?;
     matching_accounts(&categories, origin)
@@ -557,8 +568,11 @@ pub fn resolve_candidate(
                 _ => {
                     // Un simple libellé et une adresse e-mail ne prouvent pas
                     // l’association à ce site. Exiger aussi l’ancien secret.
-                    if entry.site.trim().is_empty() && !previous_password.is_empty()
-                        && previous_password == entry.mdp && name_matches_site(&entry.plateforme, &requested_host) {
+                    if entry.site.trim().is_empty()
+                        && !previous_password.is_empty()
+                        && previous_password == entry.mdp
+                        && name_matches_site(&entry.plateforme, &requested_host)
+                    {
                         by_name.push(account(false));
                     }
                 }
@@ -620,7 +634,8 @@ pub fn candidate_status_from_store(
     if guard.lock_epoch() != epoch {
         return Err("locked".into());
     }
-    let categories = guard.load_for_autofill()
+    let categories = guard
+        .load_for_autofill()
         .map(crate::vault_view::Scoped)
         .map_err(|_| "locked".to_string())?;
     resolve_candidate(&categories, candidate)
@@ -632,10 +647,14 @@ pub fn save_candidate(
 ) -> Result<CandidateResolution, String> {
     let (site, host) = canonical_candidate_origin(&candidate.origin)?;
     let guard = store.lock().map_err(|_| "unavailable".to_string())?;
-    if !candidate.session.is_empty() && guard.autofill_session() != Some(candidate.session.as_str()) {
+    if !candidate.session.is_empty() && guard.autofill_session() != Some(candidate.session.as_str())
+    {
         return Err("locked".into());
     }
-    let categories = guard.load_for_autofill().map(crate::vault_view::Scoped).map_err(|_| "locked".to_string())?;
+    let categories = guard
+        .load_for_autofill()
+        .map(crate::vault_view::Scoped)
+        .map_err(|_| "locked".to_string())?;
     let resolution = resolve_candidate(&categories, candidate)?;
 
     match (&resolution.action, &resolution.target) {
@@ -683,7 +702,9 @@ impl AutofillRuntime {
             .ok()
             .map(zeroize::Zeroizing::new)
             .and_then(|content| serde_json::from_str::<AutofillConfig>(&content).ok())
-            .filter(|config| config.token.len() == 48 && config.token.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .filter(|config| {
+                config.token.len() == 48 && config.token.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
             .unwrap_or_else(|| AutofillConfig {
                 enabled: false,
                 token: fresh_token(),
@@ -703,7 +724,11 @@ impl AutofillRuntime {
 
     // Vérifier à chaque utilisation, y compris au redémarrage après une interruption
     // entre la rotation et la mise à jour de la configuration de l’extension.
-    fn sync_generation(&self, config: &mut AutofillConfig, store: &PasswordStore) -> Result<(), String> {
+    fn sync_generation(
+        &self,
+        config: &mut AutofillConfig,
+        store: &PasswordStore,
+    ) -> Result<(), String> {
         let generation = store.pairing_generation().map_err(|e| e.to_string())?;
         if config.generation != generation {
             let mut next = config.clone();
@@ -712,7 +737,10 @@ impl AutofillRuntime {
             next.generation = generation;
             self.write_config(&next)?;
             *config = next;
-            self.nonces.lock().map_err(|_| "Appairage indisponible.")?.clear();
+            self.nonces
+                .lock()
+                .map_err(|_| "Appairage indisponible.")?
+                .clear();
         }
         Ok(())
     }
@@ -732,8 +760,7 @@ impl AutofillRuntime {
             port: AUTOFILL_PORT,
             // Le code est validé à la lecture (48 caractères ASCII alphanumériques).
             token_preview: format!("{}••••••••{}", &config.token[..6], &config.token[44..]),
-            desktop_enabled: config.desktop_enabled
-                && crate::desktop_autofill::SUPPORTED,
+            desktop_enabled: config.desktop_enabled && crate::desktop_autofill::SUPPORTED,
             desktop_supported: crate::desktop_autofill::SUPPORTED,
             desktop_needs_permission: config.desktop_enabled
                 && crate::desktop_autofill::needs_permission(),
@@ -743,7 +770,10 @@ impl AutofillRuntime {
 
     pub fn desktop_enabled(&self) -> bool {
         crate::desktop_autofill::SUPPORTED
-            && self.config.lock().is_ok_and(|config| config.desktop_enabled)
+            && self
+                .config
+                .lock()
+                .is_ok_and(|config| config.desktop_enabled)
     }
 
     #[cfg(test)]
@@ -861,14 +891,18 @@ impl AutofillRuntime {
         let mut config = self.config.lock().ok()?;
         let store = self.store.lock().ok()?;
         self.sync_generation(&mut config, &store).ok()?;
-        config.enabled.then(|| zeroize::Zeroizing::new(config.token.clone()))
+        config
+            .enabled
+            .then(|| zeroize::Zeroizing::new(config.token.clone()))
     }
 
     /// Émet un défi à usage unique et prouve la connaissance du jeton
     /// sans jamais le transmettre.
     fn hello(&self, client_nonce: &str) -> Option<HelloResponse> {
         if !(16..=128).contains(&client_nonce.len())
-            || !client_nonce.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            || !client_nonce
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric())
         {
             return None;
         }
@@ -897,7 +931,13 @@ impl AutofillRuntime {
     }
 
     /// Vérifie la signature d’une requête : défi connu, non expiré, consommé une fois.
-    fn verify<'a>(&self, nonce: &str, route: &'a str, body: &str, signature: &str) -> Option<channel::Channel<'a>> {
+    fn verify<'a>(
+        &self,
+        nonce: &str,
+        route: &'a str,
+        body: &str,
+        signature: &str,
+    ) -> Option<channel::Channel<'a>> {
         let token = self.token()?;
         let fresh = self
             .nonces
@@ -908,7 +948,9 @@ impl AutofillRuntime {
         if !fresh || signature.len() != 64 || !route.starts_with("/v2/") {
             return None;
         }
-        let signature = data_encoding::HEXLOWER_PERMISSIVE.decode(signature.as_bytes()).ok()?;
+        let signature = data_encoding::HEXLOWER_PERMISSIVE
+            .decode(signature.as_bytes())
+            .ok()?;
         let mut mac = hmac_for(&token);
         mac.update(format!("{CLIENT_PROOF_LABEL}|{nonce}|{route}|{body}").as_bytes());
         // Comparaison en temps constant.
@@ -917,14 +959,18 @@ impl AutofillRuntime {
     }
 
     fn persist(&self) -> Result<(), String> {
-        let config = self.config.lock()
+        let config = self
+            .config
+            .lock()
             .map_err(|_| "Configuration de remplissage indisponible.".to_string())?;
         self.write_config(&config)
     }
 
     fn write_config(&self, config: &AutofillConfig) -> Result<(), String> {
-        let content = zeroize::Zeroizing::new(serde_json::to_vec_pretty(config)
-            .map_err(|_| "Configuration de remplissage invalide.".to_string())?);
+        let content = zeroize::Zeroizing::new(
+            serde_json::to_vec_pretty(config)
+                .map_err(|_| "Configuration de remplissage invalide.".to_string())?,
+        );
         crate::store::write_private_file(&self.config_path, &content)
             .map_err(|_| "Impossible d’enregistrer le réglage de remplissage.".to_string())
     }
@@ -1215,11 +1261,9 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 return;
             };
             match candidate_status_from_store(runtime.store.as_ref(), &payload, epoch) {
-                Ok(resolution) => channel.reply(
-                    request,
-                    &CandidateStatusResponse::from(resolution),
-                    &origin,
-                ),
+                Ok(resolution) => {
+                    channel.reply(request, &CandidateStatusResponse::from(resolution), &origin)
+                }
                 Err(code) if code == "locked" => respond_error(
                     request,
                     423,
@@ -1248,7 +1292,13 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 return;
             };
             if payload.session.is_empty() {
-                respond_error(request, 423, "locked", "Actualisez l’extension Clave.", &origin);
+                respond_error(
+                    request,
+                    423,
+                    "locked",
+                    "Actualisez l’extension Clave.",
+                    &origin,
+                );
                 return;
             }
             match save_candidate(runtime.store.as_ref(), &payload) {
@@ -1339,10 +1389,17 @@ mod tests {
 
     #[test]
     fn rejects_unregistered_subdomains_and_different_ports() {
-        for origin in ["https://accounts.github.com/", "https://github.com:8443", "https://other.github.com"] {
+        for origin in [
+            "https://accounts.github.com/",
+            "https://github.com:8443",
+            "https://other.github.com",
+        ] {
             assert!(matching_accounts(&vault(), origin).unwrap().is_empty());
             assert!(credential_for(&vault(), origin, "Personnel", 0).is_err());
-            assert_eq!(candidate_status(&vault(), origin, "lea@example.fr", "abc").unwrap(), CandidateAction::Save);
+            assert_eq!(
+                candidate_status(&vault(), origin, "lea@example.fr", "abc").unwrap(),
+                CandidateAction::Save
+            );
         }
         assert!(matching_accounts(&vault(), "https://user:code@github.com").is_err());
     }
@@ -1455,10 +1512,14 @@ mod tests {
             ],
         )]);
         assert_eq!(
-            matching_accounts(&vault, "https://login.example.co.uk/").unwrap().len(),
+            matching_accounts(&vault, "https://login.example.co.uk/")
+                .unwrap()
+                .len(),
             0
         );
-        assert!(matching_accounts(&vault, "https://other.co.uk/").unwrap().is_empty());
+        assert!(matching_accounts(&vault, "https://other.co.uk/")
+            .unwrap()
+            .is_empty());
         assert!(matching_accounts(&vault, "https://other.kawasaki.jp/")
             .unwrap()
             .is_empty());
@@ -1721,8 +1782,16 @@ mod tests {
             ..CredentialCandidate::default()
         };
 
-        assert_eq!(resolve_candidate(&store.lock().unwrap().load().unwrap(), &candidate).unwrap().action, CandidateAction::Save);
-        let candidate = CredentialCandidate { previous_password: "ancien".into(), ..candidate };
+        assert_eq!(
+            resolve_candidate(&store.lock().unwrap().load().unwrap(), &candidate)
+                .unwrap()
+                .action,
+            CandidateAction::Save
+        );
+        let candidate = CredentialCandidate {
+            previous_password: "ancien".into(),
+            ..candidate
+        };
         assert_eq!(
             save_candidate(&store, &candidate).unwrap().action,
             CandidateAction::Update
@@ -1763,8 +1832,10 @@ mod handshake_tests {
             dir.path().join("secret.key"),
             dir.path().join("auth.json"),
         );
-        let runtime =
-            AutofillRuntime::new(dir.path().join("autofill.json"), Arc::new(Mutex::new(store)));
+        let runtime = AutofillRuntime::new(
+            dir.path().join("autofill.json"),
+            Arc::new(Mutex::new(store)),
+        );
         (dir, runtime)
     }
 
@@ -1786,25 +1857,59 @@ mod handshake_tests {
     #[test]
     fn rotation_rejects_saved_tokens_and_challenges_even_after_restart() {
         let (_dir, runtime) = runtime();
-        let kit = runtime.store.lock().unwrap().setup_master_password("mot de passe initial".into()).unwrap();
+        let kit = runtime
+            .store
+            .lock()
+            .unwrap()
+            .setup_master_password("mot de passe initial".into())
+            .unwrap();
         runtime.set_enabled(true).unwrap();
         let before = runtime.token().unwrap();
         let challenge = runtime.hello("abcdefghijklmnop").unwrap().server_nonce;
         let epoch = runtime.store.lock().unwrap().lock_epoch();
-        runtime.store.lock().unwrap().change_master_password("mot de passe initial".into(), "mot de passe suivant".into(), &kit).unwrap();
-        runtime.store.lock().unwrap().unlock("mot de passe suivant".into()).unwrap();
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .change_master_password(
+                "mot de passe initial".into(),
+                "mot de passe suivant".into(),
+                &kit,
+            )
+            .unwrap();
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .unlock("mot de passe suivant".into())
+            .unwrap();
         assert!(matching_accounts_from_store(&runtime.store, "https://example.fr", epoch).is_err());
         let again = AutofillRuntime::new(runtime.config_path.clone(), runtime.store.clone());
         assert!(*again.token().unwrap() != *before);
         let sig = client_signature(&before, &challenge, "/v2/status", "{}");
-        assert!(runtime.verify(&challenge, "/v2/status", "{}", &sig).is_none());
+        assert!(runtime
+            .verify(&challenge, "/v2/status", "{}", &sig)
+            .is_none());
     }
 
     #[test]
     fn pairing_changes_invalidate_outstanding_proposals() {
         let (_dir, runtime) = runtime();
-        runtime.store.lock().unwrap().setup_master_password("test-session".into()).unwrap();
-        let session = || runtime.store.lock().unwrap().autofill_session().unwrap().to_owned();
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .setup_master_password("test-session".into())
+            .unwrap();
+        let session = || {
+            runtime
+                .store
+                .lock()
+                .unwrap()
+                .autofill_session()
+                .unwrap()
+                .to_owned()
+        };
         runtime.set_enabled(true).unwrap();
         let first = session();
         runtime.set_enabled(false).unwrap();
@@ -1831,15 +1936,29 @@ mod handshake_tests {
         let json = serde_json::to_value(&status).unwrap();
         assert!(json.get("token").is_none());
         assert!(!json.to_string().contains(token.as_str()));
-        assert!(json["tokenPreview"].as_str().unwrap().starts_with(&token[..6]));
-        assert!(runtime.copy_pairing_code(|_| panic!("copie interdite")).is_err());
-        runtime.store.lock().unwrap().setup_master_password("test de liaison 42!".into()).unwrap();
-        runtime.copy_pairing_code(|text| {
-            assert_eq!(text, token.as_str());
-            Ok(())
-        }).unwrap();
+        assert!(json["tokenPreview"]
+            .as_str()
+            .unwrap()
+            .starts_with(&token[..6]));
+        assert!(runtime
+            .copy_pairing_code(|_| panic!("copie interdite"))
+            .is_err());
+        runtime
+            .store
+            .lock()
+            .unwrap()
+            .setup_master_password("test de liaison 42!".into())
+            .unwrap();
+        runtime
+            .copy_pairing_code(|text| {
+                assert_eq!(text, token.as_str());
+                Ok(())
+            })
+            .unwrap();
         runtime.store.lock().unwrap().lock();
-        assert!(runtime.copy_pairing_code(|_| panic!("copie interdite")).is_err());
+        assert!(runtime
+            .copy_pairing_code(|_| panic!("copie interdite"))
+            .is_err());
     }
 
     #[test]
@@ -1869,20 +1988,37 @@ mod handshake_tests {
 
         let first = runtime.hello(&"a".repeat(32)).unwrap().server_nonce;
         let wrong_route = client_signature(&token, &first, "/v2/credential", body);
-        assert!(runtime.verify(&first, "/v2/matches", body, &wrong_route).is_none());
+        assert!(runtime
+            .verify(&first, "/v2/matches", body, &wrong_route)
+            .is_none());
         // Le défi est consommé même après un échec.
         let right = client_signature(&token, &first, "/v2/matches", body);
-        assert!(runtime.verify(&first, "/v2/matches", body, &right).is_none());
+        assert!(runtime
+            .verify(&first, "/v2/matches", body, &right)
+            .is_none());
 
         let second = runtime.hello(&"b".repeat(32)).unwrap().server_nonce;
         let signature = client_signature(&token, &second, "/v2/matches", body);
-        assert!(runtime.verify(&second, "/v2/matches", "{}", &signature).is_none());
+        assert!(runtime
+            .verify(&second, "/v2/matches", "{}", &signature)
+            .is_none());
         let third = runtime.hello(&"d".repeat(32)).unwrap().server_nonce;
         let signature = client_signature(&token, &third, "/v2/matches", body);
-        assert!(runtime.verify(&third, "/v2/matches", body, &signature).is_some());
-        assert!(runtime.verify(&third, "/v2/matches", body, &signature).is_none());
+        assert!(runtime
+            .verify(&third, "/v2/matches", body, &signature)
+            .is_some());
+        assert!(runtime
+            .verify(&third, "/v2/matches", body, &signature)
+            .is_none());
 
-        let forged = client_signature("autre-jeton", &runtime.hello(&"e".repeat(32)).unwrap().server_nonce, "/v2/matches", body);
-        assert!(runtime.verify("inconnu", "/v2/matches", body, &forged).is_none());
+        let forged = client_signature(
+            "autre-jeton",
+            &runtime.hello(&"e".repeat(32)).unwrap().server_nonce,
+            "/v2/matches",
+            body,
+        );
+        assert!(runtime
+            .verify("inconnu", "/v2/matches", body, &forged)
+            .is_none());
     }
 }

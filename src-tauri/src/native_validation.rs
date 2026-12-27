@@ -60,19 +60,34 @@ fn windows_ipc() {
     let (tx, rx) = std::sync::mpsc::channel();
     let session = fixture(dir.path());
     let file = dir.path().join("import.csv");
-    std::fs::write(&file, "name,username,password\nExemple,compte,synthetique-test").unwrap();
+    std::fs::write(
+        &file,
+        "name,username,password\nExemple,compte,synthetique-test",
+    )
+    .unwrap();
     let preview = prepare_import(&session, session.epoch().unwrap(), &file, false).unwrap();
     let lot = serde_json::to_string(&preview.lot).unwrap();
-    let backup = session.store.lock().unwrap().export_backup("test sauvegarde 42!".into()).unwrap();
+    let backup = session
+        .store
+        .lock()
+        .unwrap()
+        .export_backup("test sauvegarde 42!".into())
+        .unwrap();
     let backup_file = dir.path().join("backup.json");
     std::fs::write(&backup_file, backup).unwrap();
-    let backup_preview = prepare_import(&session, session.epoch().unwrap(), &backup_file, true).unwrap();
+    let backup_preview =
+        prepare_import(&session, session.epoch().unwrap(), &backup_file, true).unwrap();
     let backup_lot = serde_json::to_string(&backup_preview.lot).unwrap();
     let locks = SystemLockRuntime::new(dir.path().join("locks.json"), session.store.clone());
-    locks.set_config(SystemLockConfig::default(), SystemLockConfig {
-        on_session_lock: false,
-        on_sleep: false,
-    }).unwrap();
+    locks
+        .set_config(
+            SystemLockConfig::default(),
+            SystemLockConfig {
+                on_session_lock: false,
+                on_sleep: false,
+            },
+        )
+        .unwrap();
     let app = tauri::Builder::default().any_thread()
         .manage(session)
         .manage(cloud::Cloud::unconfigured())
@@ -228,12 +243,22 @@ fn windows_clipboard() {
         // Le nom implicite peut désigner la station existante de la session.
         // Refuser toute réutilisation, même si le poste interdit les noms explicites.
         let station = CreateWindowStationW(name.as_ptr(), CWF_CREATE_ONLY, 0x10000000, null());
-        assert!(!station.is_null(), "Création exclusive de la station privée refusée. Aucun accès au presse-papiers. {}", std::io::Error::last_os_error());
+        assert!(
+            !station.is_null(),
+            "Création exclusive de la station privée refusée. Aucun accès au presse-papiers. {}",
+            std::io::Error::last_os_error()
+        );
         let mut flags = USEROBJECTFLAGS::default();
-        assert_ne!(GetUserObjectInformationW(
-            station, UOI_FLAGS, (&raw mut flags).cast(), std::mem::size_of_val(&flags) as u32,
-            std::ptr::null_mut(),
-        ), 0);
+        assert_ne!(
+            GetUserObjectInformationW(
+                station,
+                UOI_FLAGS,
+                (&raw mut flags).cast(),
+                std::mem::size_of_val(&flags) as u32,
+                std::ptr::null_mut(),
+            ),
+            0
+        );
         assert_eq!(flags.dwFlags & WSF_VISIBLE as u32, 0);
         assert_ne!(SetProcessWindowStation(station), 0);
         let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x10000000, null());
@@ -255,7 +280,8 @@ fn windows_clipboard() {
     secure_clipboard::write(h, "première", 30000).unwrap();
     secure_clipboard::write(h, "seconde", 0).unwrap();
     assert_eq!(h.clipboard().read_text().unwrap(), "seconde");
-    let marker = clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing").unwrap();
+    let marker =
+        clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing").unwrap();
     assert!(clipboard_win::raw::is_format_avail(marker.get()));
     h.clipboard().write_text("seconde").unwrap();
     secure_clipboard::clear(h, true);

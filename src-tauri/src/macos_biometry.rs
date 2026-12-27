@@ -99,7 +99,8 @@ fn query_for_account(
 /// Le mot de passe maître sera réenregistré à la prochaine activation.
 fn remove_legacy_items() {
     for keychain in KEYCHAINS {
-        let _ = unsafe { SecItemDelete(&query_for_account(keychain, LEGACY_KEYCHAIN_ACCOUNT, &[])) };
+        let _ =
+            unsafe { SecItemDelete(&query_for_account(keychain, LEGACY_KEYCHAIN_ACCOUNT, &[])) };
     }
 }
 
@@ -137,11 +138,7 @@ fn evaluate(context: &LAContext) -> Result<(), String> {
     });
     let reason = NSString::from_str("déverrouiller votre coffre");
     unsafe {
-        context.evaluatePolicy_localizedReason_reply(
-            POLICY,
-            &reason,
-            &reply,
-        );
+        context.evaluatePolicy_localizedReason_reply(POLICY, &reason, &reply);
     }
 
     match receiver.recv_timeout(Duration::from_secs(120)) {
@@ -329,7 +326,9 @@ fn copy_password(keychain: Keychain, context: &LAContext) -> Result<String, i32>
     let result = NonNull::new(result.cast_mut())
         .map(|result| unsafe { CFRetained::<CFType>::from_raw(result) })
         .ok_or(errSecItemNotFound)?;
-    let data = result.downcast::<CFData>().map_err(|_| errSecItemNotFound)?;
+    let data = result
+        .downcast::<CFData>()
+        .map_err(|_| errSecItemNotFound)?;
     String::from_utf8(data.to_vec()).map_err(|_| errSecItemNotFound)
 }
 

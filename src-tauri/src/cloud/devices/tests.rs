@@ -7,8 +7,8 @@ use std::fs;
 use std::sync::Mutex;
 use tempfile::{tempdir, TempDir};
 
-mod remote_registry;
 mod bootstrap_flow;
+mod remote_registry;
 mod sync_flow;
 
 #[derive(Default)]

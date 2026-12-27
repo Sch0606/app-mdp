@@ -1,18 +1,18 @@
-mod autofill;
 mod authorization;
+mod autofill;
 use authorization::{Action, Stamp};
 #[cfg(any(target_os = "macos", test))]
 mod biometry_errors;
 mod breach;
 mod cloud;
 mod desktop_autofill;
-mod importers;
 mod health;
-mod secure_clipboard;
+mod importers;
 #[cfg(all(test, windows, debug_assertions))]
 mod native_validation;
+mod secure_clipboard;
 mod vault_view;
-use vault_view::{Activity, Snapshot, Target, View, project, selected, main_only};
+use vault_view::{main_only, project, selected, Activity, Snapshot, Target, View};
 #[cfg(target_os = "macos")]
 mod macos_biometry;
 mod pq_tls;
@@ -215,7 +215,8 @@ fn unlock_from_biometry(
     epoch: u64,
     request: impl FnOnce() -> Result<String, String>,
 ) -> Result<AuthStatus, String> {
-    state.unlock_guard
+    state
+        .unlock_guard
         .lock()
         .map_err(|_| "Le coffre est indisponible.")?
         .check(std::time::Instant::now())?;
@@ -444,7 +445,16 @@ async fn gerer_ordinateurs_cloud(
     main_only(window.label())?;
     let lock = local.epoch()?;
     drop(local.active_session(lock)?);
-    state.execute(window.label(), cloud::Action::Vault(cloud::Task { app, lock, operation })).await
+    state
+        .execute(
+            window.label(),
+            cloud::Action::Vault(cloud::Task {
+                app,
+                lock,
+                operation,
+            }),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -494,7 +504,9 @@ async fn renvoyer_code_cloud(
     state: State<'_, cloud::Cloud>,
     email: String,
 ) -> cloud::Reply {
-    state.execute(window.label(), cloud::Action::Resend(email)).await
+    state
+        .execute(window.label(), cloud::Action::Resend(email))
+        .await
 }
 
 fn preuve_cloud(password: String, factor: Option<String>, code: Option<String>) -> cloud::Proof {
@@ -512,7 +524,9 @@ async fn demander_recuperation_cloud(
     email: String,
 ) -> cloud::Reply {
     let action = cloud::Security::Recover(email);
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -522,7 +536,9 @@ async fn verifier_recuperation_cloud(
     code: String,
 ) -> cloud::Reply {
     let action = cloud::Security::Email(code.into());
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -533,7 +549,9 @@ async fn verifier_totp_cloud(
     code: String,
 ) -> cloud::Reply {
     let action = cloud::Security::Totp(facteur, code.into());
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -543,7 +561,9 @@ async fn reinitialiser_mot_de_passe_cloud(
     mot_de_passe_cloud: String,
 ) -> cloud::Reply {
     let action = cloud::Security::Password(mot_de_passe_cloud.into());
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -552,7 +572,9 @@ async fn lister_appareils_cloud(
     state: State<'_, cloud::Cloud>,
 ) -> cloud::Reply {
     let action = cloud::Security::List;
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -568,7 +590,9 @@ async fn associer_appareil_cloud(
         name: nom,
         proof: preuve_cloud(mot_de_passe_cloud, facteur, code),
     };
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -577,7 +601,9 @@ async fn afficher_uri_cloud(
     state: State<'_, cloud::Cloud>,
 ) -> cloud::Reply {
     let action = cloud::Security::Uri;
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -587,7 +613,9 @@ async fn activer_appareil_cloud(
     code: String,
 ) -> cloud::Reply {
     let action = cloud::Security::Activate(code.into());
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -603,7 +631,9 @@ async fn retirer_appareil_cloud(
         id: appareil,
         proof: preuve_cloud(mot_de_passe_cloud, facteur, code),
     };
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -612,7 +642,9 @@ async fn annuler_verification_cloud(
     state: State<'_, cloud::Cloud>,
 ) -> cloud::Reply {
     let action = cloud::Security::Cancel;
-    state.execute(window.label(), cloud::Action::Security(action)).await
+    state
+        .execute(window.label(), cloud::Action::Security(action))
+        .await
 }
 
 #[tauri::command]
@@ -850,14 +882,15 @@ async fn creer_cle_recuperation(
 ) -> Result<String, String> {
     let mut password = zeroize::Zeroizing::new(password);
     let stamp = state.approve(&window, Action::Recovery).await?;
-    let downloads = window.path().download_dir()
+    let downloads = window
+        .path()
+        .download_dir()
         .map_err(|_| "Le dossier Téléchargements est introuvable.")?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         state.verify_at(stamp.epoch, true, Some(stamp), |store| {
-            let code = zeroize::Zeroizing::new(
-                store.create_recovery_key(std::mem::take(&mut *password))?,
-            );
+            let code =
+                zeroize::Zeroizing::new(store.create_recovery_key(std::mem::take(&mut *password))?);
             store.download_kit_pdf(&downloads, &code)
         })
     })
@@ -1083,7 +1116,10 @@ async fn definir_verrouillage_systeme(
     session.require_open()?;
     let status = state.status()?;
     let current = status.config;
-    let next = SystemLockConfig { on_session_lock, on_sleep };
+    let next = SystemLockConfig {
+        on_session_lock,
+        on_sleep,
+    };
     if !status.supported || next == current {
         return Ok(status);
     }
@@ -1141,11 +1177,18 @@ fn signaler_activite(
     delai_ms: u64,
     ouverture: Option<String>,
 ) -> Result<(), String> {
-    let mut store = state.store.lock().map_err(|_| "Le coffre est indisponible.")?;
+    let mut store = state
+        .store
+        .lock()
+        .map_err(|_| "Le coffre est indisponible.")?;
     if let Some(ticket) = &ouverture {
-        store.confirm_open(ticket).map_err(|error| error.to_string())?;
+        store
+            .confirm_open(ticket)
+            .map_err(|error| error.to_string())?;
     }
-    store.record_activity(delai_ms).map_err(|error| error.to_string())?;
+    store
+        .record_activity(delai_ms)
+        .map_err(|error| error.to_string())?;
     if ouverture.is_some() {
         let epoch = store.lock_epoch();
         drop(store);
@@ -1166,7 +1209,10 @@ fn signaler_activite(
 
 #[tauri::command]
 fn lock(app: AppHandle, state: State<AppState>) -> Result<AuthStatus, String> {
-    let mut store = state.store.lock().unwrap_or_else(|error| error.into_inner());
+    let mut store = state
+        .store
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     store.lock();
     let status = store.auth_status();
     secure_clipboard::expire_current(&app);
@@ -1293,7 +1339,11 @@ fn supprimer_acces(
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?;
 
-    let target = Target { categorie, index, reference };
+    let target = Target {
+        categorie,
+        index,
+        reference,
+    };
     selected(&store, &target, |_| Ok(()))?;
     store
         .delete_password(target.categorie, index)
@@ -1318,8 +1368,16 @@ fn fusionner_doublons(
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.".to_string())?;
-    let keep = Target { categorie: categorie_gardee, index: index_garde, reference: reference_gardee };
-    let drop = Target { categorie: categorie_retiree, index: index_retire, reference: reference_retiree };
+    let keep = Target {
+        categorie: categorie_gardee,
+        index: index_garde,
+        reference: reference_gardee,
+    };
+    let drop = Target {
+        categorie: categorie_retiree,
+        index: index_retire,
+        reference: reference_retiree,
+    };
     selected(&store, &keep, |_| Ok(()))?;
     selected(&store, &drop, |_| Ok(()))?;
     store
@@ -1397,7 +1455,10 @@ fn charger_corbeille(state: State<AppState>) -> Result<Vec<vault_view::TrashItem
         .map_err(|e| e.to_string())
 }
 
-fn trash_target(index: Option<usize>, groupe: Option<String>) -> Result<store::TrashTarget, String> {
+fn trash_target(
+    index: Option<usize>,
+    groupe: Option<String>,
+) -> Result<store::TrashTarget, String> {
     match (index, groupe) {
         (Some(index), None) => Ok(store::TrashTarget::Entry(index)),
         (None, Some(id)) => Ok(store::TrashTarget::Category(id)),
@@ -1406,7 +1467,11 @@ fn trash_target(index: Option<usize>, groupe: Option<String>) -> Result<store::T
 }
 
 #[tauri::command]
-fn restaurer_corbeille(state: State<AppState>, index: Option<usize>, groupe: Option<String>) -> Result<View, String> {
+fn restaurer_corbeille(
+    state: State<AppState>,
+    index: Option<usize>,
+    groupe: Option<String>,
+) -> Result<View, String> {
     let store = state
         .store
         .lock()
@@ -1428,7 +1493,11 @@ fn vider_corbeille(state: State<AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn supprimer_corbeille(state: State<AppState>, index: Option<usize>, groupe: Option<String>) -> Result<(), String> {
+fn supprimer_corbeille(
+    state: State<AppState>,
+    index: Option<usize>,
+    groupe: Option<String>,
+) -> Result<(), String> {
     state
         .store
         .lock()
@@ -1461,7 +1530,11 @@ fn definir_favori(
         .store
         .lock()
         .map_err(|_| "Le coffre est indisponible.")?;
-    let target = Target { categorie, index, reference };
+    let target = Target {
+        categorie,
+        index,
+        reference,
+    };
     selected(&store, &target, |_| Ok(()))?;
     store
         .set_favorite(target.categorie, index, favorite)
@@ -1513,11 +1586,24 @@ async fn modifier_etiquette(
 }
 
 #[tauri::command]
-fn marquer_consulte(state: State<AppState>, categorie: String, index: usize, reference: String) -> Result<(), String> {
-    let store = state.store.lock().map_err(|_| "Le coffre est indisponible.")?;
-    let target = Target { categorie, index, reference };
+fn marquer_consulte(
+    state: State<AppState>,
+    categorie: String,
+    index: usize,
+    reference: String,
+) -> Result<(), String> {
+    let store = state
+        .store
+        .lock()
+        .map_err(|_| "Le coffre est indisponible.")?;
+    let target = Target {
+        categorie,
+        index,
+        reference,
+    };
     selected(&store, &target, |_| Ok(()))?;
-    store.mark_accessed(target.categorie, index)
+    store
+        .mark_accessed(target.categorie, index)
         .map_err(|e| e.to_string())
 }
 
@@ -2421,7 +2507,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
         let mut store = PasswordStore::new(p.join("vault"), p.join("key"), p.join("auth"));
-        store.setup_master_password("exemple local de test".into()).unwrap();
+        store
+            .setup_master_password("exemple local de test".into())
+            .unwrap();
         let state = AppState {
             store: Arc::new(Mutex::new(store)),
             unlock_guard: Default::default(),
@@ -2431,7 +2519,8 @@ mod tests {
         assert!(unlock_from_biometry(&state, epoch, || panic!()).is_err());
         state.store.lock().unwrap().lock();
         assert!(unlock_from_biometry(&state, epoch, || panic!()).is_err());
-        state.unlock_guard.lock().unwrap().retry_after = Some(std::time::Instant::now() + MAX_UNLOCK_DELAY);
+        state.unlock_guard.lock().unwrap().retry_after =
+            Some(std::time::Instant::now() + MAX_UNLOCK_DELAY);
         assert!(unlock_from_biometry(&state, state.epoch().unwrap(), || panic!()).is_err());
     }
 
@@ -2671,7 +2760,10 @@ pub fn run() {
     builder
         .setup(|app| {
             // Après l’initialisation du greffon d’instance unique, avant tout renouvellement.
-            app.manage(cloud::Cloud::from_environment(app.path().app_local_data_dir().ok(), app.handle()));
+            app.manage(cloud::Cloud::from_environment(
+                app.path().app_local_data_dir().ok(),
+                app.handle(),
+            ));
             let app_dir = app
                 .path()
                 .app_data_dir()

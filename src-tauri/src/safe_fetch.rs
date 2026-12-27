@@ -136,9 +136,13 @@ pub fn read_limited(reader: impl Read, max_bytes: usize) -> Result<Vec<u8>, Stri
 /// négocie ensuite TLS avec le nom d’origine, sans suivre de redirection.
 pub(crate) async fn realtime_socket(url: Url) -> Result<tokio::net::TcpStream, ()> {
     let (_, address) = tokio::task::spawn_blocking(move || validate_target(&url))
-        .await.map_err(|_| ())?.map_err(|_| ())?;
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
     crate::pq_tls::install();
-    tokio::net::TcpStream::connect(address).await.map_err(|_| ())
+    tokio::net::TcpStream::connect(address)
+        .await
+        .map_err(|_| ())
 }
 
 /// Client à usage unique pour les requêtes Auth. Aucune redirection avec les
@@ -286,7 +290,10 @@ mod tests {
 
     #[test]
     fn prefix_read_keeps_the_start_of_a_large_page() {
-        let page = format!("<head><link rel=\"icon\" href=\"/i.png\"></head>{}", "x".repeat(4096));
+        let page = format!(
+            "<head><link rel=\"icon\" href=\"/i.png\"></head>{}",
+            "x".repeat(4096)
+        );
         let bytes = super::read_prefix(page.as_bytes(), 64).unwrap();
         assert_eq!(bytes, &page.as_bytes()[..64]);
     }
