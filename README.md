@@ -2,7 +2,7 @@
 
 Gestionnaire de mots de passe de bureau (Tauri + React).
 
-## Mise à jour vers Clave 0.4.0
+## Mise à jour vers Clave 0.4.1
 
 Avant le premier déverrouillage avec cette version, conservez une sauvegarde chiffrée
 vérifiée et gardez le kit de secours à part. La sauvegarde des accès exclut l’historique
@@ -14,9 +14,31 @@ des fichiers chiffrés d’origine. Les versions antérieures ne lisent pas le f
 Les modifications effectuées après la migration ne figurent pas dans les copies d’origine.
 
 Le coffre reste utilisable hors ligne, sans compte. Le compte Clave Cloud est facultatif
-et utilise un mot de passe distinct du mot de passe maître. La synchronisation du coffre
-et les notifications privées restent réservées aux essais en développement.
-La création d’un compte ne sauvegarde pas les accès en ligne.
+et utilise un mot de passe distinct du mot de passe maître. La mise à jour seule
+n’active aucun transfert du coffre.
+
+### Retrouver son coffre sur un deuxième ordinateur
+
+1. Sur l’ordinateur qui détient les accès, ouvrez **Compte Cloud** depuis l’écran
+   de verrouillage. Utilisez le compte créé sur cet ordinateur. Ajoutez une application
+   d’authentification dans **Sécurité du compte** si nécessaire. Choisissez
+   **Ouvrir et synchroniser**, puis déverrouillez le coffre. Gardez Clave ouvert.
+2. Sur un deuxième ordinateur avec un profil neuf, connectez-vous au même compte.
+   Choisissez **Ouvrir et synchroniser** et définissez le mot de passe maître local.
+   Conservez le kit de secours de cet ordinateur. Un coffre indépendant déjà utilisé
+   ne sera pas remplacé. Ne supprimez aucun fichier pour contourner ce refus.
+3. Comparez tous les groupes du code sur les deux écrans. Si tout correspond,
+   confirmez sur le deuxième ordinateur, puis autorisez-le sur le premier dans les
+   cinq minutes. En cas de doute, annulez. Aucun fichier à échanger.
+
+Les modifications sont chiffrées sur l’appareil. Les notifications privées déclenchent
+une relecture vérifiée quand le coffre est ouvert et le compte connecté. Après une
+coupure, Clave reprend la synchronisation à la reconnexion. La pause est disponible
+dans **Paramètres › Sauvegarde**. Une pause ne révoque pas l’appareil.
+Une synchronisation propage aussi les suppressions. Conservez des sauvegardes distinctes.
+
+Les essais automatisés sur deux profils ne remplacent ni un essai sur deux machines
+physiques ni une revue cryptographique indépendante du format CLS6.
 
 ## Compatibilité des sauvegardes et de l’extension
 
