@@ -75,7 +75,8 @@ async function start(page, { dark = true, configured = true, offline = false, en
           cloud = weak ? 'connecte_a_renforcer' : connected
           return cloud
         case 'deconnecter_cloud':
-          cloud = 'deconnecte'
+          if (window.delayLogout) await new Promise(resolve => { window.finishLogout = resolve })
+          cloud = window.logoutStatus || 'deconnecte'
           return cloud
         case 'unlock': return { ouverture: 'test' }
         case 'setup_master_password': return { ouverture: 'test', recoveryKey: 'kit-fictif' }
@@ -948,6 +949,64 @@ test('un échec du trousseau laisse une session temporaire', async ({ page }) =>
   await expect(button(page, 'Rester connecté sur cet appareil')).toHaveCount(0)
   await button(page, 'Revenir au coffre').click()
   await expect(page.locator('#master-password')).toHaveValue('')
+})
+
+test('la déconnexion signale son avancement et laisse se reconnecter si le nettoyage est différé', async ({ page }) => {
+  await start(page, { initial: 'effacement_incomplet' })
+  await page.evaluate(() => {
+    window.delayLogout = true
+    window.logoutStatus = 'deconnecte_nettoyage_en_attente'
+  })
+  await button(page, 'Compte Cloud').click()
+  await button(page, 'Se déconnecter sur cet appareil').click()
+  await expect(button(page, 'Déconnexion…')).toBeDisabled()
+  await page.evaluate(() => window.finishLogout())
+  await expect(page.getByRole('heading', { name: 'Se connecter' })).toBeVisible()
+  await expect(page.getByRole('alert')).toContainText('Déconnexion effectuée sur cet appareil')
+  await page.evaluate(() => { window.delayLogout = false })
+  await button(page, 'Réessayer le nettoyage').click()
+  await expect(page.getByText(/Nettoyage toujours impossible/)).toBeVisible()
+  await page.evaluate(() => { window.logoutStatus = 'deconnecte' })
+  await button(page, 'Réessayer le nettoyage').click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByLabel('Mot de passe Cloud')).toHaveValue('')
+  expect(await callsTo(page, 'deconnecter_cloud')).toBe(3)
+})
+
+test('un refus de désactiver la reprise affiche une erreur et permet de réessayer la déconnexion', async ({ page }) => {
+  await start(page, { initial: 'effacement_incomplet', dark: false })
+  await page.evaluate(() => { window.logoutStatus = 'effacement_incomplet' })
+  await button(page, 'Compte Cloud').click()
+  const logout = button(page, 'Se déconnecter sur cet appareil')
+  await logout.click()
+  await expect(page.getByRole('alert')).toContainText('La reprise automatique reste possible')
+  await expect(page.getByLabel('Mot de passe Cloud')).toHaveCount(0)
+  await page.evaluate(() => { window.logoutStatus = 'deconnecte_localement' })
+  await logout.click()
+  await expect(page.getByRole('alert')).toContainText('La révocation sur le serveur')
+  await expect(page.getByLabel('Mot de passe Cloud')).toHaveValue('')
+})
+
+test('une session temporaire avec nettoyage en attente peut associer le Mac puis se déconnecter', async ({ page }) => {
+  await start(page, { initial: 'connecte_nettoyage_en_attente' })
+  await page.evaluate(reply => {
+    window.syncStatus = 'pret'
+    window.outcomes = [{ etat: 'trousseau_mac', disponible: true }, reply]
+  }, complete)
+  await button(page, 'Compte Cloud').click()
+  await expect(page.getByText(/Compte Cloud connecté/)).toBeVisible()
+  await button(page, 'Revenir au coffre').click()
+  await unlock(page)
+  await button(page, 'Utiliser le trousseau de session').click()
+  await expect(button(page, 'Synchronisation, À jour')).toBeVisible()
+  await button(page, 'Verrouiller le coffre').first().click()
+  await button(page, 'Compte Cloud').click()
+  await button(page, 'Se déconnecter sur cet appareil').click()
+  await expect(page.getByText('Compte déconnecté sur cet appareil.')).toBeVisible()
+  await button(page, 'Retour au coffre local').click()
+  await unlock(page)
+  await expect(page.getByRole('button', { name: /^Synchronisation,/ })).toHaveCount(0)
+  expect(await page.evaluate(() => window.operations)).toEqual(['connecter', 'connecter_avec_trousseau'])
 })
 
 for (const [initial, title] of [

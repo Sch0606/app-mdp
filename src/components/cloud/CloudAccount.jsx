@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { cloudPasswordError } from '../../lib/cloudPassword.js'
 import { remainingResendSeconds, startResendDelay } from '../../lib/cloudResend.js'
+import { cloudAccountNotices } from '../../lib/cloudSyncStatus.js'
 import { tauri } from '../../lib/tauri.js'
 import { ArrowLeft, KeyRound, Lock, ShieldCheck, UserRound } from '../ui/icons.js'
 import { CloudVerification } from './CloudVerification.jsx'
@@ -10,17 +11,18 @@ const sessions = {
   connecte: ['Compte Cloud connecté', 'La session prendra fin en quittant Clave.'],
   connecte_a_renforcer: ['Compte Cloud connecté', 'Supabase recommande de renforcer votre mot de passe Cloud.'],
   connecte_persistant: ['Compte Cloud connecté', 'La session sera renouvelée au démarrage grâce au trousseau système.'],
-  connecte_temporaire: ['Session temporaire', 'Le trousseau système est indisponible. Vous devrez vous reconnecter après avoir quitté Clave.'],
+  connecte_temporaire: ['Session temporaire', 'Compte Cloud connecté. Le trousseau système est indisponible. Vous devrez vous reconnecter après avoir quitté Clave.'],
+  connecte_nettoyage_en_attente: ['Session temporaire', 'Compte Cloud connecté. Clave ne mémorisera pas cette session tant que le nettoyage du trousseau reste en attente.'],
   en_attente: ['Connexion en attente', 'Clave réessaiera automatiquement de renouveler la session.'],
   reprise_bloquee: ['Reprise impossible', 'Vérifiez le trousseau système et relancez Clave, ou déconnectez ce compte de l’appareil.'],
-  effacement_incomplet: ['Suppression à vérifier', 'Clave n’a pas pu confirmer la suppression de la session sur cet appareil. Vérifiez le trousseau et réessayez la déconnexion.'],
+  effacement_incomplet: ['Suppression à vérifier', cloudAccountNotices.effacement_incomplet],
 }
 const connected = (status) => Object.hasOwn(sessions, status)
 const syncNotices = {
   suspendu: 'Synchronisation en pause. Vous pouvez la reprendre dans Paramètres › Sauvegarde.',
-  reconnexion_requise: 'Reconnectez-vous avec votre mot de passe Cloud et le code de votre application.',
-  facteur_requis: 'Une application d’authentification est requise pour récupérer votre compte. Ajoutez-la dans Sécurité du compte.',
-  indisponible: 'Synchronisation indisponible sur cet ordinateur.',
+  reconnexion_requise: cloudAccountNotices.reconnexion_requise,
+  facteur_requis: 'Une application d’authentification est requise pour récupérer votre compte et synchroniser le coffre. Ajoutez-la dans Sécurité du compte.',
+  indisponible: cloudAccountNotices.indisponible,
   non_configure: 'Synchronisation indisponible sur cet ordinateur.',
 }
 
@@ -28,7 +30,9 @@ export function CloudAccount({ onBack }) {
   const [status, setStatus] = useState('chargement')
   const [signup, setSignup] = useState(false)
   const [email, setEmail] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [pendingCommand, setPendingCommand] = useState(null)
+  const busy = pendingCommand !== null
+  const signingOut = pendingCommand === 'deconnecter_cloud'
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [verification, setVerification] = useState(null)
@@ -41,6 +45,7 @@ export function CloudAccount({ onBack }) {
   const signedIn = connected(status)
   const active = signedIn && status.startsWith('connecte')
   const ready = active && (sync === 'pret' || sync === 'actif')
+  const cleanupPending = status === 'deconnecte_nettoyage_en_attente'
 
   useEffect(() => {
     setSync('chargement')
@@ -89,8 +94,8 @@ export function CloudAccount({ onBack }) {
 
   function leave() {
     // L’accès hors ligne ne doit jamais attendre la réponse du serveur.
-    if (verification || security || busy) tauri.invoke('annuler_verification_cloud').catch(() => {})
-    onBack(ready)
+    if (verification || security || (busy && !signingOut)) tauri.invoke('annuler_verification_cloud').catch(() => {})
+    onBack(ready && !busy)
   }
 
   function finishVerification(next) {
@@ -120,11 +125,22 @@ export function CloudAccount({ onBack }) {
 
   async function run(command, args) {
     if (busy || (command === 'renvoyer_code_cloud' && waiting)) return
-    setBusy(true)
+    if (command === 'deconnecter_cloud') setJustSignedIn(false)
+    setPendingCommand(command)
     setError('')
     setNotice('')
     try {
       const next = await tauri.invoke(command, args)
+      if (command === 'deconnecter_cloud') {
+        if (next === 'deconnecte') setNotice('Compte déconnecté sur cet appareil.')
+        else if (next === 'effacement_incomplet') setError('La reprise automatique reste possible. Vérifiez les autorisations du trousseau et du dossier de Clave, puis réessayez.')
+        else if (next === 'deconnecte_nettoyage_en_attente') {
+          if (cleanupPending) setNotice('Nettoyage toujours impossible. Déverrouillez le trousseau système et réessayez.')
+        } else if (next !== 'deconnecte_localement') {
+          setError('Déconnexion non confirmée. Réessayez dans un instant.')
+          return
+        }
+      }
       if (next?.totp_connexion) {
         setVerification({ loginDevices: next.totp_connexion })
         return
@@ -145,7 +161,7 @@ export function CloudAccount({ onBack }) {
     } catch (cause) {
       setError(typeof cause === 'string' ? cause : 'Impossible de joindre Clave Cloud.')
     } finally {
-      setBusy(false)
+      setPendingCommand(null)
     }
   }
 
@@ -233,7 +249,9 @@ export function CloudAccount({ onBack }) {
               </div>
             )}
             <button type="button" className="primary-button" onClick={leave}>Revenir au coffre</button>
-            <button type="button" className="text-button auth-link" disabled={busy} onClick={() => run('deconnecter_cloud')}>Se déconnecter sur cet appareil</button>
+            <button type="button" className="text-button auth-link" disabled={busy} onClick={() => run('deconnecter_cloud')}>
+              {signingOut ? 'Déconnexion…' : 'Se déconnecter sur cet appareil'}
+            </button>
             {error && <p className="auth-error" role="alert">{error}</p>}
           </div>
         </>
@@ -244,8 +262,14 @@ export function CloudAccount({ onBack }) {
             <h1>{verifying ? 'Confirmer votre adresse' : signup ? 'Créer un compte' : 'Se connecter'}</h1>
             <span>{verifying ? `Si votre adresse reste à confirmer, saisissez le dernier code reçu à ${email.trim()}. Sinon, choisissez « J’ai déjà un compte ».`
               : signup ? 'Choisissez au moins 12 caractères. Utilisez un mot de passe différent de votre mot de passe maître.'
-                : 'Votre compte restera connecté sur cet appareil. Vous déverrouillerez le coffre séparément.'}</span>
+                : 'Vous déverrouillerez le coffre séparément. Clave mémorise votre session si le trousseau système est disponible.'}</span>
           </div>
+          {cleanupPending && <>
+            <p className="auth-error" role="alert">Déconnexion effectuée sur cet appareil. Le nettoyage du trousseau reste en attente et la révocation sur le serveur n’est pas confirmée. Vous pouvez vous reconnecter temporairement.</p>
+            <button className="text-button" type="button" disabled={busy} onClick={() => run('deconnecter_cloud')}>
+              {signingOut ? 'Nettoyage…' : 'Réessayer le nettoyage'}
+            </button>
+          </>}
           <form key={verifying ? 'verify' : signup ? 'signup' : 'login'} className="auth-form" onSubmit={submit} noValidate={verifying} autoComplete="off">
             {verifying ? (
               <>
@@ -283,7 +307,7 @@ export function CloudAccount({ onBack }) {
             {error && <p id="cloud-error" className="auth-error" role="alert">{error}</p>}
             {notice && <p className="cloud-notice" role="status">{notice}</p>}
             <button type="submit" className="primary-button auth-submit" disabled={busy}>
-              {busy ? 'Vérification…' : verifying ? 'Confirmer le code' : signup ? 'Créer le compte' : 'Se connecter'}
+              {busy && !signingOut ? 'Vérification…' : verifying ? 'Confirmer le code' : signup ? 'Créer le compte' : 'Se connecter'}
             </button>
             {!signup && !verifying && (
               <button type="button" className="text-button auth-link" disabled={busy} onClick={() => setVerification({})}>

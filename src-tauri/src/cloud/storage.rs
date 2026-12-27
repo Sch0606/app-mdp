@@ -82,6 +82,16 @@ impl Storage {
         self.slot.is_some()
     }
 
+    // Le marqueur provisoire ne sert qu’au nettoyage. Il ne faut ni réutiliser
+    // son emplacement pour un autre compte, ni annoncer une déconnexion locale
+    // tant qu’un marqueur actif peut encore être repris au démarrage.
+    pub fn cleanup_pending(&self) -> bool {
+        self.enabled()
+            && matches!(self.active.try_exists(), Ok(false))
+            && matches!(self.pending.try_exists(), Ok(true))
+            && self.sync_dir().is_ok()
+    }
+
     pub fn sync_status(&self, account: &str) -> super::Status {
         match self.active.parent() {
             Some(dir) => super::devices::sync_status(dir, &*self.backend, account),
@@ -193,7 +203,10 @@ impl Storage {
             let _ = self.suspend();
         }
         if let Some(slot) = &self.slot {
-            self.backend.delete(slot)?;
+            // Après un premier enregistrement refusé, la suppression peut
+            // être refusée elle aussi alors que l’emplacement est resté vide.
+            // Seule une relecture confirmant l’absence autorise l’oubli.
+            let _ = self.backend.delete(slot);
             if self.backend.read(slot)?.is_some() {
                 return Err(());
             }

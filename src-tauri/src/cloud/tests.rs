@@ -524,6 +524,30 @@ fn unavailable_keychain_keeps_login_temporary() {
 }
 
 #[test]
+fn rejected_first_write_and_delete_do_not_block_a_temporary_session() {
+    let profile = Profile::new();
+    {
+        let mut keychain = profile.keychain.lock().unwrap();
+        keychain.fail_write = true;
+        keychain.fail_delete = true;
+    }
+    let mut auth = profile.start();
+    let mut client = Fake::default();
+    client.responses.extend([Ok(tokens(1)), Ok(Value::Null)]);
+    assert_eq!(
+        auth.handle(&mut client, Action::SignIn(EMAIL.into(), password())),
+        Ok(Status::ConnecteTemporaire)
+    );
+    assert_eq!(
+        auth.handle(&mut client, Action::SignOut),
+        Ok(Status::Deconnecte)
+    );
+    assert!(auth.session.is_none());
+    assert_eq!(profile.start().status(), Status::Deconnecte);
+    assert_eq!(client.calls[1].0, Endpoint::SignOut);
+}
+
+#[test]
 fn restart_validates_identity_and_only_persists_the_rotated_refresh_token() {
     let (profile, first, mut client) = Profile::saved();
     drop(first);
@@ -653,12 +677,12 @@ fn failed_logout_cannot_resurrect_a_session_after_restart() {
     client.responses.push_back(Err(Error::Unavailable));
     assert_eq!(
         auth.handle(&mut client, Action::SignOut),
-        Ok(Status::EffacementIncomplet)
+        Ok(Status::DeconnecteNettoyageEnAttente)
     );
     assert!(auth.session.is_none());
     drop(auth);
     let mut restart = profile.start();
-    assert_eq!(restart.status(), Status::EffacementIncomplet);
+    assert_eq!(restart.status(), Status::DeconnecteNettoyageEnAttente);
     restart.refresh_if_due(&mut client);
     assert_eq!(client.calls.len(), 2);
     profile.keychain.lock().unwrap().fail_delete = false;
@@ -667,6 +691,62 @@ fn failed_logout_cannot_resurrect_a_session_after_restart() {
         Ok(Status::DeconnecteLocalement)
     );
     assert!(profile.keychain.lock().unwrap().bytes.is_none());
+}
+
+#[test]
+fn pending_cleanup_never_reuses_the_previous_slot_for_a_new_login() {
+    let (profile, mut auth, mut client) = Profile::saved();
+    profile.keychain.lock().unwrap().fail_delete = true;
+    let previous = profile.keychain.lock().unwrap().bytes.clone();
+    client.responses.extend([
+        Ok(Value::Null),
+        Ok(tokens(2)),
+        Ok(tokens(3)),
+        Ok(Value::Null),
+    ]);
+    assert_eq!(
+        auth.handle(&mut client, Action::SignOut),
+        Ok(Status::DeconnecteNettoyageEnAttente)
+    );
+    assert_eq!(
+        auth.handle(&mut client, Action::SignIn(EMAIL.into(), password())),
+        Ok(Status::ConnecteNettoyageEnAttente)
+    );
+    auth.session.as_mut().unwrap().next = Instant::now();
+    auth.refresh_if_due(&mut client);
+    assert_eq!(client.calls[3].1, json!({"refresh_token":"refresh-2"}));
+    assert!(profile.keychain.lock().unwrap().bytes == previous);
+    assert!(profile.start().restoring.is_none());
+    profile.keychain.lock().unwrap().fail_delete = false;
+    assert_eq!(
+        auth.handle(&mut client, Action::SignOut),
+        Ok(Status::DeconnecteLocalement)
+    );
+    assert!(profile.keychain.lock().unwrap().bytes.is_none());
+    assert_eq!(profile.start().status(), Status::Deconnecte);
+}
+
+#[test]
+fn failure_to_disable_an_active_marker_still_blocks_login() {
+    let (profile, mut auth, mut client) = Profile::saved();
+    profile.keychain.lock().unwrap().fail_delete = true;
+    let obstacle = profile.dir.path().join("cloud-session-v1.pending");
+    std::fs::create_dir(&obstacle).unwrap();
+    client.responses.push_back(Ok(Value::Null));
+    assert_eq!(
+        auth.handle(&mut client, Action::SignOut),
+        Ok(Status::EffacementIncomplet)
+    );
+    assert_eq!(
+        auth.handle(&mut client, Action::SyncStatus),
+        Ok(Status::EffacementIncomplet)
+    );
+    assert_eq!(
+        auth.handle(&mut client, Action::SignIn(EMAIL.into(), password())),
+        Ok(Status::EffacementIncomplet)
+    );
+    assert!(auth.session.is_none());
+    assert_eq!(client.calls.len(), 2);
 }
 
 #[test]
@@ -686,7 +766,7 @@ fn locked_keychain_never_allows_implicit_account_switch() {
     assert_eq!(client.calls.len(), 1);
     assert_eq!(
         auth.handle(&mut client, Action::SignOut),
-        Ok(Status::EffacementIncomplet)
+        Ok(Status::DeconnecteNettoyageEnAttente)
     );
     profile.keychain.lock().unwrap().locked = false;
     assert_eq!(profile.start().status(), Status::Expire);

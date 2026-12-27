@@ -46,6 +46,8 @@ pub(crate) enum Status {
     ConnecteARenforcer,
     ConnectePersistant,
     ConnecteTemporaire,
+    ConnecteNettoyageEnAttente,
+    DeconnecteNettoyageEnAttente,
     RepriseBloquee,
     EffacementIncomplet,
     EnAttente,
@@ -256,6 +258,8 @@ enum Persistence {
     Saved,
     Failed,
     Blocked,
+    // Marqueur de reprise désactivé, entrée du trousseau à effacer.
+    Deferred,
     Cleanup,
 }
 
@@ -321,18 +325,23 @@ impl Auth {
     fn forget(&mut self) {
         // Au redémarrage, une rotation interrompue a déjà un emplacement natif
         // alors qu’aucune session n’a été acceptée en mémoire.
-        if self.storage.as_mut().is_some_and(|store| {
-            (store.enabled()
+        if let Some(store) = &mut self.storage {
+            if (store.enabled()
                 || matches!(
                     self.persistence,
                     Persistence::Blocked | Persistence::Cleanup
                 ))
                 && store.clear().is_err()
-        }) {
-            self.persistence = Persistence::Cleanup;
-        } else {
-            self.persistence = Persistence::Memory;
+            {
+                self.persistence = if store.cleanup_pending() {
+                    Persistence::Deferred
+                } else {
+                    Persistence::Cleanup
+                };
+                return;
+            }
         }
+        self.persistence = Persistence::Memory;
     }
 
     fn expire(&mut self) {
@@ -355,14 +364,22 @@ impl Auth {
     }
 
     fn remember(&mut self) {
+        // Tant que l’ancien emplacement n’est pas nettoyé, toute nouvelle
+        // session reste en mémoire. Ne jamais réactiver le marqueur en attente.
+        if self.persistence == Persistence::Deferred {
+            return;
+        }
         let Some(current) = &self.session else { return };
         self.persistence = Persistence::Failed;
         if let Some(store) = &mut self.storage {
             let tokens = &current.tokens;
             if store.save(&tokens.user.id, &tokens.refresh_token).is_ok() {
                 self.persistence = Persistence::Saved;
-            } else if store.enabled() && store.clear().is_err() {
-                self.persistence = Persistence::Cleanup;
+            } else if store.enabled() {
+                self.forget();
+                if self.persistence == Persistence::Memory {
+                    self.persistence = Persistence::Failed;
+                }
             }
         }
     }
@@ -379,10 +396,16 @@ impl Auth {
         }
         match &self.session {
             Some(s) if s.pending => Status::EnAttente,
+            Some(_) if self.persistence == Persistence::Deferred => {
+                Status::ConnecteNettoyageEnAttente
+            }
             Some(_) if self.persistence == Persistence::Failed => Status::ConnecteTemporaire,
             Some(s) if s.tokens.weak_password.is_some() => Status::ConnecteARenforcer,
             Some(_) if self.persistence == Persistence::Saved => Status::ConnectePersistant,
             Some(_) => Status::Connecte,
+            None if self.persistence == Persistence::Deferred => {
+                Status::DeconnecteNettoyageEnAttente
+            }
             None if self.expired => Status::Expire,
             None => Status::Deconnecte,
         }
@@ -393,6 +416,15 @@ impl Auth {
         let signup = matches!(action, Action::SignUp(..));
         let result = match action {
             Action::Status => return Ok(self.status()),
+            _ if !matches!(action, Action::SignOut)
+                && (self.restoring.is_some()
+                    || matches!(
+                        self.persistence,
+                        Persistence::Blocked | Persistence::Cleanup
+                    )) =>
+            {
+                return Ok(self.status())
+            }
             Action::SyncStatus => {
                 let Some(session) = self.session.as_ref().filter(|s| !s.pending) else {
                     return Ok(self.status());
@@ -417,25 +449,25 @@ impl Auth {
                 let unconfirmed = self.restoring.take().is_some()
                     || matches!(
                         self.persistence,
-                        Persistence::Blocked | Persistence::Cleanup
+                        Persistence::Blocked | Persistence::Cleanup | Persistence::Deferred
                     );
                 let session = self.session.take();
                 self.forget();
                 let revoked = session.map(|s| s.logout(client)).transpose();
-                return Ok(if self.persistence == Persistence::Cleanup {
-                    Status::EffacementIncomplet
-                } else if revoked.is_ok() && !unconfirmed {
-                    Status::Deconnecte
-                } else {
-                    Status::DeconnecteLocalement
-                });
+                return Ok(
+                    if matches!(
+                        self.persistence,
+                        Persistence::Cleanup | Persistence::Deferred
+                    ) {
+                        self.status()
+                    } else if revoked.is_ok() && !unconfirmed {
+                        Status::Deconnecte
+                    } else {
+                        Status::DeconnecteLocalement
+                    },
+                );
             }
-            _ if self.restoring.is_some()
-                || matches!(
-                    self.persistence,
-                    Persistence::Blocked | Persistence::Cleanup
-                ) =>
-            {
+            Action::Vault(_) if self.session.as_ref().is_none_or(|s| s.pending) => {
                 return Ok(self.status())
             }
             Action::Vault(mut task) => {
