@@ -80,6 +80,23 @@ const SCOPE: Scope = Scope {
 };
 const T: u64 = 10_000;
 
+pub(in crate::cloud) fn cached_registry() -> CachedRegistry {
+    let a = Machine::new();
+    let reg = LocalRegistry(a.dir.path().join("journal"));
+    a.client(&reg).create("Premier", T).unwrap();
+    let mut send = |_| panic!("Aucun envoi attendu");
+    let g = gateway::Gateway {
+        scope: SCOPE,
+        device: &a.device,
+        pins: &a.storage,
+        session: "test",
+        send: std::cell::RefCell::new(&mut send),
+        journal: std::cell::RefCell::new(a.client(&reg).observe(T).unwrap().0),
+        challenge: None,
+    };
+    CachedRegistry::take(&g)
+}
+
 fn enroll(a: &Machine, b: &Machine, registry: &dyn Registry, role: Role) {
     let admin = a.client(registry);
     let next = b.client(registry);

@@ -122,6 +122,34 @@ fn burst_echo_and_false_high_watermark_cannot_create_a_loop() {
 }
 
 #[test]
+fn registry_is_bound_to_login_and_unlock() {
+    use crate::cloud::devices::tests::cached_registry;
+    let c = Control(watch::channel(State::default()).0);
+    let auth = session(1);
+    let newer = session(2);
+    c.open(1);
+    c.authenticate(Some(&auth));
+    let restore = || c.replace_registry(1, SID, &auth.tokens, Some(cached_registry()));
+    assert!(restore().is_none());
+    assert!(c.replace_registry(2, SID, &auth.tokens, None).is_none());
+    assert!(c.replace_registry(1, "autre", &auth.tokens, None).is_none());
+    assert!(c.replace_registry(1, SID, &newer.tokens, None).is_none());
+    assert!(c.replace_registry(1, SID, &auth.tokens, None).is_some());
+    for status in ["acces", "suspendu"] {
+        restore();
+        c.observe(1, &report(status, None));
+        assert!(c.0.borrow().registry.is_none());
+    }
+    restore();
+    c.authenticate(Some(&newer));
+    restore();
+    assert!(c.0.borrow().registry.is_none());
+    c.replace_registry(1, SID, &newer.tokens, Some(cached_registry()));
+    c.close();
+    assert!(c.0.borrow().registry.is_none());
+}
+
+#[test]
 fn lock_expiry_revocation_or_logout_invalidates_authorization() {
     let c = Control(watch::channel(State::default()).0);
     c.open(1);
@@ -179,7 +207,13 @@ async fn serial_dispatch_preserves_inflight_edits_and_skips_covered_hints() {
     });
     c.open(3);
     c.authenticate(Some(&session(1)));
-    let (target, done) = calls.recv().await.unwrap();
+    async fn next_call<T>(calls: &mut mpsc::UnboundedReceiver<T>) -> T {
+        timeout(Duration::from_millis(100), calls.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+    let (target, done) = next_call(&mut calls).await;
     assert_eq!(target, None);
     let finish = |n, done: tokio::sync::oneshot::Sender<super::super::Reply>| {
         let r = report("termine", Some(n));
@@ -192,15 +226,18 @@ async fn serial_dispatch_preserves_inflight_edits_and_skips_covered_hints() {
             s.queue.hint(n);
         }
     });
-    let (target, done) = calls.recv().await.unwrap();
+    let (target, done) = next_call(&mut calls).await;
     assert_eq!(target, Some(7));
     c.changed();
+    for _ in 0..10 {
+        c.changed();
+    }
     c.0.send_modify(|s| {
         s.queue.hint(8);
     });
     assert!(timeout(Duration::from_secs(2), calls.recv()).await.is_err());
     finish(7, done);
-    let (target, done) = calls.recv().await.unwrap();
+    let (target, done) = next_call(&mut calls).await;
     assert_eq!(target, Some(8));
     c.0.send_modify(|s| {
         s.queue.hint(9);
@@ -209,8 +246,52 @@ async fn serial_dispatch_preserves_inflight_edits_and_skips_covered_hints() {
     assert!(timeout(Duration::from_secs(120), calls.recv())
         .await
         .is_err());
+    c.changed();
+    let (target, done) = next_call(&mut calls).await;
+    assert_eq!(target, Some(0));
+    finish(10, done);
+    // Un succès manuel ou une pause pendant la coupure annule le réveil différé.
+    for action in [report("termine", Some(11)), report("suspendu", None)] {
+        c.changed();
+        let (_, done) = next_call(&mut calls).await;
+        done.send(Ok(Status::Coffre(report("hors_ligne", None))))
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        c.observe(3, &action);
+        assert!(timeout(Duration::from_secs(65), calls.recv())
+            .await
+            .is_err());
+    }
     c.shutdown();
     task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn prolonged_http_outage_retries_without_another_edit_or_socket_event() {
+    let c = Control(watch::channel(State::default()).0);
+    c.open(1);
+    c.authenticate(Some(&session(1)));
+    c.observe(1, &report("termine", Some(3)));
+    let calls = std::cell::Cell::new(0);
+    let work = c.dispatch(
+        |_, _| {
+            calls.set(calls.get() + 1);
+            let r = match calls.get() {
+                1 => report("incertain", None),
+                2..=5 => report("hors_ligne", None),
+                _ => report("termine", Some(4)),
+            };
+            c.observe(1, &r);
+            std::future::ready(Ok(Status::Coffre(r)))
+        },
+        |r| {
+            if r.etat == "termine" {
+                c.shutdown();
+            }
+        },
+    );
+    timeout(Duration::from_secs(90), work).await.unwrap();
+    assert_eq!(calls.get(), 6);
 }
 
 async fn read(ws: &mut Socket) -> Value {
@@ -332,7 +413,7 @@ async fn websocket_heartbeat_reconnect_catch_up_and_reauthorize() {
             |e| {
                 events.send(e).unwrap();
             },
-            |_| Duration::from_secs(1),
+            |_| Duration::from_secs(60),
         )
         .await;
     });
@@ -374,7 +455,15 @@ async fn websocket_heartbeat_reconnect_catch_up_and_reauthorize() {
     // même si aucun événement ne parvient au client après la coupure.
     assert_eq!(statuses.recv().await, Some("reconnexion"));
     drop(ws);
-    let mut next = sockets.recv().await.unwrap();
+    assert!(timeout(Duration::from_secs(1), sockets.recv())
+        .await
+        .is_err());
+    // L’échange HTTPS après retour du réseau interrompt les 60 s de reprise.
+    c.observe(1, &report("termine", Some(7)));
+    let mut next = timeout(Duration::from_millis(100), sockets.recv())
+        .await
+        .unwrap()
+        .unwrap();
     join(&mut next, 1).await;
     assert_eq!(checks.recv().await, Some((1, SID.to_string())));
     assert_eq!(statuses.recv().await, Some("connecte"));

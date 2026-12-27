@@ -4,7 +4,10 @@ mod socket;
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::{devices::desktop::Report, Action, Cloud, Operation, Session, Status, Task};
+use super::{
+    devices::{desktop::Report, CachedRegistry},
+    Action, Cloud, Operation, Session, Status, Task, Tokens,
+};
 use rand::Rng;
 use std::{sync::Arc, time::Duration};
 use tauri::{AppHandle, Emitter, Manager};
@@ -72,6 +75,9 @@ struct State {
     login: Option<Arc<Login>>,
     lock: Option<u64>,
     queue: Reconcile,
+    registry: Option<CachedRegistry>,
+    // Un succès, une pause ou un refus rendent les reprises planifiées obsolètes.
+    retry_epoch: u64,
     shutdown: bool,
 }
 
@@ -85,6 +91,7 @@ impl State {
     }
 
     fn reset(&mut self) {
+        self.registry = None;
         self.queue = Reconcile {
             probe: self.lock.is_some() && self.login.is_some(),
             ..Default::default()
@@ -181,6 +188,31 @@ impl Control {
         });
     }
 
+    // Un seul travail Auth à la fois. Retirer le registre pendant le travail
+    // et ne le restituer qu’après succès, dans le même déverrouillage et JWT.
+    pub(super) fn replace_registry(
+        &self,
+        lock: u64,
+        session: &str,
+        tokens: &Tokens,
+        next: Option<CachedRegistry>,
+    ) -> Option<CachedRegistry> {
+        let mut previous = None;
+        self.0.send_if_modified(|s| {
+            if s.lock == Some(lock)
+                && s.login.as_ref().is_some_and(|l| {
+                    l.session == session
+                        && l.owner == tokens.user.id
+                        && *l.jwt == tokens.access_token
+                })
+            {
+                previous = std::mem::replace(&mut s.registry, next);
+            }
+            false // Aucun réveil du moteur pour une modification du cache.
+        });
+        previous
+    }
+
     pub(super) fn observe(&self, lock: u64, report: &Report) {
         self.0.send_if_modified(|s| {
             if s.lock != Some(lock) || s.login.is_none() {
@@ -188,6 +220,9 @@ impl Control {
             }
             if report.actif {
                 if let Some(revision) = report.revision {
+                    if report.etat == "termine" {
+                        s.retry_epoch = s.retry_epoch.wrapping_add(1);
+                    }
                     s.queue.confirm(revision);
                     return true;
                 }
@@ -210,7 +245,9 @@ impl Control {
                     | "stockage"
                     | "taille"
             ) {
+                s.retry_epoch = s.retry_epoch.wrapping_add(1);
                 s.queue = Reconcile::default();
+                s.registry = None;
                 return true;
             }
             false
@@ -254,15 +291,15 @@ impl Control {
                 }
                 (s.lock.unwrap(), s.login.clone().unwrap())
             };
-            // Fenêtre fixe, même sous une rafale continue.
-            tokio::time::sleep(Duration::from_millis(450)).await;
+            // Partir au premier signal. Pendant la requête, la file regroupe
+            // les éditions locales et ne conserve que la révision la plus récente.
             let mut work = None;
             self.0.send_modify(|s| {
                 if s.matches(lock, &login) && s.queue.pending() {
-                    work = Some(s.queue.take());
+                    work = Some((s.queue.take(), s.retry_epoch));
                 }
             });
-            let Some(cible) = work else { continue };
+            let Some((cible, epoch)) = work else { continue };
             let result = run(
                 lock,
                 Operation::Automatique {
@@ -286,7 +323,7 @@ impl Control {
                                 report.etat,
                                 "hors_ligne" | "incertain" | "expire" | "attente"
                             ),
-                        report.etat == "hors_ligne",
+                        matches!(report.etat, "hors_ligne" | "incertain"),
                     )
                 }
                 Err(_) => (true, false), // File occupée par une commande interactive.
@@ -298,16 +335,19 @@ impl Control {
             }
             let delay = backoff(attempts);
             attempts = attempts.saturating_add(1);
-            // Sans premier abonnement, reprendre une panne réseau même après
-            // une longue coupure. Une attente d’admission n’est pas une panne.
-            if attempts > 3 && (!offline || self.0.borrow().ready()) {
+            // Même avec un WebSocket ouvert, HTTPS peut rester indisponible.
+            // Dans ce cas, aucune autre révision ne garantit un nouveau réveil.
+            if attempts > 3 && !offline {
                 attempts = 0;
                 continue;
             }
+            let obsolete = |s: &State| !s.matches(lock, &login) || s.retry_epoch != epoch;
             tokio::select! {
-                _ = rx.wait_for(|s| !s.matches(lock, &login) || s.queue.pending()) => (),
+                _ = rx.wait_for(|s| obsolete(s) || s.queue.pending()) => {
+                    if obsolete(&self.0.borrow()) { attempts = 0; }
+                },
                 _ = tokio::time::sleep(delay) => self.0.send_modify(|s| {
-                    if s.matches(lock, &login) { s.queue.probe = true; }
+                    if !obsolete(s) { s.queue.probe = true; }
                 }),
             }
         }

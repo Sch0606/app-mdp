@@ -278,6 +278,12 @@ fn run(
         *pending = None
     }
     let mut queue = Queue::load(&g)?;
+    let live = app.try_state::<crate::cloud::Control>();
+    let remember_registry = |gateway: &Gateway<'_>| {
+        if let Some(control) = &live {
+            control.replace_registry(lock, session, tokens, Some(CachedRegistry::take(gateway)));
+        }
+    };
     if let Some(q) = &queue {
         report.derniere = q.last;
         report.suspendu = q.paused;
@@ -335,6 +341,7 @@ fn run(
                 return Ok(());
             }
             Outcome::Approved => {
+                remember_registry(&g);
                 report.etat = "accepte";
                 report.admin = true;
                 return Ok(());
@@ -417,9 +424,15 @@ fn run(
         }
         return Ok(());
     }
-    let refreshed = g.refresh(now()?);
-    // Une demande confirmée sur le second écran peut avoir été interrompue
-    // avant l’accord du premier. Rechercher une nouvelle offre du même coffre.
+    let cached = if matches!(operation, Automatique { .. }) {
+        live.as_ref()
+            .and_then(|control| control.replace_registry(lock, session, tokens, None))
+    } else {
+        None
+    };
+    let refreshed = sync::prepare(&g, &local, lock, queue.as_ref(), cached, now()?);
+    // Une demande peut être interrompue avant l’accord du premier ordinateur.
+    // Rechercher une nouvelle offre du même coffre.
     if connecting
         && joined.is_some()
         && original.is_none()
@@ -429,7 +442,7 @@ fn run(
         report.etat = "recherche";
         return Ok(());
     }
-    let state = refreshed.map_err(|e| match e {
+    let (state, first) = refreshed.map_err(|e| match e {
         Error::Signature if queue.is_some() || original.is_some() => Error::Revoked,
         Error::Signature => Error::Pending,
         _ => e,
@@ -452,6 +465,9 @@ fn run(
     match operation {
         Actualiser | Reabonner(_) => {
             drop(g.client().current_key(now()?)?);
+            if report.actif {
+                remember_registry(&g);
+            }
         }
         Inviter | Verifier(_) => {
             state.admin(&device.public.id)?;
@@ -538,12 +554,13 @@ fn run(
             };
             let queue = queue.ok_or(Error::Denied)?;
             let previous = queue.revision;
-            let result = sync::run(&g, &state, &local, lock, queue, notify);
+            let result = sync::run(&g, &state, &local, lock, queue, first, notify);
             // Un membre autorisé peut attendre la toute première publication.
             if matches!(result, Err(Error::Pending)) {
                 report.revision = Some(previous);
             }
             let (last, revision) = result?;
+            remember_registry(&g);
             report.derniere = last;
             report.revision = Some(revision);
             report.etat = "termine";

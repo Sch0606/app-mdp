@@ -12,6 +12,7 @@ mod registry;
 #[cfg_attr(not(test), allow(dead_code))]
 mod remote;
 mod sync;
+pub(super) use sync::CachedRegistry;
 #[cfg(test)]
 pub(super) mod tests;
 

@@ -248,12 +248,97 @@ impl Reply {
     }
 }
 
+// Uniquement le registre public signé et les enveloppes encore chiffrées.
+// La clé d’époque est rouverte pour chaque synchronisation.
+pub(in crate::cloud) struct CachedRegistry {
+    scope: Scope,
+    device: Id,
+    journal: Journal,
+}
+
+impl CachedRegistry {
+    pub(super) fn take(g: &Gateway<'_>) -> Self {
+        Self {
+            scope: g.scope,
+            device: g.device.public.id,
+            journal: g.journal.take(),
+        }
+    }
+
+    fn verify(&self, g: &Gateway<'_>, now: u64) -> Result<State> {
+        if self.scope != g.scope || self.device != g.device.public.id {
+            return Err(Error::Denied);
+        }
+        let pin = g.client().pin()?.ok_or(Error::Denied)?;
+        let state = self.journal.verify(g.scope, pin, now)?;
+        if state.head != pin || state.active(&self.device)?.identity != g.device.public {
+            return Err(Error::Stale);
+        }
+        Ok(state)
+    }
+}
+
+pub(super) struct InitialPull {
+    reply: Reply,
+    conditional: bool,
+}
+
+fn pull(
+    g: &Gateway<'_>,
+    state: &State,
+    local: &AppState,
+    lock: u64,
+    q: &Queue,
+) -> Result<InitialPull> {
+    let known = if q.revision > 0 && !q.joining && !q.dirty(local, lock)? {
+        Some(Known {
+            revision: q.revision.to_string(),
+            digest: q.digest.clone().ok_or(Error::Storage)?,
+        })
+    } else {
+        None
+    };
+    let conditional = known.is_some();
+    let epoch = state.epoch;
+    let reply = g.signed("pull", state.head, Pull { epoch, known }, None)?;
+    Ok(InitialPull { reply, conditional })
+}
+
+pub(super) fn prepare(
+    g: &Gateway<'_>,
+    local: &AppState,
+    lock: u64,
+    queue: Option<&Queue>,
+    cached: Option<CachedRegistry>,
+    now: u64,
+) -> Result<(State, Option<InitialPull>)> {
+    let active = queue.filter(|q| !q.paused && !q.joining && q.revision > 0);
+    if let (Some(q), Some(cache)) = (active, cached) {
+        if let Ok(state) = cache.verify(g, now) {
+            // La passerelle vérifie dans la transaction l’appareil, la tête
+            // exacte et l’époque du pull signé avant de livrer le document.
+            match pull(g, &state, local, lock, q) {
+                Ok(first) => {
+                    g.journal.replace(cache.journal);
+                    return Ok((state, Some(first)));
+                }
+                // Tête modifiée ou accès refusé. Relire le registre entier
+                // une seule fois, sans jamais rejouer une publication.
+                Err(Error::Signature) => (),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    g.refresh(now).map(|state| (state, None))
+}
+
 pub(super) fn run(
     g: &Gateway<'_>,
     state: &State,
     local: &AppState,
     lock: u64,
     mut q: Queue,
+    mut first: Option<InitialPull>,
     notify: impl Fn(&str),
 ) -> Result<(u64, u64)> {
     if q.paused {
@@ -263,16 +348,10 @@ pub(super) fn run(
     let key = g.client().open_current(&g.journal.borrow(), state)?;
     for _ in 0..3 {
         // Toujours relire, y compris si la publication précédente a perdu son accusé.
-        let known = if q.revision > 0 && !q.joining && !q.dirty(local, lock)? {
-            Some(Known {
-                revision: q.revision.to_string(),
-                digest: q.digest.clone().ok_or(Error::Storage)?,
-            })
-        } else {
-            None
+        let InitialPull { reply, conditional } = match first.take() {
+            Some(initial) => initial,
+            None => pull(g, state, local, lock, &q)?,
         };
-        let conditional = known.is_some();
-        let reply: Reply = g.signed("pull", state.head, Pull { epoch, known }, None)?;
         if conditional
             && reply.document.is_none()
             && reply.revision == q.revision.to_string()

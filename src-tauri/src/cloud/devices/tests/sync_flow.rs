@@ -128,6 +128,61 @@ fn mac_login_keychain_requires_explicit_choice_and_survives_restart() {
 }
 
 #[test]
+fn cached_registry_requires_an_intact_journal_and_fresh_server_permission() {
+    let a = Machine::new();
+    let local = local(&a);
+    let epoch = local.epoch().unwrap();
+    let reg = LocalRegistry(a.dir.path().join("journal"));
+    a.client(&reg).create("Premier", T).unwrap();
+    let (journal, state) = a.client(&reg).observe(T).unwrap();
+    let calls = RefCell::new(Vec::new());
+    let mut send = |packet: Vec<u8>| {
+        let body: serde_json::Value = serde_json::from_slice(&packet).unwrap();
+        let op = body["op"].as_str().unwrap();
+        calls.borrow_mut().push(op.to_owned());
+        match op {
+            "challenge" => Ok(Secret::new(
+                br#"{"nonce":"33333333-3333-4333-8333-333333333333"}"#.to_vec(),
+            )),
+            "pull" => {
+                assert!(body["signature"].is_array());
+                assert_eq!(body["head"], serde_json::to_value(state.head).unwrap());
+                assert_eq!(body["data"]["epoch"], state.epoch);
+                Err(Error::Network)
+            }
+            "history" => Err(Error::Signature),
+            _ => panic!("Aucune publication autorisée"),
+        }
+    };
+    let g = Gateway {
+        scope: SCOPE,
+        device: &a.device,
+        pins: &a.storage,
+        session: "test",
+        send: RefCell::new(&mut send),
+        journal: RefCell::new(journal.clone()),
+        challenge: None,
+    };
+    let mut q = Queue::activate(&g, &state, &local, epoch).unwrap();
+    q.revision = 1;
+    let prepare = || {
+        let cache = CachedRegistry::take(&g);
+        sync::prepare(&g, &local, epoch, Some(&q), Some(cache), T)
+    };
+    assert!(matches!(prepare(), Err(Error::Network)));
+    assert_eq!(calls.take(), ["challenge", "pull"]);
+    assert!(g.journal.borrow().entries.is_empty());
+    g.journal.replace(journal.clone());
+    g.journal.borrow_mut().entries[0].signature[0] ^= 1;
+    assert!(matches!(prepare(), Err(Error::Signature)));
+    assert_eq!(calls.take(), ["challenge", "history"]);
+    g.journal.replace(journal);
+    g.journal.borrow_mut().envelopes.clear();
+    assert!(matches!(prepare(), Err(Error::Signature)));
+    assert_eq!(calls.take(), ["challenge", "history"]);
+}
+
+#[test]
 fn admin_cannot_skip_initial_publication_checks_or_unlock() {
     let a = Machine::new();
     let local = local(&a);
@@ -374,7 +429,7 @@ fn two_profiles_race_offline_and_lost_commit() {
     let mut qa = Queue::load(&ga).unwrap().unwrap();
     assert!(qa.paused);
     qa.pause(&ga, false).unwrap();
-    sync::run(&ga, &root, &la, ea, qa, |_| {}).unwrap();
+    sync::run(&ga, &root, &la, ea, qa, None, |_| {}).unwrap();
     assert_eq!(before, la.active_session(ea).unwrap().sync_stamp().unwrap());
     let pairing = std::env::var("CLAVE_TEST_PAIRING").as_deref() == Ok("1");
     if pairing {
@@ -502,7 +557,7 @@ fn two_profiles_race_offline_and_lost_commit() {
         Err(Error::Denied)
     ));
     let qb = Queue::activate(&gb, &bb, &lb, eb).unwrap();
-    sync::run(&gb, &bb, &lb, eb, qb, |_| {}).unwrap();
+    sync::run(&gb, &bb, &lb, eb, qb, None, |_| {}).unwrap();
     assert_eq!(
         lb.active_session(eb).unwrap().load().unwrap()["A"][0].mdp,
         entry().mdp
@@ -516,6 +571,7 @@ fn two_profiles_race_offline_and_lost_commit() {
         &lb,
         eb,
         Queue::load(&gb).unwrap().unwrap(),
+        None,
         |_| panic!("Aucun changement attendu"),
     )
     .unwrap();
@@ -528,7 +584,7 @@ fn two_profiles_race_offline_and_lost_commit() {
         }
         let publishing = raw.starts_with(br#"{"op":"publish","#);
         if publishing && race.replace(false) {
-            sync::run(&ga, &aa, &la, ea, Queue::load(&ga)?.unwrap(), |_| {})?;
+            sync::run(&ga, &aa, &la, ea, Queue::load(&ga)?.unwrap(), None, |_| {})?;
         }
         let reply = exchange.borrow_mut()(1, raw)?;
         if publishing && lost.replace(false) {
@@ -556,6 +612,7 @@ fn two_profiles_race_offline_and_lost_commit() {
             &lb,
             epoch,
             Queue::load(&gb).unwrap().unwrap(),
+            None,
             |s| {
                 if s == "conflit" {
                     conflict.set(true)
@@ -584,6 +641,7 @@ fn two_profiles_race_offline_and_lost_commit() {
             &la,
             ea,
             Queue::load(&ga).unwrap().unwrap(),
+            None,
             |_| {},
         )
         .unwrap()
@@ -611,6 +669,7 @@ fn two_profiles_race_offline_and_lost_commit() {
         &la,
         ea,
         Queue::load(&ga).unwrap().unwrap(),
+        None,
         |_| {},
     )
     .unwrap();

@@ -24,7 +24,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const HEARTBEAT: Duration = Duration::from_secs(15);
 const MAX_FRAME: usize = 8192;
 
-async fn connect(key: &str) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, ()> {
+pub(super) async fn connect(key: &str) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, ()> {
     let mut url = Url::parse(AUTH)
         .and_then(|u| u.join("/realtime/v1/websocket"))
         .map_err(|_| ())?;
@@ -241,13 +241,18 @@ pub(super) async fn supervise<S, F, V>(
                     attempt = 0;
                 }
             }
+            let epoch = rx.borrow().retry_epoch;
             emit(if attempt >= 4 {
                 "indisponible"
             } else {
                 "reconnexion"
             });
             tokio::select! {
-                _ = rx.wait_for(invalid) => break,
+                // Un échange HTTPS vient de réussir. Retenter le canal sans
+                // attendre la fin du délai, avec la même vérification des droits.
+                _ = rx.wait_for(|s| invalid(s) || s.retry_epoch != epoch) => {
+                    if invalid(&control.0.borrow()) { break; }
+                },
                 _ = sleep(delay(attempt)) => (),
             }
             attempt = attempt.saturating_add(1);
