@@ -11,6 +11,9 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
+mod hosted;
+mod latency;
+
 fn local(machine: &Machine) -> AppState {
     let mut store = machine.vault();
     store
@@ -321,13 +324,25 @@ fn two_profiles_race_offline_and_lost_commit() {
     let Some(engine) = std::env::var("CLAVE_TEST_DESKTOP_SQL").ok() else {
         return local_replicas();
     };
-    assert!(matches!(engine.as_str(), "postgres" | "pglite"));
+    sql_profiles(&engine, false);
+}
+
+#[test]
+#[ignore = "Banc local avec PGlite et deux profils jetables"]
+fn sync_latency() {
+    sql_profiles("pglite", true);
+}
+
+fn sql_profiles(engine: &str, measure: bool) {
+    assert!(matches!(engine, "postgres" | "pglite"));
+    let pairing = std::env::var("CLAVE_TEST_PAIRING").as_deref() == Ok("1");
+    assert!(!measure || !pairing);
     let mut child = Command::new("node")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../tests/sql/desktop.mjs"
         ))
-        .args([&engine, "--sync"])
+        .args([engine, if measure { "--latency" } else { "--sync" }])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -357,6 +372,9 @@ fn two_profiles_race_offline_and_lost_commit() {
         assert!(output.read_until(b'\n', &mut reply).unwrap() > 0);
         if reply == b"conflit\n" {
             return Err(Error::Conflict);
+        }
+        if reply == b"refus\n" {
+            return Err(Error::Signature);
         }
         Ok(Secret::new(reply))
     });
@@ -431,7 +449,6 @@ fn two_profiles_race_offline_and_lost_commit() {
     qa.pause(&ga, false).unwrap();
     sync::run(&ga, &root, &la, ea, qa, None, |_| {}).unwrap();
     assert_eq!(before, la.active_session(ea).unwrap().sync_stamp().unwrap());
-    let pairing = std::env::var("CLAVE_TEST_PAIRING").as_deref() == Ok("1");
     if pairing {
         use super::super::desktop::pairing::{advance, Outcome, Pairing, Step};
         lb.active_session(eb)
@@ -577,6 +594,14 @@ fn two_profiles_race_offline_and_lost_commit() {
     .unwrap();
     assert_eq!(revision, if pairing { 2 } else { 1 });
     assert_eq!(before, lb.active_session(eb).unwrap().sync_stamp().unwrap());
+    if measure {
+        latency::run(&gb, &lb, &ga, &la, None, |message| {
+            exchange.borrow_mut()(0, message).unwrap()
+        });
+        writeln!(input, "fin").unwrap();
+        assert!(child.wait().unwrap().success());
+        return;
+    }
     drop(gb);
     let mut send_b = |raw: Vec<u8>| {
         if offline.get() {
@@ -657,9 +682,21 @@ fn two_profiles_race_offline_and_lost_commit() {
         assert_eq!(map["A"][0].email, "b@example.invalid");
         assert_eq!(map["A"][0].totp_secret, entry().totp_secret);
     }
-    drop(gb);
-    ga.challenge = None;
+    // Le membre a l’ancienne tête en mémoire. Un renommage impose une
+    // relecture complète avec les mêmes droits, puis la révocation les retire.
+    let resume_cached = || {
+        let epoch = lb.epoch().unwrap();
+        let q = Queue::load(&gb)?.unwrap();
+        let cache = CachedRegistry::take(&gb);
+        sync::prepare(&gb, &lb, epoch, Some(&q), Some(cache), now())
+    };
+    let renamed = ga.client().rename("Premier renommé", now()).unwrap();
+    let (fresh, first) = resume_cached().unwrap();
+    assert!(fresh.head == renamed && first.is_none());
     ga.client().revoke(b.id(), now()).unwrap();
+    assert!(matches!(resume_cached(), Err(Error::Signature)));
+    assert!(gb.journal.borrow().entries.is_empty());
+    drop(gb);
     let rotated = ga.refresh(now()).unwrap();
     assert_eq!(rotated.epoch, 2);
     assert!(rotated.active(&b.id()).is_err());

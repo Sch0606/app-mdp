@@ -3,7 +3,7 @@ use super::{
     *,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::{
     io::{duplex, DuplexStream},
@@ -17,6 +17,8 @@ use tokio_tungstenite::{
 
 const OWNER: &str = "11111111-1111-4111-8111-111111111111";
 const SID: &str = "33333333-3333-4333-8333-333333333333";
+
+pub(in crate::cloud) mod hosted;
 
 fn session(version: u32) -> Session {
     let claims = json!({"sub":OWNER, "iss":crate::cloud::transport::AUTH, "session_id":SID,
@@ -315,6 +317,42 @@ async fn join(ws: &mut Socket, version: u32) {
         json!({"topic":v["topic"],"event":"phx_reply","ref":v["ref"],"payload":{"status":"ok"}}),
     )
     .await;
+}
+
+// Banc desktop. Une écriture durable doit réveiller le pilote local sans intervention.
+pub(in crate::cloud) fn publish_sql(
+    revision: u64,
+    sender: Option<&Session>,
+    edit: impl FnOnce(Control),
+    sync: impl Fn() -> u64,
+) {
+    let c = Control(watch::channel(State::default()).0);
+    c.open(1);
+    match sender {
+        Some(login) => c.authenticate(Some(login)),
+        None => c.authenticate(Some(&session(1))),
+    }
+    c.observe(1, &report("termine", Some(revision - 1)));
+    c.0.send_modify(|s| {
+        s.queue.take();
+    });
+    edit(c.clone());
+    assert!(c.0.borrow().queue.local);
+    // La file est déjà prête. Garder le client HTTPS bloquant hors de Tokio.
+    c.dispatch(
+        |_, op| {
+            assert!(matches!(op, Operation::Automatique { cible: Some(0), .. }));
+            let r = report("termine", Some(sync()));
+            c.observe(1, &r);
+            std::future::ready(Ok(Status::Coffre(r)))
+        },
+        |r| {
+            assert_eq!(r.revision, Some(revision));
+            c.shutdown();
+        },
+    )
+    .now_or_never()
+    .expect("Écriture locale non traitée");
 }
 
 // Banc desktop. La dernière révision provient du déclencheur SQL, sous RLS.
