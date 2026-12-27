@@ -58,6 +58,9 @@ jobs:
       - run: pnpm run test:unit
       - run: pnpm run web:build
       - run: pnpm run check
+      # Cette station privée nommée exige les droits du runner Windows.
+      - name: Vérifier le presse-papiers dans une station isolée
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --ignored --exact native_validation::windows_clipboard
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run test:e2e
 
