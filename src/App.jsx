@@ -10,7 +10,7 @@ import { LaunchScreen } from './components/auth/LaunchScreen.jsx'
 import { LockScreen } from './components/auth/LockScreen.jsx'
 import { Toast } from './components/overlays/Toast.jsx'
 import { UpdateNotice } from './components/overlays/UpdateNotice.jsx'
-import { tauri, errorMessage } from './lib/tauri.js'
+import { tauri, errorMessage, unlockErrorMessage } from './lib/tauri.js'
 import { refreshVaultFromExternalChange } from './lib/externalVaultSync.js'
 import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey, isValidLockHotkey } from './lib/hotkeys.js'
 import { motionProps } from './motion/presets.js'
@@ -404,7 +404,7 @@ export function App() {
     } catch (cause) {
       await closeNativeSession(session)
       if (!isCurrentSession(session)) return
-      setError(errorMessage(cause, 'Mot de passe incorrect.'))
+      setError(configured ? unlockErrorMessage(cause) : errorMessage(cause, 'Création du coffre impossible.'))
     } finally {
       if (isCurrentSession(session)) setBusy(false)
     }
@@ -448,7 +448,7 @@ export function App() {
     } catch (cause) {
       await closeNativeSession(session)
       if (!isCurrentSession(session)) return
-      setError(errorMessage(cause, 'Authentification non confirmée.'))
+      setError(unlockErrorMessage(cause, 'Authentification non confirmée.'))
       setBiometricState('failure')
       biometricResetTimer.current = setTimeout(() => setBiometricState('idle'), 900)
     } finally {

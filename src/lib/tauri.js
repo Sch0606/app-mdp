@@ -55,14 +55,20 @@ function extractErrorText(error) {
   return String(error)
 }
 
-function isNativeCancelError(message) {
-  return /decryption failed/i.test(message)
-    && /failed to decrypt data/i.test(message)
-    && /HRESULT\(0xF+/i.test(message)
+function isNativeDecryptionFailure(message) {
+  return /\[decryptionFailed\]/i.test(message)
 }
 
 export function errorMessage(error, fallback = 'Une action n’a pas pu être terminée.') {
   const message = extractErrorText(error).trim()
-  if (!message || isNativeCancelError(message)) return fallback
+  if (!message || isNativeDecryptionFailure(message) || /failed to decrypt data:.*HRESULT/i.test(message)) return fallback
   return message
+}
+
+export function unlockErrorMessage(error, fallback = 'Mot de passe incorrect.') {
+  const message = extractErrorText(error).trim()
+  if (isNativeDecryptionFailure(message) || /^Mot de passe(?: maître)? incorrect(?: ou fichier altéré)?\.?$/i.test(message)) {
+    return 'Mot de passe incorrect.'
+  }
+  return errorMessage(message, fallback)
 }

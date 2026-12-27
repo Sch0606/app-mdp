@@ -58,6 +58,36 @@ test('deverrouille le coffre avec le mot de passe', async ({ page }) => {
   await expect(page.getByTestId('vault-workspace')).toBeVisible()
 })
 
+test('affiche une seule erreur lisible pour un mot de passe refusé et pour decryptionFailed', async ({ page }) => {
+  await installTauri(page)
+  await page.goto('/')
+  await expect(page.getByTestId('biometric-scanner')).toBeVisible()
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = async (command, args) => {
+      if (command === 'unlock' && args.password === 'erroné') throw 'Mot de passe incorrect ou fichier altéré.'
+      if (command === 'deverrouiller_biometrie') throw '[decryptionFailed] - Failed to decrypt data: Error { code: HRESULT(0xFFFFFFFF), message: "" }'
+      return invoke(command, args)
+    }
+  })
+
+  await page.getByLabel('Mot de passe maître').fill('erroné')
+  await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveText('Mot de passe incorrect.')
+  await expect(page.getByText('Mot de passe incorrect.', { exact: true })).toHaveCount(1)
+  await expect(page.locator('#master-password')).toHaveValue('')
+
+  await page.getByRole('button', { name: 'Déverrouiller avec Windows Hello' }).click()
+  await expect(page.getByTestId('biometric-scanner')).toHaveAttribute('data-state', 'failure')
+  await expect(page.getByRole('alert')).toHaveText('Mot de passe incorrect.')
+  await expect(page.getByText('Mot de passe incorrect.', { exact: true })).toHaveCount(1)
+  await expect(page.locator('body')).not.toContainText(/decryptionFailed|HRESULT|Failed to decrypt/i)
+  await page.getByLabel('Mot de passe maître').fill('Secret-123!')
+  await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()
+  await expect(page.getByTestId('vault-workspace')).toBeVisible()
+})
+
 test('anime le scan biométrique pendant l appel natif', async ({ page }) => {
   await installTauri(page, { holdBiometric: true })
   await page.goto('/')

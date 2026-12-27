@@ -151,7 +151,7 @@ for (const dark of [true, false]) {
     await page.evaluate(() => { window.offline = true })
     await page.locator('#master-password').fill(password)
     await clicks(page, 'Déverrouiller')
-    await expect(page.getByText('Mot de passe maître incorrect.')).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveText('Mot de passe incorrect.')
     await page.locator('#master-password').fill('maitre-local')
     await clicks(page, 'Déverrouiller')
     await expect(page.getByTestId('vault-workspace')).toBeVisible()

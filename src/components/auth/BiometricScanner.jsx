@@ -9,7 +9,7 @@ const labels = {
   failure: 'Vous n’avez pas été reconnu',
 }
 
-export function BiometricScanner({ state, onActivate, message, methodLabel = 'la biométrie' }) {
+export function BiometricScanner({ state, onActivate, methodLabel = 'la biométrie' }) {
   const reduced = useReducedMotion()
   const active = state === 'scanning'
 
@@ -79,7 +79,7 @@ export function BiometricScanner({ state, onActivate, message, methodLabel = 'la
 
       <div className="biometric-copy" aria-live="polite">
         <strong>{labels[state]}</strong>
-        <span>{message || (state === 'idle' ? `Utilisez ${methodLabel}` : 'Gardez votre attention sur l’appareil')}</span>
+        <span>{active ? 'Gardez votre attention sur l’appareil' : `Utilisez ${methodLabel}`}</span>
       </div>
     </div>
   )

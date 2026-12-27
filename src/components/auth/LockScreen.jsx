@@ -129,7 +129,7 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
         </div>
 
         {canUseBiometry && (
-          <BiometricScanner state={biometricState} onActivate={onBiometry} message={error} methodLabel={authMethod} />
+          <BiometricScanner state={biometricState} onActivate={onBiometry} methodLabel={authMethod} />
         )}
 
         {canUseBiometry && <div className="auth-divider"><span>ou utiliser votre mot de passe</span></div>}
