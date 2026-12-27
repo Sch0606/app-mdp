@@ -2,12 +2,14 @@
 
 Gestionnaire de mots de passe de bureau (Tauri + React).
 
-## Mise à jour vers Clave 0.4.2
+## Mise à jour vers Clave 0.4.3
 
 Depuis la version 0.4.1, ouvrez **Paramètres › À propos** et choisissez
-**Rechercher une mise à jour**. À partir de la version 0.4.2, Clave signale les
-mises à jour disponibles et affiche les [nouveautés](docs/releases/0.4.2.md)
-après l’installation.
+**Rechercher une mise à jour**. Depuis la 0.4.2, Clave vous prévient automatiquement.
+Au premier déverrouillage, retrouvez les nouveautés de chaque version manquée.
+Si vous passez de la 0.4.1 à la 0.4.3, vous verrez celles de la [0.4.3](docs/releases/0.4.3.md)
+et de la [0.4.2](docs/releases/0.4.2.md). L’historique reste disponible hors ligne
+dans **Paramètres › À propos**.
 
 Avant le premier déverrouillage avec cette version, conservez une sauvegarde chiffrée
 vérifiée et gardez le kit de secours à part. La sauvegarde des accès exclut l’historique
