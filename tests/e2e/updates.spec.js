@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test'
 import { demoVault } from '../../src/dev/demoVault.js'
 
-async function openApp(page, { locked = false, offline = false } = {}) {
-  const bridge = (createVault, { locked, offline }) => {
-    const version = sessionStorage.getItem('test-version') || '0.4.1'
+async function openApp(page, { locked = false, offline = false, initialVersion = '0.4.1' } = {}) {
+  const bridge = (createVault, { locked, offline, initialVersion }) => {
+    const version = sessionStorage.getItem('test-version') || initialVersion
     const auth = { configured: true, unlocked: !locked, recovery_configured: true }
     window.checks = 0
     window.installs = 0
@@ -42,7 +42,7 @@ async function openApp(page, { locked = false, offline = false } = {}) {
       },
     }
   }
-  await page.addInitScript({ content: `;(${bridge.toString()})(${demoVault.toString()}, ${JSON.stringify({ locked, offline })})` })
+  await page.addInitScript({ content: `;(${bridge.toString()})(${demoVault.toString()}, ${JSON.stringify({ locked, offline, initialVersion })})` })
   await page.goto('/')
 }
 
@@ -76,7 +76,7 @@ test('installe une seule fois puis affiche les nouveautés hors ligne au redéma
   await expect.poll(() => page.evaluate(() => [window.installs, window.restarts])).toEqual([1, 1])
   await page.reload()
   const news = page.getByRole('region', { name: 'Nouveautés de Clave' })
-  await expect(news).toContainText('Version 0.5.0 installée')
+  await expect(news).toContainText('Versions 0.4.2 à 0.5.0')
   await expect(news).toContainText('Retrouvez vos favoris plus vite.')
   await expect(news.locator('img')).toHaveCount(0)
   await expect(news).toContainText('<img src=x> reste du texte.')
@@ -88,6 +88,47 @@ test('installe une seule fois puis affiche les nouveautés hors ligne au redéma
   await page.getByRole('button', { name: 'À propos' }).click()
   await page.getByText('Nouveautés de Clave 0.5.0').click()
   await expect(page.getByRole('region', { name: 'Notes de version' })).toContainText('Retrouvez vos favoris plus vite.')
+})
+
+for (const dark of [true, false]) {
+  test(`depuis la 0.4.1 sans historique, affiche la 0.4.3 et la 0.4.2 hors ligne en thème ${dark ? 'sombre' : 'clair'}`, async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem('clave-dark-mode', String(value)), dark)
+    await openApp(page, { initialVersion: '0.4.3', offline: true, locked: true })
+    const news = page.getByRole('region', { name: 'Nouveautés de Clave' })
+    const unlock = async () => {
+      await page.getByLabel('Mot de passe maître').fill('Exemple-123!')
+      await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()
+      await expect(page.getByTestId('vault-workspace')).toBeVisible()
+    }
+    await expect(page.getByLabel('Mot de passe maître')).toBeVisible()
+    await expect(news).toBeHidden()
+    await unlock()
+    await expect(page.locator('html')).toHaveAttribute('data-theme', dark ? 'dark' : 'light')
+    await expect(news).toContainText('Versions 0.4.2 à 0.4.3')
+    await expect(news.getByRole('heading', { level: 3 })).toHaveText(['Version 0.4.3', 'Version 0.4.2'])
+    await expect(news.getByRole('heading', { name: 'Version 0.4.2' })).toBeInViewport()
+    await expect(news).toContainText('codes 2FA')
+    await expect(news).toContainText('réunir deux coffres')
+    await news.getByRole('button', { name: 'Fermer les nouveautés' }).click()
+    await page.reload()
+    await unlock()
+    await expect.poll(() => page.evaluate(() => window.checks)).toBe(1)
+    await expect(news).toBeHidden()
+    await page.locator('#settings-button').click()
+    await page.getByRole('button', { name: 'À propos' }).click()
+    await page.getByText('Nouveautés de Clave 0.4.2').click()
+    await expect(page.getByRole('region', { name: 'Notes de version' })).toContainText('réunir deux coffres')
+  })
+}
+
+test('depuis la 0.4.2 déjà lue, seule la 0.4.3 est annoncée', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('clave-last-version', '0.4.2'))
+  await openApp(page, { initialVersion: '0.4.3', offline: true })
+  const news = page.getByRole('region', { name: 'Nouveautés de Clave' })
+  await expect(news).toContainText('Version 0.4.3 installée')
+  await expect(news).toContainText('codes 2FA')
+  await expect(news).not.toContainText('réunir deux coffres')
+  await expect(news).not.toContainText('0.4.2')
 })
 
 test('un échec de redémarrage ne relance pas le téléchargement', async ({ page }) => {

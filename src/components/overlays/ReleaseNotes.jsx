@@ -1,6 +1,9 @@
 // Les notes GitHub restent du texte. Seuls les titres et les puces sont mis en forme.
-export function ReleaseNotes({ notes }) {
-  const lines = notes.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+export function ReleaseNotes({ releases }) {
+  const lines = releases.filter(item => item.notes).flatMap(({ version, notes }) => [
+    ...(releases.length > 1 ? [`## Version ${version}`] : []),
+    ...notes.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+  ])
   return (
     <div className="release-notes" tabIndex={0} role="region" aria-label="Notes de version">
       {lines.map((line, index) => {

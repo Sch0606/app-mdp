@@ -3,6 +3,10 @@ import { tauri } from '../lib/tauri.js'
 import { installedRelease, markReleaseSeen, rememberUpdate, updateErrorMessage } from '../lib/updates.js'
 
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000
+const files = import.meta.glob('../../docs/releases/*.md', { eager: true, query: '?raw', import: 'default' })
+const archive = Object.fromEntries(Object.entries(files).map(([path, notes]) => [
+  path.split('/').pop().replace(/\.md$/, ''), notes,
+]))
 
 export function useAppUpdates(phase, configured) {
   const ready = phase !== 'loading'
@@ -22,7 +26,9 @@ export function useAppUpdates(phase, configured) {
     async function readVersion() {
       try {
         const version = await tauri.app.getVersion()
-        if (active && version) setRelease(installedRelease(version, configured, import.meta.env.VITE_CLAVE_RELEASE_NOTES))
+        if (active && version) {
+          setRelease(installedRelease(version, configured, import.meta.env.VITE_CLAVE_RELEASE_NOTES, archive))
+        }
       } catch { /* La recherche reste possible sans le numéro de version. */ }
     }
     readVersion()

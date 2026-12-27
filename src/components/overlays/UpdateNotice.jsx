@@ -9,7 +9,11 @@ export function UpdateNotice({ updates, onOpenNotes }) {
   const reduced = useReducedMotion()
   const { release, available, installing, installError, restartRequired, dismiss } = updates
   const news = release?.unread
+  const missed = news ? [release, ...(release.history || []).filter(item => item.unread)] : []
   const title = news ? 'Nouveautés de Clave' : restartRequired ? 'Mise à jour installée' : 'Mise à jour disponible'
+  const subtitle = missed.length > 1
+    ? `Versions ${missed.at(-1).version} à ${release.version}`
+    : news ? `Version ${release.version} installée` : `Clave ${available.version}`
 
   return (
     <motion.section
@@ -27,14 +31,15 @@ export function UpdateNotice({ updates, onOpenNotes }) {
           <span className="settings-icon">{news ? <Sparkles size={21} /> : <CloudDownload size={21} />}</span>
           <div aria-live="polite">
             <h2 id="update-title">{title}</h2>
-            <p>{news ? `Version ${release.version} installée` : `Clave ${available.version}`}</p>
+            <p>{subtitle}</p>
           </div>
           {news && <button className="icon-button" type="button" aria-label="Fermer les nouveautés" onClick={dismiss}><X size={17} /></button>}
         </header>
         {news ? (
-          release.notes
-            ? <ReleaseNotes notes={release.notes} />
-            : <button className="text-button" type="button" onClick={onOpenNotes}>Voir les notes sur GitHub <ExternalLink size={15} /></button>
+          <>
+            {!release.notes && <button className="text-button" type="button" onClick={onOpenNotes}>Voir les notes sur GitHub <ExternalLink size={15} /></button>}
+            {(release.notes || missed.length > 1) && <ReleaseNotes releases={missed} />}
+          </>
         ) : (
           <>
             {installError && <p className="update-error" role="alert">{installError}</p>}

@@ -1086,6 +1086,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
   line-height: 1.5;
   color: var(--text-2);
 }
+.update-notice .release-notes:has(h3 ~ h3) { max-height: min(68vh, 480px); }
 .release-notes h3, .release-notes p { margin: 0; font-size: inherit; }
 .release-notes h3:not(:first-child) { margin-top: 6px; }
 .release-item { position: relative; padding-left: 16px; }

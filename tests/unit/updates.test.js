@@ -37,11 +37,48 @@ test('les notes embarquées couvrent aussi la première mise à jour depuis une 
   assert.equal(installedRelease('1.0.0', true, 'Notes incluses').unread, false)
 })
 
+test('regroupe les versions manquées par ordre décroissant, sans doublons ni version future', (t) => {
+  installStorage(t)
+  const archive = {
+    '0.4.2': 'Déjà lu',
+    '0.4.3': 'Codes',
+    '0.4.11': 'Plus tard',
+    '0.4.9': 'Recherche',
+    '0.4.10': 'Version actuelle',
+  }
+  markReleaseSeen('0.4.2')
+  const read = () => installedRelease('0.4.10', true, 'Notes publiées', archive)
+  const release = read()
+  assert.equal(release.notes, 'Notes publiées')
+  assert.equal(release.unread, true)
+  assert.deepEqual(release.history, [
+    { version: '0.4.9', notes: 'Recherche', unread: true },
+    { version: '0.4.3', notes: 'Codes', unread: true },
+    { version: '0.4.2', notes: 'Déjà lu', unread: false },
+  ])
+  assert.deepEqual(read(), release)
+  markReleaseSeen(release.version)
+  assert.equal(read().history.some(item => item.unread), false)
+  assert.equal(installedRelease('0.4.9', true, '', archive).unread, false)
+  assert.equal(read().unread, false)
+})
+
+test('sans numéro mémorisé, seul un coffre existant reçoit les versions précédentes', (t) => {
+  installStorage(t)
+  const archive = { '0.4.2': 'Cloud', '0.4.3': 'Codes' }
+  const read = configured => installedRelease('0.4.3', configured, '', archive)
+  assert.equal(read(true).notes, 'Codes')
+  assert.equal(read(true).history[0].unread, true)
+  assert.equal(read(false).unread, false)
+  assert.equal(read(true).unread, false)
+  assert.deepEqual(read(true).history, [{ version: '0.4.2', notes: 'Cloud', unread: false }])
+})
+
 test('ne reprend les notes du manifeste que pour la version réellement installée', (t) => {
   installStorage(t)
   markReleaseSeen('1.0.0')
   rememberUpdate({ version: '1.1.0', rawJson: { notes: 'Nouveau filtre' } })
-  assert.deepEqual(installedRelease('1.0.0', true), { version: '1.0.0', unread: false, notes: '' })
+  assert.deepEqual(installedRelease('1.0.0', true), { version: '1.0.0', unread: false, notes: '', history: [] })
   assert.equal(installedRelease('1.1.0', true).notes, 'Nouveau filtre')
   assert.equal(installedRelease('1.1.0', true, 'Notes intégrées').notes, 'Notes intégrées')
   assert.equal(installedRelease('1.2.0', true).notes, '')

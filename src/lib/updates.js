@@ -37,18 +37,27 @@ export function rememberUpdate(update) {
   } catch { /* Les notes embarquées restent disponibles. */ }
 }
 
-export function installedRelease(version, configured, bundledNotes) {
+export function installedRelease(version, configured, bundledNotes, archive = {}) {
   let previous, cached
   try {
     previous = localStorage.getItem(LAST_VERSION)
     cached = JSON.parse(localStorage.getItem(UPDATE_NOTES))
   } catch { /* Ignorer les anciennes données illisibles. */ }
-  const notes = notesText(bundledNotes) || (cached?.version === version ? notesText(cached.notes) : '')
-  // Les versions antérieures à ce suivi n’ont pas mémorisé leur numéro.
-  // Un coffre déjà configuré permet de leur présenter les notes embarquées.
-  const unread = previous ? isUpgrade(previous, version) : Boolean(configured && notes)
-  if (!unread) markReleaseSeen(version)
-  return { version, notes, unread }
+  const notes = notesText(bundledNotes) || notesText(archive[version])
+    || (cached?.version === version ? notesText(cached.notes) : '')
+  // Avant la 0.4.2, aucun numéro n’était mémorisé. Seul un coffre existant
+  // reçoit alors tout l’historique, du plus récent au plus ancien.
+  const history = Object.entries(archive)
+    .filter(([number, text]) => isUpgrade(number, version) && notesText(text))
+    .sort(([a], [b]) => b.localeCompare(a, 'en', { numeric: true }))
+    .map(([number, text]) => ({
+      version: number,
+      notes: notesText(text),
+      unread: previous ? isUpgrade(previous, number) : configured,
+    }))
+  const unread = previous ? isUpgrade(previous, version) : Boolean(configured && (notes || history.length))
+  if (!unread && !isUpgrade(version, previous)) markReleaseSeen(version)
+  return { version, notes, unread, history }
 }
 
 // Traduit une erreur du module de mise à jour en message compréhensible.
