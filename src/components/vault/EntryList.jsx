@@ -1,7 +1,8 @@
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Check, Copy, Ellipsis, KeyRound, Star, Tag } from '../ui/icons.js'
 import { memo } from 'react'
-import { EntryAvatar, TotpCode } from './entryParts.jsx'
+import { EntryAvatar } from './entryParts.jsx'
+import { TotpCode } from './TotpCode.jsx'
 import { TagChip } from './TagChip.jsx'
 import { useFlash } from '../../hooks/useFlash.js'
 

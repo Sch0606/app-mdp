@@ -2,7 +2,7 @@
 use super::{main_only, selected, share, AppState, PasswordStore, SystemLockConfig, Target};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc,
 };
 use std::time::{Duration, Instant, SystemTime};
 use tauri::WebviewWindow;
@@ -17,6 +17,7 @@ pub(super) enum Action {
     Seed,
     Code,
     PreviewCode,
+    PreviewCodes(Vec<Target>),
     CopyPassword(u64),
     CopyCode(u64),
     Share(String, share::ShareOptions),
@@ -38,15 +39,7 @@ pub(super) enum Action {
 }
 
 #[derive(Default)]
-struct Previews {
-    epoch: u64,
-    reference: Option<String>,
-    count: u8,
-}
-
-#[derive(Default)]
 pub(super) struct Gate {
-    previews: Mutex<Previews>,
     generation: AtomicU64,
 }
 
@@ -144,27 +137,6 @@ impl AppState {
             return Err(INVALID.into());
         }
         if let Some(t) = &target {
-            // Les mises à jour automatiques restent limitées, sans solliciter l’utilisateur.
-            let mut previews = if action == Action::PreviewCode {
-                let mut previews = self.gate.previews.lock().map_err(|_| INVALID)?;
-                if previews.epoch != stamp.epoch {
-                    *previews = Previews {
-                        epoch: stamp.epoch,
-                        ..Default::default()
-                    };
-                }
-                if previews.count >= 6
-                    || previews
-                        .reference
-                        .as_ref()
-                        .is_some_and(|id| id != &t.reference)
-                {
-                    return Err("Affichage sur demande uniquement.".into());
-                }
-                Some(previews)
-            } else {
-                None
-            };
             selected(&store, t, |entry| {
                 let absent = match action {
                     Action::Password | Action::CopyPassword(_) | Action::Share(..) => {
@@ -182,12 +154,6 @@ impl AppState {
                 Ok(())
             })?;
             stamp.check(self, &store)?;
-            if let Some(ref mut previews) = previews {
-                previews
-                    .reference
-                    .get_or_insert_with(|| t.reference.clone());
-                previews.count += 1;
-            }
         }
         Ok(Permit {
             gate: self.gate.clone(),
@@ -208,7 +174,10 @@ impl AppState {
         let state = self.clone();
         let window = window.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            if !window.is_visible().unwrap_or(false) {
+            if !window.is_visible().unwrap_or(false)
+                || (matches!(action, Action::PreviewCode | Action::PreviewCodes(_))
+                    && window.is_minimized().unwrap_or(true))
+            {
                 return Err(INVALID.into());
             }
             state.issue(stamp, action, target)
@@ -222,8 +191,13 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::{PasswordEntry, SessionReply};
+    use std::sync::Mutex;
 
     fn fixture() -> (tempfile::TempDir, AppState, Target, Target) {
+        fixture_with_second_seed("")
+    }
+
+    fn fixture_with_second_seed(seed: &str) -> (tempfile::TempDir, AppState, Target, Target) {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path();
         let mut store = PasswordStore::new(p.join("vault"), p.join("key"), p.join("auth"));
@@ -236,7 +210,7 @@ mod tests {
                 "note fictive",
                 "JBSWY3DPEHPK3PXP",
             ),
-            ("second", "", ""),
+            ("second", "", seed),
         ] {
             store
                 .add_password(
@@ -475,14 +449,66 @@ mod tests {
     }
 
     #[test]
-    fn only_automatic_previews_have_a_budget() {
-        let (_dir, state, a, _) = fixture();
-        let request = |op| state.issue(state.stamp().unwrap(), op, Some(a.clone()));
-        for _ in 0..6 {
-            assert!(request(Action::PreviewCode).is_ok());
+    fn visible_codes_bind_each_position_and_reject_a_late_reply() {
+        let (_dir, state, a, b) = fixture_with_second_seed("GEZDGNBVGY3TQOJQ");
+        let mut stale = a.clone();
+        stale.index = b.index;
+        let targets = vec![a.clone(), stale, b.clone()];
+        let issue = || {
+            state
+                .issue(
+                    state.stamp().unwrap(),
+                    Action::PreviewCodes(targets.clone()),
+                    None,
+                )
+                .unwrap()
+        };
+        assert!(crate::visible_codes(&state, issue(), &[b.clone(), a.clone()]).is_err());
+        let reply = crate::visible_codes(&state, issue(), &targets).unwrap();
+        let codes = &reply.value;
+        assert_eq!(codes.len(), 3);
+        assert!(codes[1].is_none());
+        let first = codes[0].as_ref().unwrap();
+        let last = codes[2].as_ref().unwrap();
+        assert_eq!(first.expires_at, last.expires_at);
+        for (code, seed) in [(first, "JBSWY3DPEHPK3PXP"), (last, "GEZDGNBVGY3TQOJQ")] {
+            assert!(code.code == crate::totp_at(seed, code.expires_at - 1).unwrap().code);
         }
-        assert!(request(Action::PreviewCode).is_err());
-        assert!(request(Action::Code).is_ok());
-        assert!(request(Action::CopyCode(30_000)).is_ok());
+        let pending = issue();
+        state.store.lock().unwrap().lock();
+        assert!(serde_json::to_string(&reply).is_err());
+        assert!(crate::visible_codes(&state, pending, &targets).is_err());
+    }
+
+    #[test]
+    fn automatic_codes_refresh_across_entries_until_lock() {
+        let (_dir, state, a, b) = fixture_with_second_seed("GEZDGNBVGY3TQOJQ");
+        let request = |entry: &Target| {
+            state.issue(
+                state.stamp().unwrap(),
+                Action::PreviewCode,
+                Some(entry.clone()),
+            )
+        };
+        for _ in 0..8 {
+            for entry in [&a, &b] {
+                let mut permit = request(entry).unwrap();
+                let store = state.store.lock().unwrap();
+                permit
+                    .consume(&state, &store, &Action::PreviewCode, Some(entry))
+                    .unwrap();
+            }
+        }
+        let mut pending = request(&a).unwrap();
+        state.store.lock().unwrap().lock();
+        assert!(request(&b).is_err());
+        assert!(pending
+            .consume(
+                &state,
+                &state.store.lock().unwrap(),
+                &Action::PreviewCode,
+                Some(&a)
+            )
+            .is_err());
     }
 }

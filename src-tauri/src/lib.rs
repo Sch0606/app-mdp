@@ -2206,6 +2206,50 @@ async fn generer_totp(
     .await
 }
 
+// Les lignes visibles partagent une seule ouverture du coffre. Une référence
+// périmée ou une clé absente ne prive pas les autres lignes de leur code.
+fn visible_codes(
+    state: &AppState,
+    mut permit: authorization::Permit,
+    targets: &[Target],
+) -> Result<SessionReply<Vec<Option<TotpCode>>>, String> {
+    let store = state.store.lock().map_err(|_| "Coffre indisponible.")?;
+    let stamp = permit.consume(state, &store, &Action::PreviewCodes(targets.to_vec()), None)?;
+    let rows = vault_view::Scoped(store.load().map_err(|e| e.to_string())?);
+    let now = unix_seconds()?;
+    let value = targets
+        .iter()
+        .map(|target| {
+            let entry = vault_view::selected_in(&store, &rows, target).ok()?;
+            totp_at(&entry.totp_secret, now).ok()
+        })
+        .collect();
+    stamp.check(state, &store)?;
+    Ok(SessionReply {
+        state: state.clone(),
+        stamp,
+        value,
+    })
+}
+
+#[tauri::command]
+async fn generer_codes_totp(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    cibles: Vec<Target>,
+) -> Result<SessionReply<Vec<Option<TotpCode>>>, String> {
+    if cibles.is_empty() || cibles.len() > 64 || cibles.iter().any(|t| t.reference.len() != 43) {
+        return Err("Liste d’accès invalide.".into());
+    }
+    let permit = state
+        .authorize(&window, Action::PreviewCodes(cibles.clone()), None)
+        .await?;
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || visible_codes(&state, permit, &cibles))
+        .await
+        .map_err(|_| "Lecture des codes 2FA interrompue.".to_string())?
+}
+
 #[tauri::command]
 async fn copier_totp(
     window: tauri::WebviewWindow,
@@ -2944,6 +2988,7 @@ pub fn run() {
             previsualiser_import,
             importer_selection,
             generer_totp,
+            generer_codes_totp,
             exporter,
             importer,
             autofill_status,

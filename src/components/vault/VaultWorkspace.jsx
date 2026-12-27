@@ -1,5 +1,6 @@
 import { KeyRound, LockKeyhole, Plus, Search, SlidersHorizontal, Star } from '../ui/icons.js'
-import { memo, useCallback, useMemo } from 'react'
+import { memo, Suspense, useCallback, useMemo, useState } from 'react'
+import { createTotpDisplays, TotpContext } from '../../hooks/useTotp.js'
 import { allEntries, filterEntries, tagCounts } from '../../lib/security.js'
 import { EntryList } from './EntryList.jsx'
 import { ActivityList } from './ActivityList.jsx'
@@ -25,6 +26,7 @@ function DetailPlaceholder({ count }) {
 }
 
 export const VaultWorkspace = memo(function VaultWorkspace({ report, state, activityItems, showToolbarLock, detail, editing, onAction }) {
+  const [totpDisplays] = useState(createTotpDisplays)
   const isFavorites = state.view === 'favorites'
   const isTags = state.view === 'tags'
   const global = isFavorites || isTags
@@ -58,7 +60,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, state, acti
   const newEntry = useCallback(() => onAction('new-entry'), [onAction])
   const selectEntry = useCallback((entry) => onAction('select-entry', entry), [onAction])
 
-  return (
+  const workspace = (
     <div className="vault-shell" data-testid="vault-workspace">
       <Sidebar
         categories={state.categories}
@@ -129,7 +131,11 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, state, acti
             </section>
             <aside className="detail-pane" aria-label="Fiche de l’accès" data-open={detail ? 'true' : undefined}>
               <div id="task-slot" className="task-slot" />
-              <div className="detail-body">{detail || <DetailPlaceholder count={isFavorites ? securityEntries.length : indexed.length} />}</div>
+              <div className="detail-body">
+                <Suspense fallback={null}>
+                  {detail || <DetailPlaceholder count={isFavorites ? securityEntries.length : indexed.length} />}
+                </Suspense>
+              </div>
             </aside>
           </div>
         ) : (
@@ -142,4 +148,5 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, state, acti
       </main>
     </div>
   )
+  return <TotpContext.Provider value={totpDisplays}>{workspace}</TotpContext.Provider>
 })

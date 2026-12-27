@@ -56,6 +56,12 @@ export function demoVault(invoke) {
   return async (command, args = {}) => {
     const entry = records.get(args.cible?.reference)
     if (args.cible && !entry) throw new Error('Accès indisponible.')
+    if (command === 'generer_codes_totp') {
+      return Promise.all(args.cibles.map(async cible => {
+        if (!records.has(cible.reference)) return null
+        try { return await invoke('generer_totp', { cible }) } catch { return null }
+      }))
+    }
     if (command === 'annuler_import' || command === 'lock') batch = []
     if (command === 'creer_etiquette') {
       if (tags.has(args.nom)) throw new Error('Cette étiquette existe déjà.')

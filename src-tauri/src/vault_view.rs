@@ -177,14 +177,21 @@ pub fn selected<T>(
         return Err("Référence d’accès invalide.".into());
     }
     let scoped = Scoped(store.load().map_err(|e| e.to_string())?);
-    let entry = scoped
-        .0
+    let entry = selected_in(store, &scoped, target)?;
+    store.require_unlocked().map_err(|e| e.to_string())?;
+    action(entry)
+}
+
+pub fn selected_in<'a>(
+    store: &PasswordStore,
+    scoped: &'a Scoped,
+    target: &Target,
+) -> Result<&'a PasswordEntry, String> {
+    scoped
         .get(&target.categorie)
         .and_then(|v| v.get(target.index))
         .filter(|entry| target.matches(store, entry, &target.reference))
-        .ok_or("Cet accès a changé. Sélectionnez-le de nouveau.")?;
-    store.require_unlocked().map_err(|e| e.to_string())?;
-    action(entry)
+        .ok_or_else(|| "Cet accès a changé. Sélectionnez-le de nouveau.".into())
 }
 
 #[derive(Serialize)]

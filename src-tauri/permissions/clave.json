@@ -67,6 +67,7 @@
           "previsualiser_import",
           "importer_selection",
           "generer_totp",
+          "generer_codes_totp",
           "exporter",
           "importer",
           "autofill_status",

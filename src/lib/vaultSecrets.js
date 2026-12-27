@@ -11,11 +11,19 @@ export function targetOf(entry) {
 }
 
 // Une réponse déjà en vol ne peut plus alimenter l’interface après verrouillage.
-export async function readField(command, entry, explicitCode = false) {
+async function readInSession(command, args) {
   const request = generation
-  const args = { cible: targetOf(entry) }
-  if (command === 'generer_totp' && explicitCode) args.demande = true
   const result = await tauri.invoke(command, args)
   if (request !== generation) throw new Error('Le coffre a été verrouillé.')
   return result
+}
+
+export function readField(command, entry, explicitCode = false) {
+  const args = { cible: targetOf(entry) }
+  if (command === 'generer_totp' && explicitCode) args.demande = true
+  return readInSession(command, args)
+}
+
+export function readTotpPreviews(entries) {
+  return readInSession('generer_codes_totp', { cibles: entries.map(targetOf) })
 }

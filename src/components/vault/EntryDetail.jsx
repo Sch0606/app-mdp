@@ -2,7 +2,8 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useSecretField } from '../../hooks/useSecretField.js'
 import { ArrowLeft, ArrowUpRight, Check, Copy, Edit3, Eye, EyeOff, Link2, NotebookText, Star, Trash2, UserRound } from '../ui/icons.js'
 import { useFlash } from '../../hooks/useFlash.js'
-import { EntryAvatar, TotpCode } from './entryParts.jsx'
+import { EntryAvatar } from './entryParts.jsx'
+import { TotpCode } from './TotpCode.jsx'
 import { TagChip } from './TagChip.jsx'
 
 const dateFormatter = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short' })

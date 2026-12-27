@@ -35,7 +35,7 @@ présence d’un utilisateur. Le risque en session ouverte est détaillé plus b
 | Mot de passe maître et biométrie | Le formulaire exige le mot de passe et la clé du kit à conserver le cas échéant. Le système garde ses propres demandes d’authentification. Les opérations de clés sont sérialisées. |
 | Déverrouiller par biométrie | Clave écarte en amont une session ouverte ou périmée, un délai après des échecs, une fenêtre masquée et un enrôlement explicitement désactivé. |
 | Consulter un mot de passe, des notes privées ou une clé TOTP | Affichage direct de la valeur demandée. Une perte de focus masque la valeur et invalide toute réponse en attente. Rust refuse une référence périmée ou un champ absent. |
-| Code TOTP | Six aperçus automatiques au maximum pour une référence par session. Après épuisement ou pour une autre référence, le bouton d’affichage prend le relais dans la fiche. |
+| Code TOTP | Depuis la 0.4.3, l’interface renouvelle les codes des accès visibles par groupes de 64 au plus, sans quota par session. La liste et la fiche partagent le même code. Rust vérifie la fenêtre principale visible et non réduite, lie l’autorisation à la liste ordonnée des cibles et contrôle chaque référence dans une seule lecture du coffre. Seule l’interface connaît les lignes à l’écran. |
 | Copier un mot de passe ou un code | Copie directe, même en cas de répétition, de changement de fiche ou de minuterie désactivée. Le module natif conserve le suivi de l’effacement. |
 | Appairer ou renouveler le code de liaison | Accès direct depuis les réglages. Le remplacement du code révoque les associations. |
 | Partager | Le panneau existant laisse choisir les champs et la durée. Les lecteurs Node et Worker conservent le clic de révélation qui consomme le lien. |
@@ -56,7 +56,7 @@ Le bouton `#generer` utilise le générateur local de React. La commande IPC
 | --- | --- |
 | État et session | `auth_status`, `biometrie_status`, `setup_master_password`, `unlock`, `deverrouiller_biometrie`, `lock`, `signaler_activite`, `charger` |
 | Gestion des clés | `activer_biometrie`, `desactiver_biometrie`, `changer_mot_de_passe_maitre`, `creer_cle_recuperation`, `confirmer_cle_recuperation`, `annuler_cle_recuperation`, `recuperer_coffre` |
-| Secrets et copies | `consulter_mot_de_passe`, `consulter_notes`, `consulter_cle_totp`, `generer_totp`, `copier_mot_de_passe`, `copier_totp`, `copier_texte` |
+| Secrets et copies | `consulter_mot_de_passe`, `consulter_notes`, `consulter_cle_totp`, `generer_totp`, `generer_codes_totp`, `copier_mot_de_passe`, `copier_totp`, `copier_texte` |
 | Édition et classement | `ajouter`, `modifier`, `supprimer_acces`, `fusionner_doublons`, `ajouter_categorie`, `renommer_categorie`, `supprimer_categorie`, `definir_favori`, `creer_etiquette`, `modifier_etiquette`, `marquer_consulte` |
 | Versions et corbeille | `charger_historique`, `charger_corbeille`, `restaurer_corbeille`, `vider_corbeille`, `supprimer_corbeille`, `restaurer_historique` |
 | Santé et sites | `analyser_coffre`, `verifier_fuites`, `domaines_2fa`, `resoudre_icone_site`, `url_changement_mot_de_passe` |

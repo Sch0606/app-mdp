@@ -74,7 +74,7 @@ class TauriReactAppTest(unittest.TestCase):
         self.assertEqual(popup, {"suggestion_application", "remplir_application", "ignorer_application", "ouvrir_clave_depuis_application"})
         self.assertTrue(main.isdisjoint(popup))
         sensitive = {"copier_code_liaison", "consulter_mot_de_passe", "consulter_notes", "consulter_cle_totp",
-                     "generer_totp", "copier_totp", "copier_mot_de_passe", "copier_texte",
+                     "generer_totp", "generer_codes_totp", "copier_totp", "copier_mot_de_passe", "copier_texte",
                      "analyser_coffre", "charger", "partager_acces", "modifier"}
         self.assertTrue(sensitive <= main)
         for path in Path("src-tauri/capabilities").glob("*.json"):

@@ -49,6 +49,9 @@ test.beforeEach(async ({ page }) => {
       }
       if (command === 'plugin:updater|download_and_install') return undefined
       if (command === 'biometrie_status') return { isAvailable: false, isEnabled: false, biometryType: 'None', error: null }
+      if (command === 'charger' && window.__manyCodes) {
+        return { Perso: Array.from({ length: 40 }, (_, i) => ({ ...vault.Perso[0], plateforme: `Compte ${i}` })) }
+      }
       if (command === 'charger') return structuredClone(vault)
       if (command === 'autofill_status') return structuredClone(autofill)
       if (command === 'set_autofill_enabled') {
@@ -81,6 +84,9 @@ test.beforeEach(async ({ page }) => {
       }
       if (command === 'restaurer_historique' || command === 'restaurer_corbeille') return structuredClone(vault)
       if (command === 'generer_totp' && window.__manualCode && !args.demande) throw new Error('Sur demande')
+      if (command === 'generer_totp' && window.__manyCodes) {
+        return { code: String(100000 + args.cible.index), expires_at: Math.floor(Date.now() / 1000) + 30 }
+      }
       if (command === 'generer_totp') return { code: '123456', remaining: 22 }
       if (command === 'domaines_2fa') return ['github.com', 'google.com']
       if (command === 'resoudre_icone_site') {
@@ -388,10 +394,125 @@ test('verrouille le coffre apres une reprise de veille', async ({ page }) => {
 })
 
 test('copie un code TOTP depuis la ligne d accès', async ({ page }) => {
+  // Le décompte est calé sur les secondes réelles, même si le rendu prend du temps.
+  await page.clock.setFixedTime(new Date('2026-01-01T12:00:08Z'))
+  await page.reload()
   await expect(page.getByText('123 456')).toBeVisible()
   await expect(page.getByText('22 s')).toBeVisible()
   await page.getByRole('button', { name: 'Copier le code temporaire de Google' }).click()
   await expect.poll(() => page.evaluate(() => window.__copied)).toBe('123456')
+})
+
+test('les codes 2FA se chargent automatiquement selon les lignes visibles', async ({ page }) => {
+  await page.addInitScript(() => { window.__manyCodes = true })
+  await page.reload()
+  const rows = page.locator('.entry-row')
+  const first = rows.first().locator('.entry-totp-pill')
+  await expect(first).toHaveText('100 000')
+  await expect(rows.nth(1).locator('.entry-totp-pill')).toHaveText('100 001')
+  const read = () => page.evaluate(() => window.__calls.filter(c => c.command === 'generer_totp').map(c => c.args))
+  expect((await read()).some(args => args.cible.index === 39)).toBe(false)
+  await rows.last().scrollIntoViewIfNeeded()
+  await expect(rows.last().locator('.entry-totp-pill')).toHaveText('100 039')
+  await expect(first).toHaveCount(0)
+  expect((await read()).some(args => args.demande)).toBe(false)
+})
+
+test('la taille du code 2FA reste stable au défilement et pendant le renouvellement', async ({ page }) => {
+  await page.clock.install()
+  await page.addInitScript(() => { window.__manyCodes = true })
+  await page.reload()
+  const rows = page.locator('.entry-row')
+  await expect(rows.first().locator('.entry-totp-pill')).toHaveText('100 000')
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    window.batches = []
+    core.invoke = async (command, args) => {
+      if (command !== 'generer_codes_totp') return invoke(command, args)
+      const targets = args.cibles
+      window.batches.push(targets.map(t => t.index))
+      if (targets.some(t => t.index === 39)) {
+        await new Promise(resolve => { window.finishRead = resolve })
+      }
+      return targets.map(t => ({
+        code: String((window.renew ? 200000 : 100000) + t.index),
+        expires_at: Math.floor(Date.now() / 1000) + 30,
+      }))
+    }
+  })
+  const button = rows.last().locator('.totp-value')
+  const dimensions = () => button.evaluate(el => {
+    const digits = el.querySelector('span')
+    return [el.offsetWidth, el.offsetHeight, digits.offsetWidth, getComputedStyle(digits).fontSize]
+  })
+  await rows.last().scrollIntoViewIfNeeded()
+  await expect.poll(() => page.evaluate(() => !!window.finishRead)).toBe(true)
+  const loading = await dimensions()
+  await page.evaluate(() => { window.finishRead(); window.finishRead = null })
+  await expect(button).toContainText('100 039')
+  const ready = await dimensions()
+  expect(loading).toEqual(ready)
+  await page.evaluate(() => { window.renew = true; window.batches = [] })
+  await page.clock.runFor(30_000)
+  await expect.poll(() => page.evaluate(() => !!window.finishRead)).toBe(true)
+  await expect(button).not.toContainText('100 039')
+  expect(await dimensions()).toEqual(ready)
+  const batches = await page.evaluate(() => window.batches)
+  expect(batches).toHaveLength(1)
+  expect(batches[0]).toContain(38)
+  expect(batches[0]).toContain(39)
+  await page.evaluate(() => window.finishRead())
+  await expect(button).toContainText('200 039')
+  expect(await dimensions()).toEqual(ready)
+})
+
+test('la ligne et la fiche partagent le code 2FA et le renouvellent ensemble', async ({ page }) => {
+  await page.clock.install()
+  await page.reload()
+  const codes = page.locator('.entry-totp-pill')
+  const requests = () => page.evaluate(() => window.__calls.filter(c => c.command === 'generer_totp').length)
+  await expect(codes).toHaveText(['123 456'])
+  await page.getByRole('button', { name: 'Afficher Google', exact: true }).press('Enter')
+  await expect(codes).toHaveText(['123 456', '123 456'])
+  expect(await requests()).toBe(1)
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = async (command, args) => {
+      const result = await invoke(command, args)
+      return command === 'generer_codes_totp' ? [{ ...result[0], code: '007890' }] : result
+    }
+  })
+  await page.clock.runFor(22_000)
+  await expect(codes).toHaveText(['007 890', '007 890'])
+  expect(await requests()).toBe(2)
+})
+
+test('au retour dans Clave, un nouveau code remplace la réponse reçue en retard', async ({ page }) => {
+  const codes = page.locator('.entry-totp-pill')
+  await expect(codes).toHaveText('123 456')
+  await page.evaluate(() => {
+    window.setHidden = hidden => {
+      Object.defineProperty(document, 'hidden', { value: hidden, configurable: true })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = (command, args) => {
+      if (command !== 'generer_codes_totp') return invoke(command, args)
+      if (window.releaseCode) return Promise.resolve([{ code: '098765', remaining: 20 }])
+      return new Promise(resolve => { window.releaseCode = () => resolve([{ code: '999999', remaining: 10 }]) })
+    }
+    window.setHidden(true)
+  })
+  await expect(codes).toHaveCount(0)
+  await page.evaluate(() => window.setHidden(false))
+  await expect.poll(() => page.evaluate(() => !!window.releaseCode)).toBe(true)
+  await page.evaluate(() => { window.setHidden(true); window.setHidden(false) })
+  await expect(codes).toHaveText('098 765')
+  await page.evaluate(() => window.releaseCode())
+  await expect(codes).toHaveText('098 765')
 })
 
 test('configure la longueur et les caracteres du generateur', async ({ page }) => {
@@ -741,6 +862,28 @@ test('un aperçu 2FA refusé attend une demande explicite sans relancer de dialo
   expect(await requests()).toHaveLength(1)
 })
 
+test('un échec de Voir 2FA permet de réessayer depuis la fiche ou la liste', async ({ page }) => {
+  await page.addInitScript(() => { window.__manualCode = true })
+  await page.reload()
+  await page.getByRole('button', { name: 'Afficher Google', exact: true }).press('Enter')
+  const show = page.getByRole('button', { name: 'Afficher le code temporaire de Google' })
+  await expect(show).toHaveCount(2)
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    core.invoke = async (command, args) => {
+      if (command === 'generer_totp' && args.demande) {
+        core.invoke = invoke
+        throw 'Lecture impossible.'
+      }
+      return invoke(command, args)
+    }
+  })
+  await show.last().click()
+  await page.getByRole('button', { name: 'Réessayer d’afficher le code temporaire de Google' }).first().click()
+  await expect(page.locator('.entry-totp-pill')).toHaveText(['123 456', '123 456'])
+})
+
 test('la perte de focus annule aussi une révélation en cours', async ({ page }) => {
   await page.getByRole('button', { name: 'Afficher Google' }).press('Enter')
   await page.evaluate(() => {
@@ -882,13 +1025,37 @@ test('quitter la fiche détruit le brouillon et les notes privées', async ({ pa
   for (const id of ['mdp', 'entry-notes', 'entry-totp']) await expect(page.locator('#' + id)).toHaveValue('')
 })
 
+test('si le code 2FA expire pendant la lecture, Clave demande la période suivante', async ({ page }) => {
+  await page.clock.install()
+  await page.reload()
+  await expect(page.locator('.entry-totp-pill')).toHaveText('123 456')
+  await page.evaluate(() => {
+    const core = window.__TAURI__.core
+    const invoke = core.invoke
+    window.reads = 0
+    core.invoke = async (command, args) => {
+      if (command !== 'generer_codes_totp') return invoke(command, args)
+      window.reads++
+      const now = Math.floor(Date.now() / 1000)
+      if (window.reads === 1) {
+        await new Promise(resolve => setTimeout(resolve, 1300))
+        return [{ code: '999999', expires_at: now + 1 }]
+      }
+      return [{ code: '098765', expires_at: now + 29 }]
+    }
+  })
+  await page.clock.runFor(24_000)
+  await expect(page.locator('.entry-totp-pill')).toHaveText('098 765')
+  expect(await page.evaluate(() => window.reads)).toBe(2)
+})
+
 test('la réponse 2FA expirée ne réaffiche pas le code', async ({ page }) => {
   await page.addInitScript(() => {
     window.addEventListener('DOMContentLoaded', () => {
       const core = window.__TAURI__.core
       const invoke = core.invoke
-      core.invoke = (name, args) => name === 'generer_totp'
-        ? Promise.resolve({ code: '999999', remaining: 30, expires_at: 1 })
+      core.invoke = (name, args) => name === 'generer_codes_totp'
+        ? Promise.resolve([{ code: '999999', remaining: 30, expires_at: 1 }])
         : invoke(name, args)
     })
   })
