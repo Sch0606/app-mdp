@@ -143,6 +143,17 @@ une version maison : adaptez-le.
   une nouvelle commande Rust appelée par l'interface doit y être ajoutée.
 - Une correction de bogue s'accompagne d'un test qui échouait avant.
 
+## Notes de version
+
+- À chaque mise à jour, comparer les changements avec la dernière version publiée
+  et rédiger les nouveautés en français dans `docs/releases/<version>.md`.
+  Décrire les changements visibles, les corrections et les actions utiles à l’utilisateur.
+- Lors d’une publication demandée, reprendre ce texte dans la description de la
+  release GitHub dès sa création (`gh release create --notes-file …`). Clave l’embarque
+  pour l’afficher au premier déverrouillage après la mise à jour et dans Paramètres › À propos.
+- Vérifier que les notes correspondent à la version publiée et que `latest.json`
+  contient les mises à jour signées de Windows et macOS.
+
 ## Git
 
 - Messages de commit en français, au format `type(portée): résumé`
