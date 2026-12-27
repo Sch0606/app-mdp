@@ -1,6 +1,6 @@
 // @deno-types="npm:@types/pg@8.15.5"
-import pg from 'npm:pg@8.16.3'
-import { ml_kem768 } from 'npm:@noble/post-quantum@0.5.4/ml-kem.js'
+import pg from 'pg'
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js'
 import { authentication, beginVerification, gateway, openClient } from './gateway.js'
 import { check } from './protocol.js'
 

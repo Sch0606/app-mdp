@@ -1,0 +1,7 @@
+{
+  "nodeModulesDir": "none",
+  "imports": {
+    "pg": "npm:pg@8.16.3",
+    "@noble/post-quantum/ml-kem.js": "npm:@noble/post-quantum@0.5.4/ml-kem.js"
+  }
+}
