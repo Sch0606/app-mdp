@@ -654,14 +654,6 @@ async fn annuler_verification_cloud(
 }
 
 #[tauri::command]
-async fn memoriser_session_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-) -> cloud::Reply {
-    state.execute(window.label(), cloud::Action::Remember).await
-}
-
-#[tauri::command]
 async fn deconnecter_cloud(
     window: tauri::WebviewWindow,
     state: State<'_, cloud::Cloud>,
@@ -2943,7 +2935,6 @@ pub fn run() {
             activer_appareil_cloud,
             retirer_appareil_cloud,
             annuler_verification_cloud,
-            memoriser_session_cloud,
             deconnecter_cloud,
             biometrie_status,
             activer_biometrie,

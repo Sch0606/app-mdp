@@ -203,10 +203,7 @@ fn no_replay_or_password_change_before_totp_and_a_new_challenge_per_try() {
         action(&mut auth, &mut client, Security::List),
         Err(Error::StepExpired)
     );
-    assert_eq!(
-        auth.handle(&mut client, Action::Remember),
-        Ok(Status::Deconnecte)
-    );
+    assert_eq!(auth.status(), Status::Deconnecte);
     assert_eq!(
         action(
             &mut auth,
@@ -276,10 +273,8 @@ fn isolated_recovery_changes_only_cloud_password_revokes_globally_and_requires_f
     verified(&mut auth, &mut client);
     assert!(auth.session.is_none());
     auth.refresh_if_due(&mut client);
-    assert_eq!(
-        auth.handle(&mut client, Action::Remember),
-        Ok(Status::Deconnecte)
-    );
+    assert_eq!(auth.status(), Status::Deconnecte);
+    assert!(profile.keychain.lock().unwrap().bytes.is_none());
     assert_eq!(
         action(&mut auth, &mut client, Security::Totp(B.into(), code())),
         Err(Error::StepExpired)
@@ -331,11 +326,13 @@ fn isolated_recovery_changes_only_cloud_password_revokes_globally_and_requires_f
         Ok(Status::TotpConnexion(_))
     ));
     assert!(auth.session.is_none());
+    assert!(profile.keychain.lock().unwrap().bytes.is_none());
     assert_eq!(client.calls[8].1["password"], client.calls[6].1["password"]);
     assert_eq!(
         action(&mut auth, &mut client, Security::Totp(A.into(), code())),
-        Ok(Status::Connecte)
+        Ok(Status::ConnectePersistant)
     );
+    assert_eq!(profile.start().status(), Status::EnAttente);
     assert_eq!(
         action(&mut auth, &mut client, Security::Password(password())),
         Err(Error::StepExpired)

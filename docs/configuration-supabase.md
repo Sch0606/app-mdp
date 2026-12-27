@@ -54,9 +54,9 @@ L’application installée utilise la valeur compilée si aucune variable de pro
 
 Pour renouveler la clé, vérifier la nouvelle valeur sur le même projet, mettre à jour le fichier local et la variable GitHub, puis reconstruire et distribuer les applications avant de retirer l’ancienne valeur. Une modification dans GitHub ne change pas les binaires déjà installés. Aucun déploiement n’est déclenché par le seul enregistrement de la variable.
 
-### Reprise facultative sur le poste
+### Reprise automatique sur le poste
 
-Après connexion, choisir **Rester connecté sur cet appareil**, puis quitter complètement Clave. Relancer avec la même configuration publique et le même profil système. Clave tente le renouvellement dans Rust. Sans ce choix, quitter impose une nouvelle connexion. Chaque profil doit disposer de son propre Gestionnaire d’identifiants, trousseau de protection des données ou service Secret Service. Aucun secret serveur à configurer. [Détails et limites](securite-cloud.md#persistance-native-facultative).
+Après connexion, quitter complètement Clave. Relancer avec la même configuration publique et le même profil système. Clave tente le renouvellement dans Rust et laisse le coffre fermé. Chaque profil doit disposer de son propre Gestionnaire d’identifiants, trousseau de protection des données ou service Secret Service. Si la session est temporaire, il faudra se reconnecter au prochain lancement. Aucun secret serveur à configurer. [Détails et limites](securite-cloud.md#persistance-native-automatique).
 
 Sans clé publiable utilisable, le module Auth reste désactivé et ne supprime pas une session antérieure du trousseau. Relancer avec la configuration du même projet pour accéder à la déconnexion. Une panne réseau avec la configuration présente permet toujours de demander la déconnexion locale. En cas d’alerte sur le nettoyage, rétablir les droits du profil et l’accès au trousseau, puis réessayer. Ne pas supprimer manuellement le marqueur pour simuler une déconnexion.
 

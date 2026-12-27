@@ -93,14 +93,14 @@ fn windows_ipc() {
         .manage(cloud::Cloud::unconfigured())
         .manage(locks)
         .manage(desktop_autofill::DesktopAutofill::default())
-        .invoke_handler(tauri::generate_handler![auth_status,statut_cloud,memoriser_session_cloud,charger,consulter_mot_de_passe,exporter,lock,suggestion_application,importer_selection,previsualiser_import,importer,annuler_cle_recuperation,confirmer_cle_recuperation,changer_mot_de_passe_maitre,verifier_fuites,definir_verrouillage_systeme])
+        .invoke_handler(tauri::generate_handler![auth_status,statut_cloud,deconnecter_cloud,charger,consulter_mot_de_passe,exporter,lock,suggestion_application,importer_selection,previsualiser_import,importer,annuler_cle_recuperation,confirmer_cle_recuperation,changer_mot_de_passe_maitre,verifier_fuites,definir_verrouillage_systeme])
         .setup(move |app| {
             for (label, checks) in [
                 ("desktop-autofill", r#"
                   await invoke('suggestion_application')
                   await denied('auth_status')
                   await denied('statut_cloud')
-                  await denied('memoriser_session_cloud')
+                  await denied('deconnecter_cloud')
                   await denied('charger')
                   await denied('verifier_fuites',{mode:'cache'})
                   await denied('definir_verrouillage_systeme',{onSessionLock:true,onSleep:true})
@@ -114,7 +114,7 @@ fn windows_ipc() {
                 ("main", r#"
                   if (!(await invoke('auth_status')).unlocked) throw Error()
                   if (await invoke('statut_cloud') !== 'non_configure') throw Error()
-                  if (await invoke('memoriser_session_cloud') !== 'non_configure') throw Error()
+                  if (await invoke('deconnecter_cloud') !== 'non_configure') throw Error()
                   const view = await invoke('charger')
                   stage = 'snapshot'
                   if (Object.keys(view).sort().join() !== 'categories,tagColors,tags'

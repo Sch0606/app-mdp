@@ -17,12 +17,11 @@ const sessions = {
 }
 const connected = (status) => Object.hasOwn(sessions, status)
 const syncNotices = {
-  chargement: 'Vérification de la synchronisation…',
-  pret: 'Synchronisation à configurer',
-  actif: 'Synchronisation activée',
   suspendu: 'Synchronisation en pause. Vous pouvez la reprendre dans Paramètres › Sauvegarde.',
-  reconnexion_requise: 'Pour synchroniser, déconnectez-vous puis reconnectez-vous avec votre mot de passe Cloud et le code de votre application.',
-  facteur_requis: 'Une application d’authentification est requise pour récupérer votre compte et synchroniser le coffre. Ajoutez-la dans Sécurité du compte.',
+  reconnexion_requise: 'Reconnectez-vous avec votre mot de passe Cloud et le code de votre application.',
+  facteur_requis: 'Une application d’authentification est requise pour récupérer votre compte. Ajoutez-la dans Sécurité du compte.',
+  indisponible: 'Synchronisation indisponible sur cet ordinateur.',
+  non_configure: 'Synchronisation indisponible sur cet ordinateur.',
 }
 
 export function CloudAccount({ onBack }) {
@@ -40,9 +39,8 @@ export function CloudAccount({ onBack }) {
   const waiting = resendSeconds > 0
   const verifying = status === 'confirmation'
   const signedIn = connected(status)
-  const canRemember = status === 'connecte' || status === 'connecte_a_renforcer' || status === 'connecte_temporaire'
-  const active = canRemember || status === 'connecte_persistant'
-  const syncNotice = active && (sync === 'pret' || sync === 'actif') ? syncNotices[sync] : ''
+  const active = signedIn && status.startsWith('connecte')
+  const ready = active && (sync === 'pret' || sync === 'actif')
 
   useEffect(() => {
     setSync('chargement')
@@ -57,8 +55,8 @@ export function CloudAccount({ onBack }) {
   // Après une connexion réussie, revenir directement au mot de passe maître.
   // Une visite ultérieure du compte laisse les réglages accessibles.
   useEffect(() => {
-    if (justSignedIn && syncNotice) onBack(syncNotice)
-  }, [justSignedIn, syncNotice, onBack])
+    if (justSignedIn && ready && status === 'connecte_persistant') onBack(true)
+  }, [justSignedIn, ready, status, onBack])
 
   // Le serveur reste responsable des quotas, même si la fenêtre est fermée.
   useEffect(() => {
@@ -92,7 +90,7 @@ export function CloudAccount({ onBack }) {
   function leave() {
     // L’accès hors ligne ne doit jamais attendre la réponse du serveur.
     if (verification || security || busy) tauri.invoke('annuler_verification_cloud').catch(() => {})
-    onBack(syncNotice)
+    onBack(ready)
   }
 
   function finishVerification(next) {
@@ -228,16 +226,13 @@ export function CloudAccount({ onBack }) {
           <div className="auth-form">
             {active && (
               <div className="cloud-security">
-                <p className="cloud-notice" role="status">
-                  {syncNotices[sync] || 'Synchronisation indisponible sur cet ordinateur.'}
-                </p>
+                {syncNotices[sync] && <p className="cloud-notice" role="status">{syncNotices[sync]}</p>}
                 <button type="button" className="secondary-button" disabled={busy} onClick={() => setSecurity(true)}>
                   <ShieldCheck size={16} aria-hidden="true" /> Sécurité du compte
                 </button>
               </div>
             )}
             <button type="button" className="primary-button" onClick={leave}>Revenir au coffre</button>
-            {canRemember && <button type="button" className="secondary-button" disabled={busy} onClick={() => run('memoriser_session_cloud')}>Rester connecté sur cet appareil</button>}
             <button type="button" className="text-button auth-link" disabled={busy} onClick={() => run('deconnecter_cloud')}>Se déconnecter sur cet appareil</button>
             {error && <p className="auth-error" role="alert">{error}</p>}
           </div>
@@ -249,7 +244,7 @@ export function CloudAccount({ onBack }) {
             <h1>{verifying ? 'Confirmer votre adresse' : signup ? 'Créer un compte' : 'Se connecter'}</h1>
             <span>{verifying ? `Si votre adresse reste à confirmer, saisissez le dernier code reçu à ${email.trim()}. Sinon, choisissez « J’ai déjà un compte ».`
               : signup ? 'Choisissez au moins 12 caractères. Utilisez un mot de passe différent de votre mot de passe maître.'
-                : 'Utilisez votre mot de passe Cloud. Votre mot de passe maître sert uniquement à ouvrir le coffre local.'}</span>
+                : 'Votre compte restera connecté sur cet appareil. Vous déverrouillerez le coffre séparément.'}</span>
           </div>
           <form key={verifying ? 'verify' : signup ? 'signup' : 'login'} className="auth-form" onSubmit={submit} noValidate={verifying} autoComplete="off">
             {verifying ? (

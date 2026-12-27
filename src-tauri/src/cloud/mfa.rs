@@ -394,8 +394,7 @@ impl Auth {
             Ok(Status::NouveauMotDePasse)
         } else {
             self.flow = None;
-            self.session = Some(next);
-            Ok(self.status())
+            Ok(self.complete_login(next))
         }
     }
 

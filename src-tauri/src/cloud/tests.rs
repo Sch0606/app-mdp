@@ -113,7 +113,8 @@ fn login_preserves_existing_credentials_without_the_new_signup_limits() {
 
 #[test]
 fn password_warning_does_not_block_legacy_login_or_leak_details() {
-    let mut auth = Auth::default();
+    let profile = Profile::new();
+    let mut auth = profile.start();
     let mut client = Fake::default();
     let mut session = tokens(1);
     session["weak_password"] = json!({"message":"confidentiel","reasons":["length"]});
@@ -127,6 +128,7 @@ fn password_warning_does_not_block_legacy_login_or_leak_details() {
         serde_json::to_string(&auth.status()).unwrap(),
         r#""connecte_a_renforcer""#
     );
+    assert_eq!(profile.start().status(), Status::EnAttente);
     assert_eq!(client.calls.len(), 1);
 }
 
@@ -265,10 +267,7 @@ fn failed_signup_resend_and_verification_do_not_retry_or_save_a_session() {
             auth.refresh_if_due(&mut client);
             assert_eq!(client.calls.len(), before + 1);
             assert_eq!(client.calls[before].0, endpoint);
-            assert_eq!(
-                auth.handle(&mut client, Action::Remember),
-                Ok(Status::Deconnecte)
-            );
+            assert_eq!(auth.status(), Status::Deconnecte);
             assert!(profile.keychain.lock().unwrap().bytes.is_none());
             assert_eq!(profile.start().status(), Status::Deconnecte);
         }
@@ -276,7 +275,7 @@ fn failed_signup_resend_and_verification_do_not_retry_or_save_a_session() {
 }
 
 #[test]
-fn verification_requires_a_complete_confirmed_session_and_explicit_persistence() {
+fn verification_only_saves_a_complete_confirmed_session() {
     let profile = Profile::new();
     let mut auth = profile.start();
     let mut client = Fake::default();
@@ -294,12 +293,16 @@ fn verification_requires_a_complete_confirmed_session_and_explicit_persistence()
             Err(Error::InvalidResponse)
         );
         assert_eq!(auth.status(), Status::Deconnecte);
+        assert!(profile.keychain.lock().unwrap().bytes.is_none());
     }
     client.responses.push_back(Ok(tokens(2)));
-    assert_eq!(auth.handle(&mut client, verify()), Ok(Status::Connecte));
+    assert_eq!(
+        auth.handle(&mut client, verify()),
+        Ok(Status::ConnectePersistant)
+    );
     drop(auth);
-    assert!(profile.keychain.lock().unwrap().bytes.is_none());
-    assert_eq!(profile.start().status(), Status::Deconnecte);
+    let (record, _) = profile.start().restoring.unwrap();
+    assert!(record.refresh == "refresh-2");
 }
 
 #[test]
@@ -497,15 +500,26 @@ impl Profile {
         client.responses.push_back(Ok(tokens(1)));
         assert_eq!(
             auth.handle(&mut client, Action::SignIn(EMAIL.into(), password())),
-            Ok(Status::Connecte)
-        );
-        assert!(profile.keychain.lock().unwrap().bytes.is_none());
-        assert_eq!(
-            auth.handle(&mut client, Action::Remember),
             Ok(Status::ConnectePersistant)
         );
         (profile, auth, client)
     }
+}
+
+#[test]
+fn unavailable_keychain_keeps_login_temporary() {
+    let profile = Profile::new();
+    let mut auth = profile.start();
+    profile.keychain.lock().unwrap().fail_write = true;
+    let mut client = Fake::default();
+    client.responses.push_back(Ok(tokens(1)));
+    assert_eq!(
+        auth.handle(&mut client, Action::SignIn(EMAIL.into(), password())),
+        Ok(Status::ConnecteTemporaire)
+    );
+    assert!(auth.session.is_some());
+    assert!(profile.keychain.lock().unwrap().bytes.is_none());
+    assert_eq!(profile.start().status(), Status::Deconnecte);
 }
 
 #[test]

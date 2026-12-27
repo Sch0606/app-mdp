@@ -25,7 +25,6 @@ pub(crate) enum Action {
     SignIn(String, Zeroizing<String>),
     Verify(String, Zeroizing<String>),
     Resend(String),
-    Remember,
     SignOut,
     Security(Security),
 }
@@ -343,6 +342,16 @@ impl Auth {
         self.forget();
     }
 
+    // Uniquement après confirmation du compte et, s’il existe, du second facteur.
+    // Les sessions intermédiaires de récupération restent dans flow.
+    fn complete_login(&mut self, session: Session) -> Status {
+        self.session = Some(session);
+        if self.storage.is_some() {
+            self.remember();
+        }
+        self.status()
+    }
+
     fn remember(&mut self) {
         let Some(current) = &self.session else { return };
         self.persistence = Persistence::Failed;
@@ -368,9 +377,9 @@ impl Auth {
         }
         match &self.session {
             Some(s) if s.pending => Status::EnAttente,
-            Some(_) if self.persistence == Persistence::Saved => Status::ConnectePersistant,
             Some(_) if self.persistence == Persistence::Failed => Status::ConnecteTemporaire,
             Some(s) if s.tokens.weak_password.is_some() => Status::ConnecteARenforcer,
+            Some(_) if self.persistence == Persistence::Saved => Status::ConnectePersistant,
             Some(_) => Status::Connecte,
             None if self.expired => Status::Expire,
             None => Status::Deconnecte,
@@ -446,14 +455,6 @@ impl Auth {
                 )));
             }
             Action::Security(action) => return self.security(client, action),
-            Action::Remember => {
-                if self.session.as_ref().is_some_and(|s| !s.pending)
-                    && self.persistence != Persistence::Saved
-                {
-                    self.remember();
-                }
-                return Ok(self.status());
-            }
             _ if self.session.is_some() => return Ok(self.status()),
             _ if self.flow.is_some() => return Err(Error::StepExpired),
             Action::SignUp(email, password) | Action::SignIn(email, password) => {
@@ -533,8 +534,7 @@ impl Auth {
                 if session.tokens.user.protected() {
                     return self.begin_login(client, session);
                 }
-                self.session = Some(session);
-                Ok(self.status())
+                Ok(self.complete_login(session))
             }
         }
     }

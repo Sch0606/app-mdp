@@ -36,7 +36,7 @@ Fenêtre main
 
 Le bouton **Compte Cloud** est disponible à la création comme au déverrouillage. Les champs locaux sont effacés en changeant d’écran. Le formulaire de compte n’obtient ni état du coffre, ni fonction d’ouverture. Il ne rend à React qu’un état ou une erreur contrôlée. Le mot de passe du compte et le code de confirmation sont saisis dans la WebView puis transmis par IPC. Aucun jeton de session ou secret cryptographique du Cloud ne remonte à React.
 
-Le module `src-tauri/src/cloud/` possède une file bornée et un seul traitement bloquant pour toutes les requêtes. Il ne détient aucun verrou du coffre. Une session reste en mémoire au verrouillage ou quand la fenêtre est masquée. Après **Quitter**, la reprise nécessite l’option explicite, le marqueur local, le trousseau et un renouvellement réussi avec le même compte. Le travail commence après l’initialisation de l’instance unique. L’absence de clé publiable désactive Auth. La lecture du statut est locale.
+Le module `src-tauri/src/cloud/` possède une file bornée et un seul traitement bloquant pour toutes les requêtes. Il ne détient aucun verrou du coffre. Une session reste en mémoire au verrouillage ou quand la fenêtre est masquée. À la fin de la connexion, Rust sauvegarde automatiquement le jeton de renouvellement avec son contexte dans le trousseau. Après **Quitter**, la reprise nécessite le marqueur local, le trousseau et un renouvellement réussi avec le même compte. Le travail commence après l’initialisation de l’instance unique. L’absence de clé publiable désactive Auth. La lecture du statut est locale.
 
 | Commande | Opération Supabase Auth |
 | --- | --- |
@@ -45,7 +45,6 @@ Le module `src-tauri/src/cloud/` possède une file bornée et un seul traitement
 | `confirmer_email_cloud` | POST `/verify`, type `signup`, adresse et code |
 | `renvoyer_code_cloud` | POST `/resend`, type `signup` |
 | `connecter_cloud` | POST `/token?grant_type=password` |
-| `memoriser_session_cloud` | Action locale sans argument. Vérifier la sauvegarde du seul jeton de renouvellement avec son contexte. |
 | Renouvellement interne | POST `/token?grant_type=refresh_token`, remplacement des deux jetons |
 | `deconnecter_cloud` | Bloquer la reprise, effacer l’entrée native et tenter POST `/logout?scope=local` si un jeton d’accès reste disponible. Signaler toute impossibilité. |
 

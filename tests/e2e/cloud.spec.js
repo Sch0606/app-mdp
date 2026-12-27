@@ -12,6 +12,7 @@ async function start(page, { dark = true, configured = true, offline = false, en
   await page.addInitScript(({ dark, configured, offline, enabled, initial, available, expectedPassword, weak }) => {
     localStorage.setItem('clave-dark-mode', String(dark))
     let cloud = enabled ? initial : 'non_configure'
+    const connected = available ? 'connecte_persistant' : 'connecte_temporaire'
     // Horloge et politique de test locales. Le quota réel reste côté Supabase.
     const accounts = new Map()
     const limited = 'Trop de tentatives. Patientez avant de réessayer.'
@@ -35,11 +36,11 @@ async function start(page, { dark = true, configured = true, offline = false, en
           ? window.syncStatus || 'facteur_requis' : cloud
         case 'gerer_ordinateurs_cloud': {
           window.operations.push(args.operation)
-          return { coffre: window.outcomes.shift() }
+          if (args.operation.valider_association && args.operation.valider_association.code !== '000042') {
+            throw 'Code d’application incorrect ou expiré.'
+          }
+          return { coffre: structuredClone(window.outcomes.shift()) }
         }
-        case 'memoriser_session_cloud':
-          cloud = available ? 'connecte_persistant' : 'connecte_temporaire'
-          return cloud
         case 'creer_compte_cloud':
         case 'renvoyer_code_cloud': {
           if (account?.confirmed || (!account && command === 'renvoyer_code_cloud')) return 'confirmation'
@@ -59,13 +60,13 @@ async function start(page, { dark = true, configured = true, offline = false, en
             throw 'Code incorrect, expiré ou déjà utilisé.'
           }
           accounts.set(args.email, { confirmed: true })
-          cloud = 'connecte'
+          cloud = connected
           return cloud
         }
         case 'connecter_cloud':
           if (args.motDePasseCloud !== expectedPassword) throw 'Identifiants incorrects.'
           if (account && !account.confirmed) return 'confirmation'
-          cloud = weak ? 'connecte_a_renforcer' : 'connecte'
+          cloud = weak ? 'connecte_a_renforcer' : connected
           return cloud
         case 'deconnecter_cloud':
           cloud = 'deconnecte'
@@ -105,7 +106,8 @@ async function connectToVault(page, dark, outcomes) {
   await button(page, 'Compte Cloud').click()
   await fill(page)
   await button(page, 'Se connecter').click()
-  await expect(page.getByText('Synchronisation à configurer')).toBeVisible()
+  await expect(page.locator('#master-password')).toBeVisible()
+  await expect(page.getByText(/synchronis/i)).toHaveCount(0)
   await expect(button(page, 'Ouvrir et synchroniser')).toHaveCount(0)
   expect(await page.evaluate(() => window.operations)).toEqual([])
   await unlock(page)
@@ -168,7 +170,8 @@ test('la déconnexion avant ouverture conserve un déverrouillage local sans env
   await start(page, { initial: 'connecte' })
   await page.evaluate(() => { window.syncStatus = 'pret' })
   await button(page, 'Compte Cloud').click()
-  await expect(page.getByText('Synchronisation à configurer')).toBeVisible()
+  await expect(page.getByText('Compte Cloud connecté')).toBeVisible()
+  await expect(page.getByText(/synchronis/i)).toHaveCount(0)
   await button(page, 'Se déconnecter sur cet appareil').click()
   await expect(page.getByLabel('Mot de passe Cloud')).toBeVisible()
   await button(page, 'Retour au coffre local').click()
@@ -193,14 +196,15 @@ test('une session mémorisée démarre sans passer par l’écran du compte', as
   expect(await page.evaluate(() => window.operations)).toEqual(['connecter'])
 })
 
-test('seul un coffre déjà lié annonce une synchronisation active avant l’ouverture', async ({ page }) => {
+test('un coffre déjà lié reste silencieux avant l’ouverture', async ({ page }) => {
   await start(page, { initial: 'connecte' })
   await page.evaluate(() => { window.syncStatus = 'actif' })
   await button(page, 'Compte Cloud').click()
-  await expect(page.getByText('Synchronisation activée')).toBeVisible()
+  await expect(page.getByText('Compte Cloud connecté')).toBeVisible()
+  await expect(page.getByText(/synchronis/i)).toHaveCount(0)
   await button(page, 'Revenir au coffre').click()
   await expect(page.locator('#master-password')).toBeVisible()
-  await expect(page.getByText('Synchronisation activée')).toBeVisible()
+  await expect(page.getByText(/synchronis/i)).toHaveCount(0)
   expect(await page.evaluate(() => window.operations)).toEqual([])
 })
 
@@ -365,7 +369,7 @@ test('un ancien compte peut se connecter malgré un avertissement de robustesse'
   await button(page, 'Se connecter').click()
   await expect(page.getByText('Compte Cloud connecté')).toBeVisible()
   await expect(page.getByText(/renforcer votre mot de passe Cloud/)).toBeVisible()
-  await expect(button(page, 'Rester connecté sur cet appareil')).toBeEnabled()
+  await expect(button(page, 'Rester connecté sur cet appareil')).toHaveCount(0)
   await button(page, 'Se déconnecter sur cet appareil').click()
   await expect(page.getByLabel('Mot de passe Cloud')).toHaveValue('')
   expect(await callsTo(page, 'creer_compte_cloud')).toBe(0)
@@ -676,18 +680,15 @@ test('aucune saisie Cloud sans configuration publique', async ({ page }) => {
 })
 
 for (const dark of [true, false]) {
-  test(`la mémorisation est explicite et sans argument IPC, thème ${dark ? 'sombre' : 'clair'}`, async ({ page }) => {
+  test(`la connexion est mémorisée sans action supplémentaire, thème ${dark ? 'sombre' : 'clair'}`, async ({ page }) => {
     await start(page, { dark })
     await button(page, 'Compte Cloud').click()
     await fill(page)
     await button(page, 'Se connecter').click()
-    const remember = button(page, 'Rester connecté sur cet appareil')
-    await expect(remember).toBeVisible()
-    expect(await page.evaluate(() => window.calls.some(c => c.command === 'memoriser_session_cloud'))).toBe(false)
-    await remember.click()
     await expect(page.getByText(/renouvelée au démarrage/)).toBeVisible()
-    await expect(remember).toHaveCount(0)
-    expect(await page.evaluate(() => window.calls.find(c => c.command === 'memoriser_session_cloud').fields)).toEqual([])
+    await expect(button(page, 'Rester connecté sur cet appareil')).toHaveCount(0)
+    expect(await callsTo(page, 'memoriser_session_cloud')).toBe(0)
+    expect(await callsTo(page, 'connecter_cloud')).toBe(1)
     await button(page, 'Revenir au coffre').click()
     await expect(page.locator('#master-password')).toHaveValue('')
     await button(page, 'Compte Cloud').click()
@@ -697,10 +698,13 @@ for (const dark of [true, false]) {
 }
 
 test('un échec du trousseau laisse une session temporaire', async ({ page }) => {
-  await start(page, { initial: 'connecte', available: false })
+  await start(page, { available: false })
+  await page.evaluate(() => { window.syncStatus = 'actif' })
   await button(page, 'Compte Cloud').click()
-  await button(page, 'Rester connecté sur cet appareil').click()
+  await fill(page)
+  await button(page, 'Se connecter').click()
   await expect(page.getByRole('heading', { name: 'Session temporaire' })).toBeVisible()
+  await expect(button(page, 'Rester connecté sur cet appareil')).toHaveCount(0)
   await button(page, 'Revenir au coffre').click()
   await expect(page.locator('#master-password')).toHaveValue('')
 })

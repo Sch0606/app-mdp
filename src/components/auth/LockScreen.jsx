@@ -32,7 +32,7 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
   const [visible, setVisible] = useState(false)
   const [recovering, setRecovering] = useState(false)
   const [cloud, setCloud] = useState(false)
-  const [syncNotice, setSyncNotice] = useState('')
+  const [cloudReady, setCloudReady] = useState(false)
   const [recovery, setRecovery] = useState({ key: '', next: '', confirm: '' })
   const [recoveryError, setRecoveryError] = useState('')
   const canUseBiometry = biometry?.isAvailable && biometry?.isEnabled
@@ -66,7 +66,7 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
       <motion.main className="auth-shell" {...shellMotion(reduced)}>
         <AuroraBackdrop />
         <Beam active className="auth-beam">
-          <CloudAccount onBack={notice => { setSyncNotice(notice); setCloud(false) }} />
+          <CloudAccount onBack={ready => { setCloudReady(ready); setCloud(false) }} />
         </Beam>
         <p className="auth-footnote">Le coffre local reste accessible hors ligne.</p>
       </motion.main>
@@ -123,8 +123,7 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
           </button>
         </AuthBrand>
         <div className="auth-heading">
-          <h1>{configured ? 'Déverrouiller Clave' : syncNotice ? 'Protéger cet ordinateur' : 'Créer votre coffre'}</h1>
-          {syncNotice && <p className="cloud-notice" role="status">{syncNotice}</p>}
+          <h1>{configured ? 'Déverrouiller Clave' : cloudReady ? 'Protéger cet ordinateur' : 'Créer votre coffre'}</h1>
           <span>{configured ? 'Saisissez votre mot de passe maître pour retrouver vos accès.' : `Choisissez un mot de passe maître unique d’au moins ${MIN_NEW_PASSWORD_LENGTH} caractères.`}</span>
         </div>
 
@@ -168,9 +167,7 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
           )}
         </form>
       </motion.section></Beam>
-      <p className="auth-footnote">{syncNotice
-        ? 'À l’ouverture, Clave vérifiera si cet ordinateur est autorisé à synchroniser le coffre.'
-        : 'Le coffre local reste accessible hors ligne.'}</p>
+      <p className="auth-footnote">Le coffre local reste accessible hors ligne.</p>
     </motion.main>
   )
 }

@@ -89,8 +89,7 @@ fn run_webview(dir: &Path, stage: &str) {
                 await denied('123456', 'Code incorrect')
                 await denied('000042', 'Trop de tentatives')
                 await expectStatus('statut_cloud', {}, 'deconnecte')
-                await expectStatus('confirmer_email_cloud', {email,code:'000042'}, 'connecte')
-                await expectStatus('memoriser_session_cloud', {}, 'connecte_persistant')
+                await expectStatus('confirmer_email_cloud', {email,code:'000042'}, 'connecte_persistant')
             "#
         }
         "reprise" => {
@@ -105,7 +104,7 @@ fn run_webview(dir: &Path, stage: &str) {
                 await expectStatus('statut_cloud', {}, 'connecte_persistant')
                 await expectStatus('deconnecter_cloud', {}, 'deconnecte')
                 await denied('000042', 'Code incorrect')
-                await expectStatus('connecter_cloud', credentials, 'connecte')
+                await expectStatus('connecter_cloud', credentials, 'connecte_persistant')
                 await expectStatus('deconnecter_cloud', {}, 'deconnecte')
                 await expectStatus('statut_cloud', {}, 'deconnecte')
             "#
@@ -145,7 +144,6 @@ fn run_webview(dir: &Path, stage: &str) {
             crate::creer_compte_cloud,
             crate::renvoyer_code_cloud,
             crate::confirmer_email_cloud,
-            crate::memoriser_session_cloud,
             crate::connecter_cloud,
             crate::deconnecter_cloud
         ])

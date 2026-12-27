@@ -21,10 +21,11 @@ convertit les coffres v4 et v5 au format v6 après avoir vérifié une copie loc
 des fichiers chiffrés d’origine. Les versions antérieures ne lisent pas le format v6.
 Les modifications effectuées après la migration ne figurent pas dans les copies d’origine.
 
-Le coffre reste utilisable hors ligne, sans compte. Le compte Clave Cloud est facultatif
-et utilise un mot de passe distinct du mot de passe maître. Si votre session Cloud
-est connectée et prête à synchroniser, la synchronisation démarre au déverrouillage.
-Pour conserver un coffre local uniquement, déconnectez ce compte avant de déverrouiller.
+Le coffre reste utilisable hors ligne, sans compte. Clave Cloud utilise un mot de passe
+distinct du mot de passe maître. Après connexion, Clave conserve automatiquement la
+session sur cet ordinateur si le trousseau système est disponible. Le coffre reste
+verrouillé au démarrage. Pour retirer le compte, ouvrez **Compte Cloud** sur l’écran
+de verrouillage et choisissez **Se déconnecter sur cet appareil**.
 
 ### Retrouver son coffre sur un deuxième ordinateur
 

@@ -27,7 +27,7 @@ async function open(page, { dark = true, count = 2, revoked = true } = {}) {
         case 'statut_cloud':
           if (!connected) return 'deconnecte'
           if (args.synchronisation) return devices.length ? 'pret' : 'facteur_requis'
-          return 'connecte'
+          return 'connecte_persistant'
         case 'connecter_cloud':
           if (current !== args.motDePasseCloud) throw 'Identifiants incorrects.'
           if (devices.length) {
@@ -35,7 +35,7 @@ async function open(page, { dark = true, count = 2, revoked = true } = {}) {
             return { totp_connexion: devices }
           }
           connected = true
-          return 'connecte'
+          return 'connecte_persistant'
         case 'demander_recuperation_cloud':
           expires = Date.now() + 3_600_000
           phase = 'email'
@@ -48,7 +48,7 @@ async function open(page, { dark = true, count = 2, revoked = true } = {}) {
           if (args.code !== '004242' || args.facteur !== devices.at(-1)?.id) throw 'Code d’application incorrect ou expiré.'
           if (phase === 'login') {
             connected = true
-            return 'connecte'
+            return 'connecte_persistant'
           }
           if (phase !== 'recovery') throw 'Étape expirée.'
           phase = 'password'
@@ -68,14 +68,14 @@ async function open(page, { dark = true, count = 2, revoked = true } = {}) {
           if (!pending || args.code !== '123456') throw 'Code d’application incorrect ou expiré.'
           devices.push({ name: pending, id: pending })
           pending = null
-          return 'connecte'
+          return 'connecte_persistant'
         case 'retirer_appareil_cloud':
           if (args.motDePasseCloud !== current || args.facteur === args.appareil || args.code !== '004242') throw 'Vérification refusée.'
           devices = devices.filter(d => d.id !== args.appareil)
-          return 'connecte'
+          return 'connecte_persistant'
         case 'annuler_verification_cloud':
           pending = phase = null
-          return connected ? 'connecte' : 'deconnecte'
+          return connected ? 'connecte_persistant' : 'deconnecte'
         case 'unlock':
           if (args.password !== 'maitre-local') throw 'Mot de passe maître incorrect.'
           return { ouverture: 'test' }
@@ -141,7 +141,8 @@ for (const dark of [true, false]) {
     await expect(page.getByText('Compte Cloud connecté')).toHaveCount(0)
     await page.getByLabel('Secours').check()
     await verify(page, '004242')
-    await expect(page.getByText('Synchronisation à configurer')).toBeVisible()
+    await expect(page.locator('#master-password')).toBeVisible()
+    await expect(page.getByText(/synchronis/i)).toHaveCount(0)
     await expect(page.locator('#master-password')).toHaveValue('')
     const calls = await page.evaluate(() => window.calls)
     expect(calls.filter(c => c === 'reinitialiser_mot_de_passe_cloud')).toHaveLength(1)

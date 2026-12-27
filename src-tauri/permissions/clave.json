@@ -22,7 +22,6 @@
           "activer_appareil_cloud",
           "retirer_appareil_cloud",
           "annuler_verification_cloud",
-          "memoriser_session_cloud",
           "deconnecter_cloud",
           "biometrie_status",
           "activer_biometrie",
