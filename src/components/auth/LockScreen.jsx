@@ -26,12 +26,13 @@ function shellMotion(reduced) {
     : { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0, scale: 1.015, transition: { duration: 0.22, ease: [0.4, 0, 1, 1] } }, transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] } }
 }
 
-export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover, syncRequested, onSync }) {
+export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
   const reduced = useReducedMotion()
   const [password, setPassword] = useState('')
   const [visible, setVisible] = useState(false)
   const [recovering, setRecovering] = useState(false)
   const [cloud, setCloud] = useState(false)
+  const [syncEnabled, setSyncEnabled] = useState(false)
   const [recovery, setRecovery] = useState({ key: '', next: '', confirm: '' })
   const [recoveryError, setRecoveryError] = useState('')
   const canUseBiometry = biometry?.isAvailable && biometry?.isEnabled
@@ -65,7 +66,7 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
       <motion.main className="auth-shell" {...shellMotion(reduced)}>
         <AuroraBackdrop />
         <Beam active className="auth-beam">
-          <CloudAccount onBack={() => setCloud(false)} onSync={() => { onSync(true); setCloud(false) }} />
+          <CloudAccount onBack={enabled => { setSyncEnabled(enabled); setCloud(false) }} />
         </Beam>
         <p className="auth-footnote">Le coffre local reste accessible hors ligne.</p>
       </motion.main>
@@ -117,14 +118,13 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
       <Beam active busy={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
         <AuthBrand>
           <button type="button" className="text-button cloud-entry" disabled={verifying}
-            onClick={() => { onSync(false); setPassword(''); setVisible(false); setCloud(true) }}>
+            onClick={() => { setPassword(''); setVisible(false); setCloud(true) }}>
             <UserRound size={15} aria-hidden="true" /> Compte Cloud
           </button>
         </AuthBrand>
         <div className="auth-heading">
-          <h1>{configured ? 'Déverrouiller Clave' : syncRequested ? 'Protéger cet ordinateur' : 'Créer votre coffre'}</h1>
-          {syncRequested && <p className="cloud-notice">{configured ? 'La synchronisation démarrera après le déverrouillage.' : 'Ce mot de passe protège la copie locale. Vous pourrez ensuite retrouver vos accès.'}
-            {' '}<button className="text-button" type="button" disabled={verifying} onClick={() => onSync(false)}>Annuler la demande</button></p>}
+          <h1>{configured ? 'Déverrouiller Clave' : syncEnabled ? 'Protéger cet ordinateur' : 'Créer votre coffre'}</h1>
+          {syncEnabled && <p className="cloud-notice" role="status">Synchronisation activée</p>}
           <span>{configured ? 'Saisissez votre mot de passe maître pour retrouver vos accès.' : `Choisissez un mot de passe maître unique d’au moins ${MIN_NEW_PASSWORD_LENGTH} caractères.`}</span>
         </div>
 
@@ -168,7 +168,9 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
           )}
         </form>
       </motion.section></Beam>
-      <p className="auth-footnote">Vos mots de passe restent sur cet appareil.</p>
+      <p className="auth-footnote">{syncEnabled
+        ? 'À l’ouverture, Clave réunira les accès et les catégories de vos ordinateurs.'
+        : 'Le coffre local reste accessible hors ligne.'}</p>
     </motion.main>
   )
 }

@@ -6,7 +6,7 @@ function canResume(report) {
 }
 
 export function useCloudSync(phase, blocked) {
-  const [intent, connect] = useState(false)
+  const checked = useRef(false)
   const [link, setLink] = useState(null)
   const started = useRef(0)
   const [report, setReport] = useState(null)
@@ -17,7 +17,7 @@ export function useCloudSync(phase, blocked) {
   const session = useRef(0)
   const active = useRef(false)
   const queued = useRef(false)
-  const enabled = useRef(false)
+  const resume = useRef(null)
   const timer = useRef()
   const retries = useRef(0)
   const opened = useRef(false)
@@ -33,7 +33,7 @@ export function useCloudSync(phase, blocked) {
     const onboarding = operation === 'connecter' || association !== undefined
     if (operation === 'connecter' || association === 'offrir' || (association === 'chercher' && !started.current)) {
       started.current = Date.now()
-      setLink({ phase: 'connexion' })
+      if (operation !== 'connecter') setLink({ phase: 'connexion' })
     }
     clearTimeout(timer.current)
     active.current = true
@@ -45,17 +45,21 @@ export function useCloudSync(phase, blocked) {
       if (session.current !== current) return
       if (!result?.coffre) throw 'Connectez-vous à Clave Cloud depuis l’écran de verrouillage.'
       const next = result.coffre
+      // Une panne avant la création de la liaison exige de reprendre la
+      // première connexion. « reprendre » ne traite que les coffres déjà liés.
+      const reconnect = operation === 'connecter' && !next.actif && next.etat === 'hors_ligne'
       if (onboarding) {
-        if (association === 'annuler') setLink(null)
+        const background = operation === 'connecter' && ['termine', 'suspendu', 'hors_ligne'].includes(next.etat)
+        if (association === 'annuler' || background) setLink(null)
         else if (next.liaison) setLink(next.liaison)
         else if (next.etat === 'attente') setLink({ phase: 'interrompu' })
         else setLink({ phase: next.etat })
       }
       setReport(next)
-      enabled.current = canResume(next)
-      if (!enabled.current) queued.current = false
+      resume.current = reconnect ? 'connecter' : canResume(next) ? 'reprendre' : null
+      if (!resume.current) queued.current = false
       if (next.etat === 'termine') setRealtime(previous => previous === 'distant' ? 'abonne' : previous)
-      retry = !association && next.actif && ['hors_ligne', 'incertain', 'expire', 'attente'].includes(next.etat)
+      retry = reconnect || (!association && next.actif && ['hors_ligne', 'incertain', 'expire', 'attente'].includes(next.etat))
     } catch (cause) {
       if (session.current !== current) return
       setError(errorMessage(cause, 'Impossible de vérifier le compte Cloud.'))
@@ -68,9 +72,9 @@ export function useCloudSync(phase, blocked) {
         if (queued.current) {
           queued.current = false
           timer.current = setTimeout(() => submit('reprendre'), 800)
-        } else if (retry && retries.current < 3) {
+        } else if (retry && resume.current && retries.current < 3) {
           const delay = 2000 * 4 ** retries.current++ + Math.random() * 800
-          timer.current = setTimeout(() => submit('reprendre'), delay)
+          timer.current = setTimeout(() => submit(resume.current), delay)
         } else retries.current = 0
       }
     }
@@ -80,7 +84,7 @@ export function useCloudSync(phase, blocked) {
     if (phase !== 'unlocked' || !report?.actif || !report.admin || (link && link.phase !== 'termine') || busy) return
     let alive = true
     const stop = tauri.listen('demande-association', () => {
-      if (alive && opened.current && enabled.current) run({ association: 'offrir' })
+      if (alive && opened.current && resume.current === 'reprendre') run({ association: 'offrir' })
     })
     return () => {
       alive = false
@@ -118,10 +122,10 @@ export function useCloudSync(phase, blocked) {
       else stop()
     }).catch(() => {})
     const schedule = () => {
-      if (!enabled.current || !opened.current) return
+      if (!resume.current || !opened.current) return
       clearTimeout(timer.current)
       setReport(previous => previous?.actif ? { ...previous, etat: 'attente' } : previous)
-      timer.current = setTimeout(() => run('reprendre'), 800)
+      timer.current = setTimeout(() => run(resume.current), 800)
     }
     listen('realtime-cloud', ({ payload }) => {
       if (opened.current) setRealtime(payload)
@@ -133,8 +137,8 @@ export function useCloudSync(phase, blocked) {
     })
     listen('rapport-cloud', ({ payload }) => {
       if (!opened.current || !payload?.actif) return
-      enabled.current = canResume(payload)
-      if (!enabled.current) {
+      resume.current = canResume(payload) ? 'reprendre' : null
+      if (!resume.current) {
         clearTimeout(timer.current)
         queued.current = false
       }
@@ -154,13 +158,14 @@ export function useCloudSync(phase, blocked) {
   }, [run])
 
   useEffect(() => {
-    if (opened.current && phase !== 'unlocked') connect(false)
     opened.current = phase === 'unlocked'
     if (!opened.current) {
+      checked.current = false
       session.current++
       started.current = 0
       setLink(null)
-      enabled.current = false
+      resume.current = null
+      retries.current = 0
       setRealtime('deconnecte')
       setAutomatic(false)
       active.current = false
@@ -170,12 +175,30 @@ export function useCloudSync(phase, blocked) {
       setBusy(false)
       setError('')
     }
-  }, [phase, run])
-  // L’ouverture de session doit précéder la consommation de la demande.
+  }, [phase])
+
+  // Rust reprend les liaisons actives à l’ouverture. Ici, amorcer seulement
+  // celles qui manquent, une fois le kit local sauvegardé.
   useEffect(() => {
-    if (phase !== 'unlocked' || blocked || busy || !intent || !opened.current) return
-    connect(false)
-    run('connecter')
-  }, [intent, phase, blocked, busy, run])
-  return { report, busy, error, run, realtime, automatic, intent, connect, link, closeLink }
+    if (phase !== 'unlocked' || blocked || checked.current) return
+    let alive = true
+    let retry
+    async function check() {
+      const status = await tauri.invoke('statut_cloud', { synchronisation: true }).catch(() => 'indisponible')
+      if (!alive || !opened.current) return
+      if (status === 'en_attente') {
+        retry = setTimeout(check, 15000)
+        return
+      }
+      checked.current = true
+      if (status === 'pret') run('connecter')
+      if (status === 'suspendu') setReport({ etat: 'suspendu', suspendu: true, actif: false, disponible: true })
+    }
+    check()
+    return () => {
+      alive = false
+      clearTimeout(retry)
+    }
+  }, [phase, blocked, run])
+  return { report, busy, error, run, realtime, automatic, link, closeLink }
 }

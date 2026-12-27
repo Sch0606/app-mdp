@@ -16,8 +16,14 @@ const sessions = {
   effacement_incomplet: ['Suppression à vérifier', 'Clave n’a pas pu confirmer la suppression de la session sur cet appareil. Vérifiez le trousseau et réessayez la déconnexion.'],
 }
 const connected = (status) => Object.hasOwn(sessions, status)
+const syncNotices = {
+  chargement: 'Vérification de la synchronisation…',
+  suspendu: 'Synchronisation en pause. Vous pouvez la reprendre dans Paramètres › Sauvegarde.',
+  reconnexion_requise: 'Pour synchroniser, déconnectez-vous puis reconnectez-vous avec votre mot de passe Cloud et le code de votre application.',
+  facteur_requis: 'Une application d’authentification est requise pour récupérer votre compte et synchroniser le coffre. Ajoutez-la dans Sécurité du compte.',
+}
 
-export function CloudAccount({ onBack, onSync }) {
+export function CloudAccount({ onBack }) {
   const [status, setStatus] = useState('chargement')
   const [signup, setSignup] = useState(false)
   const [email, setEmail] = useState('')
@@ -26,16 +32,18 @@ export function CloudAccount({ onBack, onSync }) {
   const [notice, setNotice] = useState('')
   const [verification, setVerification] = useState(null)
   const [security, setSecurity] = useState(false)
-  const [sync, setSync] = useState(null)
+  const [sync, setSync] = useState('chargement')
+  const [justSignedIn, setJustSignedIn] = useState(false)
   const [resendSeconds, setResendSeconds] = useState(0)
   const waiting = resendSeconds > 0
   const verifying = status === 'confirmation'
   const signedIn = connected(status)
   const canRemember = status === 'connecte' || status === 'connecte_a_renforcer' || status === 'connecte_temporaire'
   const active = canRemember || status === 'connecte_persistant'
+  const syncEnabled = active && (sync === 'pret' || sync === 'actif')
 
   useEffect(() => {
-    setSync(null)
+    setSync('chargement')
     if (!active || security || verification) return
     let current = true
     tauri.invoke('statut_cloud', { synchronisation: true }).then(value => {
@@ -43,6 +51,12 @@ export function CloudAccount({ onBack, onSync }) {
     }).catch(() => { if (current) setSync('indisponible') })
     return () => { current = false }
   }, [active, security, verification, status])
+
+  // Après une connexion réussie, revenir directement au mot de passe maître.
+  // Une visite ultérieure du compte laisse les réglages accessibles.
+  useEffect(() => {
+    if (justSignedIn && syncEnabled) onBack(true)
+  }, [justSignedIn, syncEnabled, onBack])
 
   // Le serveur reste responsable des quotas, même si la fenêtre est fermée.
   useEffect(() => {
@@ -76,7 +90,7 @@ export function CloudAccount({ onBack, onSync }) {
   function leave() {
     // L’accès hors ligne ne doit jamais attendre la réponse du serveur.
     if (verification || security || busy) tauri.invoke('annuler_verification_cloud').catch(() => {})
-    onBack()
+    onBack(syncEnabled)
   }
 
   function finishVerification(next) {
@@ -89,7 +103,10 @@ export function CloudAccount({ onBack, onSync }) {
     } else if (next === 'modification_incertaine') {
       setError('Modification non confirmée. Essayez de vous connecter avec le nouveau mot de passe Cloud.')
     } else {
-      if (connected(next)) setEmail('')
+      if (connected(next)) {
+        setEmail('')
+        setJustSignedIn(true)
+      }
       setStatus(next)
     }
   }
@@ -113,6 +130,7 @@ export function CloudAccount({ onBack, onSync }) {
         return
       }
       setStatus(next)
+      setJustSignedIn(connected(next) && ['connecter_cloud', 'confirmer_email_cloud'].includes(command))
       if (next === 'confirmation') {
         if (command === 'creer_compte_cloud' || command === 'renvoyer_code_cloud') {
           startResendDelay(args.email)
@@ -208,18 +226,15 @@ export function CloudAccount({ onBack, onSync }) {
           <div className="auth-form">
             {active && (
               <div className="cloud-security">
-                {sync === 'pret' ? <>
-                  <p className="cloud-notice">Sur le premier ordinateur, Clave envoie une copie chiffrée du coffre. Sur le second, Clave la récupère après votre accord.</p>
-                  <button type="button" className="primary-button" disabled={busy} onClick={onSync}>Ouvrir et synchroniser</button>
-                </> : sync === 'reconnexion_requise' ?
-                  <p className="cloud-notice">Pour synchroniser, déconnectez-vous puis reconnectez-vous avec votre mot de passe Cloud et le code de votre application.</p> :
-                  <p className="cloud-notice">Une application d’authentification est requise pour récupérer votre compte et synchroniser le coffre. Ajoutez-la dans Sécurité du compte.</p>}
+                <p className="cloud-notice" role="status">
+                  {syncEnabled ? 'Synchronisation activée' : syncNotices[sync] || 'Synchronisation indisponible sur cet ordinateur.'}
+                </p>
                 <button type="button" className="secondary-button" disabled={busy} onClick={() => setSecurity(true)}>
                   <ShieldCheck size={16} aria-hidden="true" /> Sécurité du compte
                 </button>
               </div>
             )}
-            <button type="button" className={sync === 'pret' ? 'text-button auth-link' : 'primary-button'} onClick={onBack}>Revenir au coffre</button>
+            <button type="button" className="primary-button" onClick={leave}>Revenir au coffre</button>
             {canRemember && <button type="button" className="secondary-button" disabled={busy} onClick={() => run('memoriser_session_cloud')}>Rester connecté sur cet appareil</button>}
             <button type="button" className="text-button auth-link" disabled={busy} onClick={() => run('deconnecter_cloud')}>Se déconnecter sur cet appareil</button>
             {error && <p className="auth-error" role="alert">{error}</p>}

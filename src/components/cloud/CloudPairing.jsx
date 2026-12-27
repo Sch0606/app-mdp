@@ -5,15 +5,15 @@ import { messages } from './CloudSync.jsx'
 
 const steps = {
   connexion: ['Synchronisation', 'Vérification de cet ordinateur…'],
-  recherche: ['Recherche du coffre', 'Sur le premier ordinateur, ouvrez Clave avec le même compte et choisissez « Ouvrir et synchroniser ». Laissez les deux coffres ouverts.'],
+  recherche: ['Recherche du coffre', 'Ouvrez le coffre sur le premier ordinateur avec le même compte Cloud. Laissez les deux coffres ouverts pour comparer les codes.'],
   offre: ['Un ordinateur demande l’accès', 'Attendez que le code apparaisse sur les deux écrans. Si vous n’êtes pas à l’origine de cette demande, annulez.'],
   demande: ['Ordinateur trouvé', 'Préparation de la vérification des deux ordinateurs…'],
   defi: ['Vérifiez le second ordinateur', 'Comparez tous les groupes du code. S’ils sont identiques, confirmez sur le second ordinateur.'],
-  confirmer: ['Est-ce le même code ?', 'Comparez chaque groupe avec le premier ordinateur. Si un seul caractère diffère, annulez.'],
+  confirmer: ['Est-ce le même code ?', 'Comparez chaque groupe avec le premier ordinateur. Si un seul caractère diffère, annulez. Après autorisation, les deux ordinateurs partageront tous leurs accès et leurs catégories.'],
   comparer: ['Autoriser ce nouvel ordinateur ?', 'Si les deux codes sont identiques, vous pouvez autoriser le second ordinateur à lire et modifier le coffre.'],
   attente: ['En attente de votre accord', 'Sur le premier ordinateur, cliquez sur « Autoriser cet ordinateur » si le code est identique.'],
   accepte: ['Ordinateur autorisé', 'Laissez le second ordinateur ouvert pendant la réception du coffre.'],
-  termine: ['Coffre synchronisé', 'Les prochaines modifications seront synchronisées automatiquement lorsque les deux coffres seront ouverts et connectés.'],
+  termine: ['Coffre synchronisé', 'Les accès et les catégories des deux coffres sont réunis. Les prochaines modifications seront synchronisées automatiquement.'],
   interrompu: ['Synchronisation en attente', 'Vérifiez la connexion et l’autorisation sur le premier ordinateur, puis réessayez.'],
 }
 

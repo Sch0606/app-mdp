@@ -14,19 +14,20 @@ des fichiers chiffrés d’origine. Les versions antérieures ne lisent pas le f
 Les modifications effectuées après la migration ne figurent pas dans les copies d’origine.
 
 Le coffre reste utilisable hors ligne, sans compte. Le compte Clave Cloud est facultatif
-et utilise un mot de passe distinct du mot de passe maître. La mise à jour seule
-n’active aucun transfert du coffre.
+et utilise un mot de passe distinct du mot de passe maître. Si votre session Cloud
+est connectée et prête à synchroniser, la synchronisation démarre au déverrouillage.
+Pour conserver un coffre local uniquement, déconnectez ce compte avant de déverrouiller.
 
 ### Retrouver son coffre sur un deuxième ordinateur
 
 1. Sur l’ordinateur qui détient les accès, ouvrez **Compte Cloud** depuis l’écran
    de verrouillage. Utilisez le compte créé sur cet ordinateur. Ajoutez une application
-   d’authentification dans **Sécurité du compte** si nécessaire. Choisissez
-   **Ouvrir et synchroniser**, puis déverrouillez le coffre. Gardez Clave ouvert.
-2. Sur un deuxième ordinateur avec un profil neuf, connectez-vous au même compte.
-   Choisissez **Ouvrir et synchroniser** et définissez le mot de passe maître local.
-   Conservez le kit de secours de cet ordinateur. Un coffre indépendant déjà utilisé
-   ne sera pas remplacé. Ne supprimez aucun fichier pour contourner ce refus.
+   d’authentification dans **Sécurité du compte** si nécessaire. Déverrouillez le
+   coffre et gardez Clave ouvert.
+2. Sur le deuxième ordinateur, connectez-vous au même compte. Déverrouillez le
+   coffre local ou créez-le et conservez son kit de secours. Si les deux coffres
+   contiennent des accès, l’association les réunira sur les deux ordinateurs.
+   Les catégories homonymes resteront distinctes, avec un numéro ajouté à leur nom.
 3. Comparez tous les groupes du code sur les deux écrans. Si tout correspond,
    confirmez sur le deuxième ordinateur, puis autorisez-le sur le premier dans les
    cinq minutes. En cas de doute, annulez. Aucun fichier à échanger.

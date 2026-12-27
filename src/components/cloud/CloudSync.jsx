@@ -22,7 +22,7 @@ export const messages = {
   expire: 'Demande expirée. Recommencez la vérification.',
   preuve: 'La vérification de l’ordinateur a échoué.',
   corrompu: 'Le document distant est endommagé. Synchronisation suspendue.',
-  incompatible: 'Les coffres sont différents. Clave ne remplace pas un coffre existant. Seul un profil neuf peut recevoir la première copie.',
+  incompatible: 'Impossible de réunir ces coffres en toute sécurité. Vos accès locaux sont conservés.',
   stockage: 'Vérifiez le trousseau et l’espace disponible.',
   taille: 'Le coffre dépasse la taille autorisée pour la synchronisation.',
   annule: 'Opération annulée.',
@@ -53,11 +53,13 @@ export function CloudSync({ report, busy, error, run, realtime, automatic, link 
         {report?.derniere > 0 && <> Dernière synchronisation réussie le {new Date(report.derniere * 1000).toLocaleString('fr-FR')}.</>}
       </p>
       {report?.actif && <p className="settings-copy" aria-live="polite">{connection[realtime]}</p>}
-      {report && !report.actif && <p className="settings-copy">Synchronisation désactivée. Les modifications restent locales.</p>}
+      {report && !report.actif && !report.suspendu && <p className="settings-copy">Synchronisation désactivée. Les modifications restent locales.</p>}
       {report?.attente && <p className="settings-copy">Modifications en attente.</p>}
       <div className="settings-actions">
         {action('Actualiser les ordinateurs', 'actualiser')}
-        {report?.disponible && !report.actif && action(report.suspendu ? 'Reprendre la synchronisation' : 'Synchroniser ce coffre', 'connecter')}
+        {report?.disponible && !report.actif && (report.suspendu
+          ? action('Reprendre la synchronisation', 'reactiver')
+          : action('Synchroniser ce coffre', 'connecter'))}
         {report?.actif && report.admin && action('Ajouter un ordinateur', { association: 'offrir' })}
         {report?.actif && action('Synchroniser maintenant', 'reprendre')}
         {report?.actif && action('Mettre en pause', 'suspendre')}

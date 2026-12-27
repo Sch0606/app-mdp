@@ -24,7 +24,10 @@ async function open(page, { dark = true, count = 2, revoked = true } = {}) {
       if (window.offline && command.endsWith('_cloud')) throw 'Compte inaccessible.'
       switch (command) {
         case 'auth_status': return { configured: true, unlocked: false, recovery_configured: true }
-        case 'statut_cloud': return connected ? 'connecte' : 'deconnecte'
+        case 'statut_cloud':
+          if (!connected) return 'deconnecte'
+          if (args.synchronisation) return devices.length ? 'pret' : 'facteur_requis'
+          return 'connecte'
         case 'connecter_cloud':
           if (current !== args.motDePasseCloud) throw 'Identifiants incorrects.'
           if (devices.length) {
@@ -138,15 +141,14 @@ for (const dark of [true, false]) {
     await expect(page.getByText('Compte Cloud connecté')).toHaveCount(0)
     await page.getByLabel('Secours').check()
     await verify(page, '004242')
-    await expect(page.getByText('Coffre local fermé')).toBeVisible()
+    await expect(page.getByText('Synchronisation activée')).toBeVisible()
+    await expect(page.locator('#master-password')).toHaveValue('')
     const calls = await page.evaluate(() => window.calls)
     expect(calls.filter(c => c === 'reinitialiser_mot_de_passe_cloud')).toHaveLength(1)
     expect(calls.some(c => ['unlock', 'charger', 'recuperer_coffre', 'memoriser_session_cloud'].includes(c))).toBe(false)
     const storage = await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))
     for (const value of ['000042', '004242', password]) expect(storage).not.toContain(value)
     await page.evaluate(() => { window.offline = true })
-    await clicks(page, 'Retour au coffre local')
-    await expect(page.locator('#master-password')).toHaveValue('')
     await page.locator('#master-password').fill(password)
     await clicks(page, 'Déverrouiller')
     await expect(page.getByText('Mot de passe maître incorrect.')).toBeVisible()

@@ -1301,8 +1301,6 @@ export function App() {
         {phase === 'locked' && (
           <LockScreen
             key="lock"
-            syncRequested={cloudSync.intent}
-            onSync={cloudSync.connect}
             configured={configured}
             kitStatus={kitStatus}
             recoveryAvailable={recoveryAvailable}
