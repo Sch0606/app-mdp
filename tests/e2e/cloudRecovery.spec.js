@@ -1,6 +1,9 @@
 import { test, expect } from '@playwright/test'
 import { demoVault } from '../../src/dev/demoVault.js'
 
+// Même fond WebGL que pour les parcours du compte dans cloud.spec.js.
+test.use({ contextOptions: { reducedMotion: 'reduce' } })
+
 // WebView simulée. Aucun envoi de courriel, appel Supabase ou calcul TOTP.
 const email = 'fictif@example.invalid'
 const password = 'nouveau-fictif-2026'
@@ -154,7 +157,6 @@ for (const dark of [true, false]) {
 }
 
 test('expiration au bout d’une heure et refus sans appareil', async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.clock.install()
   await open(page, { count: 0 })
   await requestCode(page)
