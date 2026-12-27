@@ -13,11 +13,21 @@ use zeroize::Zeroizing;
 #[derive(Default)]
 pub struct ClipboardState(Mutex<Option<Receipt>>);
 
+#[cfg(windows)]
+struct Publication {
+    sequence: Option<std::num::NonZeroU32>,
+    format: u32,
+    marker: [u8; 16],
+}
+
+#[cfg(not(windows))]
+type Publication = ();
+
 struct Receipt {
     key: Zeroizing<[u8; 32]>,
     tag: [u8; 32],
     expires: Option<Instant>,
-    sequence: Option<std::num::NonZeroU32>,
+    publication: Option<Publication>,
 }
 
 impl Receipt {
@@ -31,7 +41,7 @@ impl Receipt {
             _ => 30000,
         };
         Self {
-            sequence: None,
+            publication: None,
             key,
             tag: mac.finalize().into_bytes().into(),
             expires: (delay != 0).then(|| Instant::now() + Duration::from_millis(delay)),
@@ -59,14 +69,14 @@ impl ClipboardState {
         &self,
         text: &str,
         delay: u64,
-        write: impl FnOnce(&str) -> Result<Option<std::num::NonZeroU32>, String>,
+        write: impl FnOnce(&str) -> Result<Option<Publication>, String>,
     ) -> Result<(), String> {
         let mut slot = self.0.lock().map_err(|_| "Presse-papiers indisponible.")?;
         if text.contains('\0') {
             return Err("Texte incompatible avec le presse-papiers.".into());
         }
         let mut receipt = Receipt::new(text, delay);
-        receipt.sequence = write(text)?;
+        receipt.publication = write(text)?;
         *slot = Some(receipt);
         Ok(())
     }
@@ -98,7 +108,7 @@ impl ClipboardState {
     fn cleanup(&self, force: bool, remove: impl FnOnce(&Receipt) -> bool) {
         let Ok(mut slot) = self.0.lock() else { return };
         let Some(receipt) = slot.as_mut() else { return };
-        if !force && !receipt.expires.is_some_and(|t| t <= Instant::now()) {
+        if !force && receipt.expires.is_none_or(|t| t > Instant::now()) {
             return;
         }
         receipt.expires = Some(Instant::now());
@@ -112,19 +122,32 @@ impl ClipboardState {
 const FAILED: &str = "Écriture dans le presse-papiers impossible.";
 
 #[cfg(windows)]
-fn publish_text(value: &str) -> Result<Option<std::num::NonZeroU32>, String> {
+fn publish_text(value: &str) -> Result<Option<Publication>, String> {
     use clipboard_win::{options::NoClear, raw, register_format, Clipboard};
-    let format = register_format("ExcludeClipboardContentFromMonitorProcessing").ok_or(FAILED)?;
-    let _open = Clipboard::new_attempts(10).map_err(|_| FAILED)?;
+    let exclude = register_format("ExcludeClipboardContentFromMonitorProcessing").ok_or(FAILED)?;
+    let format = register_format("Clave.Clipboard.Receipt")
+        .ok_or(FAILED)?
+        .get();
+    let mut marker = [0; 16];
+    OsRng.try_fill_bytes(&mut marker).map_err(|_| FAILED)?;
+    let open = Clipboard::new_attempts(10).map_err(|_| FAILED)?;
     raw::empty().map_err(|_| FAILED)?;
-    // Poser le marqueur avant le secret, pendant la même ouverture exclusive.
-    raw::set_without_clear(format.get(), &[0; 4]).map_err(|_| FAILED)?;
+    // Marqueur aléatoire par copie, indépendant du texte et du reçu HMAC.
+    raw::set_without_clear(exclude.get(), &[0; 4]).map_err(|_| FAILED)?;
+    raw::set_without_clear(format, &marker).map_err(|_| FAILED)?;
     raw::set_string_with(value, NoClear).map_err(|_| FAILED)?;
-    Ok(raw::seq_num())
+    // Windows peut encore ajouter des formats à la fermeture. Le marqueur
+    // distingue une copie concurrente effectuée avant la lecture du compteur.
+    drop(open);
+    Ok(Some(Publication {
+        sequence: raw::seq_num(),
+        format,
+        marker,
+    }))
 }
 
 #[cfg(not(windows))]
-fn publish_text(value: &str) -> Result<Option<std::num::NonZeroU32>, String> {
+fn publish_text(value: &str) -> Result<Option<Publication>, String> {
     #[cfg(target_os = "macos")]
     use arboard::SetExtApple;
     #[cfg(target_os = "linux")]
@@ -145,14 +168,26 @@ pub fn write(app: &AppHandle, text: &str, delay: u64) -> Result<(), String> {
 #[cfg(windows)]
 fn clear_windows(receipt: &Receipt) -> bool {
     use clipboard_win::{raw, Clipboard};
+    let Some(copy) = &receipt.publication else {
+        return false;
+    };
     let Ok(_open) = Clipboard::new_attempts(10) else {
         return false;
     };
     // La comparaison et l’effacement se font sous la même ouverture exclusive.
-    if receipt.sequence.is_some() && receipt.sequence != raw::seq_num() {
+    if copy.sequence.is_some() && copy.sequence != raw::seq_num() {
         return true;
     }
-    if !raw::is_format_avail(clipboard_win::formats::CF_UNICODETEXT) {
+    if !raw::is_format_avail(copy.format)
+        || !raw::is_format_avail(clipboard_win::formats::CF_UNICODETEXT)
+    {
+        return true;
+    }
+    let mut marker = [0; 16];
+    let Ok(size) = raw::get(copy.format, &mut marker) else {
+        return false;
+    };
+    if size != marker.len() || marker != copy.marker {
         return true;
     }
     let mut bytes = Zeroizing::new(Vec::new());

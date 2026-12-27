@@ -283,6 +283,22 @@ fn windows_clipboard() {
     let marker =
         clipboard_win::register_format("ExcludeClipboardContentFromMonitorProcessing").unwrap();
     assert!(clipboard_win::raw::is_format_avail(marker.get()));
+    let read_marker = || {
+        let format = clipboard_win::register_format("Clave.Clipboard.Receipt").unwrap();
+        let _open = clipboard_win::Clipboard::new_attempts(10).unwrap();
+        let mut bytes = [0; 16];
+        assert_eq!(
+            clipboard_win::raw::get(format.get(), &mut bytes).unwrap(),
+            16
+        );
+        bytes
+    };
+    let first = read_marker();
+    secure_clipboard::write(h, "seconde", 30000).unwrap();
+    assert_ne!(first, read_marker());
+    secure_clipboard::clear(h, true);
+    assert_eq!(unsafe { CountClipboardFormats() }, 0);
+    secure_clipboard::write(h, "seconde", 0).unwrap();
     h.clipboard().write_text("seconde").unwrap();
     secure_clipboard::clear(h, true);
     assert_eq!(h.clipboard().read_text().unwrap(), "seconde");
