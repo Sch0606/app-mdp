@@ -43,6 +43,8 @@ function send(body, session_id) {
 let step = 0
 let unchanged = 0
 const sync = process.argv[3] === '--sync'
+// L’association en ligne réunit deux coffres remplis et publie leur union.
+const pairing = process.env.CLAVE_TEST_PAIRING === '1'
 let lines
 try {
   await installGateway(db, connect)
@@ -86,10 +88,10 @@ try {
           await db.exec('set local role authenticated')
           const hints = await rows("select * from realtime.messages where event = 'vault_changed' order by (payload->>'revision')::bigint")
           const calls = await rows("select * from realtime.messages where event = 'device_pair_requested'")
-          if (process.env.CLAVE_TEST_PAIRING === '1') assert.deepEqual(calls, [
+          if (pairing) assert.deepEqual(calls, [
             { extension: 'broadcast', event: 'device_pair_requested', private: true, payload: {}, topic: 'clave:' + account },
           ])
-          assert.deepEqual(hints.map(h => h.payload), [{ revision: '1' }, { revision: '2' }, { revision: '3' }])
+          assert.deepEqual(hints.map(h => h.payload), Array.from({ length: pairing ? 4 : 3 }, (_, i) => ({ revision: String(i + 1) })))
           const { extension, topic, private: restricted, event, payload } = hints.at(-1)
           assert.equal(restricted, true)
           const frame = { topic: 'realtime:' + topic, event: extension, payload: { type: extension, event, payload } }
@@ -135,7 +137,7 @@ try {
   if (sync) {
     assert.ok(unchanged > 0)
     const [v] = await rows('select revision::text from public.clave_vaults')
-    assert.equal(v.revision, '4')
+    assert.equal(v.revision, pairing ? '5' : '4')
     assert.equal((await rows("select count(*)::text n from clave_internal.devices where revoked_at is not null"))[0].n, '1')
     assert.equal((await rows("select epoch::text from clave_internal.device_heads"))[0].epoch, '2')
     assert.equal((await rows('select * from clave_internal.device_challenges')).length, 0)

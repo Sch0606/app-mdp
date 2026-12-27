@@ -4,6 +4,7 @@
 //! les valeurs reçues. Aucun export métier ne contient cet index.
 use super::*;
 
+mod association;
 mod merge;
 mod restore;
 #[cfg(test)]

@@ -236,9 +236,9 @@ async fn join(ws: &mut Socket, version: u32) {
     .await;
 }
 
-// Banc desktop. La ligne R3 provient du déclencheur SQL, sous RLS.
+// Banc desktop. La dernière révision provient du déclencheur SQL, sous RLS.
 // Seul le serveur Phoenix est remplacé par un pair WebSocket en mémoire.
-pub(in crate::cloud) fn receive_sql(frame: &[u8], sync: impl Fn() -> u64) {
+pub(in crate::cloud) fn receive_sql(frame: &[u8], revision: u64, sync: impl Fn() -> u64) {
     let frame: Value = serde_json::from_slice(frame).unwrap();
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -248,7 +248,7 @@ pub(in crate::cloud) fn receive_sql(frame: &[u8], sync: impl Fn() -> u64) {
             let c = Control(watch::channel(State::default()).0);
             c.open(1);
             c.authenticate(Some(&session(1)));
-            c.observe(1, &report("termine", Some(2)));
+            c.observe(1, &report("termine", Some(revision - 1)));
             let (tx, mut sockets) = mpsc::unbounded_channel();
             let (events, mut statuses) = mpsc::unbounded_channel();
             let driver = c.clone();
@@ -274,7 +274,7 @@ pub(in crate::cloud) fn receive_sql(frame: &[u8], sync: impl Fn() -> u64) {
             for expected in ["connexion", "connecte", "abonne"] {
                 assert_eq!(statuses.recv().await, Some(expected));
             }
-            // A est déjà à R2. Livrer deux fois le même événement validé de B.
+            // Livrer deux fois le même événement validé de B.
             c.0.send_modify(|s| {
                 s.queue.take();
             });
@@ -289,14 +289,16 @@ pub(in crate::cloud) fn receive_sql(frame: &[u8], sync: impl Fn() -> u64) {
             let calls = std::cell::Cell::new(0);
             c.dispatch(
                 |_, op| {
-                    assert!(matches!(op, Operation::Automatique { cible: Some(3), .. }));
+                    assert!(
+                        matches!(op, Operation::Automatique { cible: Some(n), .. } if n == revision)
+                    );
                     calls.set(calls.get() + 1);
                     let r = report("termine", Some(sync()));
                     c.observe(1, &r);
                     std::future::ready(Ok(Status::Coffre(r)))
                 },
                 |r| {
-                    assert_eq!(r.revision, Some(3));
+                    assert_eq!(r.revision, Some(revision));
                     assert!(!c.0.borrow().queue.pending());
                     c.shutdown();
                 },

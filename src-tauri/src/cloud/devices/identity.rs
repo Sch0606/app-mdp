@@ -14,6 +14,27 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    // Consulter la liaison depuis l’écran verrouillé sans créer d’identité
+    // ni charger les clés privées de l’appareil.
+    pub(super) fn read(dir: &Path) -> Result<Option<Self>> {
+        let path = dir.join(MARKER);
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        let mut raw = Vec::new();
+        File::open(path)?
+            .take(MAX_MARKER + 1)
+            .read_to_end(&mut raw)?;
+        if raw.len() as u64 > MAX_MARKER {
+            return Err(Error::Invalid);
+        }
+        let marker: Marker = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
+        marker
+            .public
+            .verify("installation", &marker.public, &marker.signature)?;
+        Ok(Some(marker.public))
+    }
+
     pub(super) fn slot(&self) -> String {
         format!("device.v1.{}", data_encoding::HEXLOWER.encode(&self.id))
     }
@@ -58,19 +79,8 @@ impl Device {
         if !unlocked() {
             return Err(Error::Denied);
         }
-        let marker = if path.try_exists()? {
-            let mut raw = Vec::new();
-            File::open(&path)?
-                .take(MAX_MARKER + 1)
-                .read_to_end(&mut raw)?;
-            if raw.len() as u64 > MAX_MARKER {
-                return Err(Error::Invalid);
-            }
-            let marker: Marker = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
-            marker
-                .public
-                .verify("installation", &marker.public, &marker.signature)?;
-            marker
+        let public = if let Some(public) = Identity::read(dir)? {
+            public
         } else {
             let (public, bytes) = Keys::generate()?;
             let slot = public.slot();
@@ -104,11 +114,10 @@ impl Device {
             }
             #[cfg(unix)]
             File::open(dir)?.sync_all()?;
-            marker
+            marker.public
         };
 
         // Un marqueur existant sans son trousseau ne crée jamais de remplaçant.
-        let public = marker.public;
         let bytes = backend
             .read(&public.slot())
             .map_err(|_| Error::Storage)?

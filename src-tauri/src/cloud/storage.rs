@@ -61,6 +61,13 @@ impl Storage {
         self.slot.is_some()
     }
 
+    pub fn sync_status(&self, account: &str) -> super::Status {
+        match self.active.parent() {
+            Some(dir) => super::devices::sync_status(dir, &*self.backend, account),
+            None => super::Status::Indisponible,
+        }
+    }
+
     pub fn load(&mut self) -> Result<Option<Record>, ()> {
         let interrupted = self.pending.try_exists().map_err(|_| ())?;
         let path = if interrupted {

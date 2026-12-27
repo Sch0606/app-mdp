@@ -345,6 +345,38 @@ fn stale_writer_and_foreign_vault_cannot_overwrite_the_current_document() {
 }
 
 #[test]
+fn independent_migrations_keep_both_versions_even_after_a_purge() {
+    let (_dir, first) = fixture();
+    let remote = first.load_state().unwrap();
+    let id = remote.categories["C"][0].lineage.clone();
+    let mut local = remote.clone();
+    local.causal = None;
+    local.categories.get_mut("C").unwrap()[0].mdp = "modification locale fictive".into();
+    Ledger::initialize(&mut local).unwrap();
+    let combined = Ledger::associate(&local, &remote).unwrap();
+    let local_copy = &combined.categories["C (2)"][0];
+    assert_ne!(local_copy.lineage, id);
+    assert_eq!(local_copy.mdp, local.categories["C"][0].mdp);
+    assert_eq!(combined.categories["C"], remote.categories["C"]);
+    assert_eq!(combined.history.len(), 2);
+    assert!(combined
+        .history
+        .iter()
+        .any(|r| r.categorie == "C (2)" && r.entry.lineage == local_copy.lineage));
+    assert!(Ledger::same_state(&Ledger::merge(&remote, &combined).unwrap(), &combined).unwrap());
+
+    first.delete_password("C".into(), 0).unwrap();
+    first.empty_trash().unwrap();
+    let purged = first.load_state().unwrap();
+    let combined = Ledger::associate(&local, &purged).unwrap();
+    assert!(combined.categories["C"].is_empty());
+    assert_eq!(combined.categories["C (2)"].len(), 1);
+    assert_ne!(combined.categories["C (2)"][0].lineage, id);
+    assert!(combined.causal.as_ref().unwrap().purged.contains_key(&id));
+    assert!(Ledger::associate(&combined, &purged).is_err());
+}
+
+#[test]
 fn expiration_keeps_history_and_blocks_offline_resurrection() {
     let (_d, a) = fixture();
     let (_e, b) = branch(&a);

@@ -34,7 +34,7 @@ fn entry() -> PasswordEntry {
 }
 
 #[test]
-fn no_activation_on_existing_data_and_no_downgrade() {
+fn admin_cannot_skip_initial_publication_checks_or_unlock() {
     let a = Machine::new();
     let local = local(&a);
     let mut send = |_| panic!("Aucun envoi attendu");
@@ -66,6 +66,105 @@ fn no_activation_on_existing_data_and_no_downgrade() {
         Queue::activate(&g, &state, &local, epoch),
         Err(Error::Denied)
     ));
+}
+
+#[test]
+fn joining_populated_vaults_preserves_both_sides_and_replays_once() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let (la, lb) = (local(&a), local(&b));
+    let registry = LocalRegistry(a.dir.path().join("journal"));
+    a.client(&registry).create("Premier", T).unwrap();
+    enroll(&a, &b, &registry, Role::Member);
+    let state = b.client(&registry).observe(T).unwrap().1;
+    let key = b.client(&registry).current_key(T).unwrap();
+    let ctx = |revision| crate::store::SyncContext {
+        project: SCOPE.project,
+        owner: SCOPE.account,
+        vault: SCOPE.vault,
+        epoch: 1,
+        revision,
+    };
+    let sa = la.store.lock().unwrap();
+    sa.add_password("Perso".into(), entry()).unwrap();
+    sa.add_category("Perso (2)".into()).unwrap();
+    let first = sa.load().unwrap()["Perso"][0].clone();
+    let (space, _, doc, _) = sa
+        .reconcile(
+            ctx(0),
+            key.as_ref(),
+            None,
+            &sa.sync_identity().unwrap().0,
+            false,
+        )
+        .unwrap();
+    let epoch = lb.epoch().unwrap();
+    {
+        let sb = lb.active_session(epoch).unwrap();
+        let mut second = entry();
+        second.mdp = "autre valeur fictive".into();
+        second.tags = vec!["Important".into()];
+        sb.add_password("Perso".into(), second).unwrap();
+        sb.add_password("Perso".into(), entry()).unwrap();
+        sb.delete_password("Perso".into(), 1).unwrap();
+        sb.add_category("Vide".into()).unwrap();
+    }
+    let mut send = |_| panic!("Pas d’envoi avant la lecture du coffre distant");
+    let g = Gateway {
+        scope: SCOPE,
+        device: &b.device,
+        pins: &b.storage,
+        session: "test",
+        send: RefCell::new(&mut send),
+        journal: Default::default(),
+        challenge: None,
+    };
+    Queue::activate(&g, &state, &lb, epoch).unwrap();
+    let sb = lb.active_session(epoch).unwrap();
+    let bound = sb.sync_identity().unwrap().0;
+    // Une édition pendant la première lecture doit aussi rejoindre le coffre.
+    sb.add_password("Travail".into(), entry()).unwrap();
+    let second = sb.load().unwrap()["Perso"][0].clone();
+    let before = sb.sync_stamp().unwrap();
+    for (expected, joining) in [(&bound[..], false), ("autre coffre", true)] {
+        assert!(sb
+            .reconcile(ctx(1), key.as_ref(), doc.as_deref(), expected, joining)
+            .is_err());
+        assert_eq!(sb.sync_stamp().unwrap(), before);
+    }
+    let (joined, changed, reply, stamp) = sb
+        .reconcile(ctx(1), key.as_ref(), doc.as_deref(), &bound, true)
+        .unwrap();
+    assert!(changed && reply.is_some() && joined == space);
+    // Interruption entre l’écriture locale et celle de la file du trousseau.
+    let (_, changed, retry, after) = sb
+        .reconcile(ctx(1), key.as_ref(), doc.as_deref(), &bound, true)
+        .unwrap();
+    assert!(!changed && retry.is_some() && stamp == after);
+    let (_, changed, outgoing, _) = sa
+        .reconcile(ctx(2), key.as_ref(), retry.as_deref(), &space, false)
+        .unwrap();
+    assert!(changed && outgoing.is_none());
+    let map = sa.load().unwrap();
+    assert_eq!(map, sb.load().unwrap());
+    assert_eq!(map["Perso"], [first]);
+    assert!(map["Perso (2)"].is_empty() && map["Vide"].is_empty());
+    assert_eq!(map["Perso (3)"], [second]);
+    assert_eq!(map["Travail"].len(), 1);
+    assert_eq!(map.values().map(Vec::len).sum::<usize>(), 3);
+    assert_eq!(sa.trash_contents().unwrap().0[0].categorie, "Perso (3)");
+    let history = sa.history().unwrap();
+    assert_eq!(history.len(), 5);
+    assert_eq!(
+        history
+            .iter()
+            .filter(|r| r.categorie == "Perso (3)")
+            .count(),
+        3
+    );
+    let (_, changed, outgoing, _) = sb
+        .reconcile(ctx(2), key.as_ref(), reply.as_deref(), &space, false)
+        .unwrap();
+    assert!(!changed && outgoing.is_none());
 }
 
 #[test]
@@ -167,16 +266,29 @@ fn two_profiles_race_offline_and_lost_commit() {
         Err(Error::Format)
     ));
     let before = la.active_session(ea).unwrap().sync_stamp().unwrap();
+    let status = || sync_status(a.dir.path(), &a.storage, &bootstrap::uuid(account));
+    assert_eq!(status(), crate::cloud::Status::Pret);
     let mut qa = Queue::publish_local(&ga, &root, &la, ea).unwrap();
+    assert_eq!(status(), crate::cloud::Status::Actif);
+    assert_eq!(
+        sync_status(a.dir.path(), &a.storage, sb),
+        crate::cloud::Status::Indisponible
+    );
     assert!(Queue::publish_local(&ga, &root, &la, ea).is_err());
     qa.pause(&ga, true).unwrap();
+    assert_eq!(status(), crate::cloud::Status::Suspendu);
     let mut qa = Queue::load(&ga).unwrap().unwrap();
     assert!(qa.paused);
     qa.pause(&ga, false).unwrap();
     sync::run(&ga, &root, &la, ea, qa, |_| {}).unwrap();
     assert_eq!(before, la.active_session(ea).unwrap().sync_stamp().unwrap());
-    if std::env::var("CLAVE_TEST_PAIRING").as_deref() == Ok("1") {
+    let pairing = std::env::var("CLAVE_TEST_PAIRING").as_deref() == Ok("1");
+    if pairing {
         use super::super::desktop::pairing::{advance, Outcome, Pairing, Step};
+        lb.active_session(eb)
+            .unwrap()
+            .add_password("B".into(), entry())
+            .unwrap();
         let mut ra = |raw| exchange.borrow_mut()(0, raw);
         let mut rb = |raw| exchange.borrow_mut()(1, raw);
         let mut pa = None;
@@ -318,7 +430,7 @@ fn two_profiles_race_offline_and_lost_commit() {
         |_| panic!("Aucun changement attendu"),
     )
     .unwrap();
-    assert_eq!(revision, 1);
+    assert_eq!(revision, if pairing { 2 } else { 1 });
     assert_eq!(before, lb.active_session(eb).unwrap().sync_stamp().unwrap());
     drop(gb);
     let mut send_b = |raw: Vec<u8>| {
@@ -375,7 +487,7 @@ fn two_profiles_race_offline_and_lost_commit() {
     assert!(conflict.get() && !lost.get());
     resume(lb.epoch().unwrap()).unwrap();
     let frame = exchange.borrow_mut()(0, b"signal".to_vec()).unwrap();
-    crate::cloud::realtime::tests::receive_sql(&frame, || {
+    crate::cloud::realtime::tests::receive_sql(&frame, revision + 2, || {
         let latest = ga.refresh(now()).unwrap();
         sync::run(
             &ga,
@@ -390,6 +502,10 @@ fn two_profiles_race_offline_and_lost_commit() {
     });
     for l in [&la, &lb] {
         let map = l.store.lock().unwrap().load().unwrap();
+        if pairing {
+            assert_eq!(map["B"].len(), 1);
+            assert_eq!(map["B"][0].mdp, entry().mdp);
+        }
         assert_eq!(map["A"][0].notes, "édition A");
         assert_eq!(map["A"][0].email, "b@example.invalid");
         assert_eq!(map["A"][0].totp_secret, entry().totp_secret);

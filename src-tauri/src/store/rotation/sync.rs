@@ -110,8 +110,8 @@ impl PasswordStore {
         Ok(Sha256::digest(read_bounded(&self.data_file, MAX_VAULT_BYTES)?.as_bytes()).into())
     }
 
-    // Le seul remplacement inter-espace admis est le rattachement initial
-    // d’un coffre neuf. Un ajout concurrent fait échouer cette vérification.
+    // Seule la première réception par un membre autorisé peut réunir deux
+    // espaces différents. Le fichier est relu sous verrou après le téléchargement.
     pub(crate) fn reconcile(
         &self,
         context: archive::Context,
@@ -135,17 +135,21 @@ impl PasswordStore {
                 .as_ref()
                 .ok_or(StoreError::InvalidVersion)?
                 .space();
-            let merged = if joining
-                && local.space() == bound
-                && local.pristine()
-                && before.history.is_empty()
-                && before.trash.is_empty()
-                && before.trashed_categories.is_empty()
-            {
-                let mut replica = other.clone();
-                causal::Ledger::fork(&mut replica)?;
-                replica
+            let merged = if joining && local.space() == bound && bound != space {
+                if local.pristine()
+                    && before.history.is_empty()
+                    && before.trash.is_empty()
+                    && before.trashed_categories.is_empty()
+                {
+                    let mut replica = other.clone();
+                    causal::Ledger::fork(&mut replica)?;
+                    replica
+                } else {
+                    causal::Ledger::associate(&before, &other)?
+                }
             } else {
+                // Après une interruption, la copie locale peut déjà contenir
+                // la fusion alors que la file indique encore l’ancien espace.
                 if local.space() != bound && !(joining && local.space() == space) {
                     return Err(StoreError::InvalidVersion);
                 }
@@ -159,13 +163,7 @@ impl PasswordStore {
             }
             before.clone()
         };
-        let changed = state != before;
-        if changed {
-            let bytes = Bundle::seal(current.header, key, &state)?;
-            if !self.verified_replace(bytes, &state, Some(key), |_, _| Ok(()))? {
-                return Err(StoreError::UncertainWrite);
-            }
-        }
+        // Vérifier aussi la taille de l’union avant de modifier le coffre local.
         let outgoing = if publish {
             let next = archive::Context {
                 revision: context.revision + 1,
@@ -175,6 +173,13 @@ impl PasswordStore {
         } else {
             None
         };
+        let changed = state != before;
+        if changed {
+            let bytes = Bundle::seal(current.header, key, &state)?;
+            if !self.verified_replace(bytes, &state, Some(key), |_, _| Ok(()))? {
+                return Err(StoreError::UncertainWrite);
+            }
+        }
         Ok((
             state
                 .causal
@@ -192,6 +197,54 @@ impl PasswordStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_union_keeps_original_vault_and_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let mut store =
+            PasswordStore::new(path.join("data"), path.join("legacy"), path.join("auth"));
+        store
+            .setup_master_password("mot de passe fictif".into())
+            .unwrap();
+        store
+            .add_password(
+                "Local".into(),
+                PasswordEntry {
+                    notes: "x".repeat(4096),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let before = store.sync_stamp().unwrap();
+        let bound = store.sync_identity().unwrap().0;
+        let context = archive::Context {
+            project: [1; 16],
+            owner: [2; 16],
+            vault: [3; 16],
+            epoch: 1,
+            revision: 1,
+        };
+        let mut remote = VaultState::default();
+        remote.categories.insert(
+            "Distant".into(),
+            vec![PasswordEntry {
+                lineage: PasswordStore::new_lineage(),
+                ..Default::default()
+            }],
+        );
+        causal::Ledger::initialize(&mut remote).unwrap();
+        let size = serde_json::to_vec(&remote).unwrap().len();
+        remote.categories.get_mut("Distant").unwrap()[0].notes = "x".repeat(LIMIT - size - 100);
+        let doc = context.seal_state(&[7; 32], &remote).unwrap();
+        assert!(matches!(
+            store.reconcile(context, &[7; 32], Some(&doc), &bound, true),
+            Err(StoreError::TooLarge)
+        ));
+        assert_eq!(store.sync_stamp().unwrap(), before);
+        assert_eq!(store.sync_identity().unwrap().0, bound);
+    }
+
     #[test]
     fn context_integrity_and_independent_keys() {
         let c = archive::Context {

@@ -24,26 +24,45 @@ pub(super) struct Queue {
     pub(super) paused: bool,
 }
 
-fn slot(device: &Device) -> String {
+fn slot(device: &Identity) -> String {
     // Un essai en développement ne vaut jamais consentement pour la version installée.
     let prefix = if cfg!(debug_assertions) {
         "device.sync.v1"
     } else {
         "device.sync.desktop.v1"
     };
-    format!("{prefix}.{}", HEXLOWER.encode(&device.public.id))
+    format!("{prefix}.{}", HEXLOWER.encode(&device.id))
 }
 
 impl Queue {
-    pub fn load(g: &Gateway<'_>) -> Result<Option<Self>> {
-        let Some(raw) = g.pins.read(&slot(g.device)).map_err(|_| Error::Storage)? else {
+    pub(super) fn read(device: &Identity, backend: &dyn Backend) -> Result<Option<Self>> {
+        let Some(raw) = backend.read(&slot(device)).map_err(|_| Error::Storage)? else {
             return Ok(None);
         };
-        let q: Self = serde_json::from_slice(&raw).map_err(|_| Error::Storage)?;
-        if q.scope != g.scope {
+        serde_json::from_slice(&raw)
+            .map(Some)
+            .map_err(|_| Error::Storage)
+    }
+
+    pub fn load(g: &Gateway<'_>) -> Result<Option<Self>> {
+        let queue = Self::read(&g.device.public, g.pins)?;
+        if queue.as_ref().is_some_and(|q| q.scope != g.scope) {
             return Err(Error::Denied);
         }
-        Ok(Some(q))
+        Ok(queue)
+    }
+
+    pub(super) fn status(&self, account: &str) -> Result<crate::cloud::Status> {
+        if self.scope.account != bootstrap::parse_id(account)?
+            || self.scope.project != bootstrap::parse_id(bootstrap::PROJECT)?
+        {
+            return Err(Error::Denied);
+        }
+        Ok(if self.paused {
+            crate::cloud::Status::Suspendu
+        } else {
+            crate::cloud::Status::Actif
+        })
     }
 
     pub fn dirty(&self, local: &AppState, lock: u64) -> Result<bool> {
@@ -57,7 +76,7 @@ impl Queue {
 
     fn save(&self, g: &Gateway<'_>) -> Result<()> {
         let raw = serde_json::to_vec(self).map_err(|_| Error::Storage)?;
-        let name = slot(g.device);
+        let name = slot(&g.device.public);
         g.pins.write(&name, &raw).map_err(|_| Error::Storage)?;
         if g.pins.read(&name).map_err(|_| Error::Storage)?.as_deref() != Some(&raw) {
             return Err(Error::Storage);
@@ -69,7 +88,7 @@ impl Queue {
         Self::bind(g, state, local, lock, false)
     }
 
-    // Action réservée au premier ordinateur, après confirmation locale explicite.
+    // Seul le premier ordinateur peut publier avant toute copie distante.
     pub fn publish_local(
         g: &Gateway<'_>,
         state: &State,
@@ -97,13 +116,14 @@ impl Queue {
             .map_err(|_| Error::Denied)?
             .sync_identity()
             .map_err(|_| Error::Storage)?;
-        if !empty && !publish {
+        let joining = state.active(&g.device.public.id)?.role == Role::Member;
+        if !empty && !publish && !joining {
             return Err(Error::Format);
         }
         let q = Self {
             scope: g.scope,
             space,
-            joining: state.active(&g.device.public.id)?.role == Role::Member,
+            joining,
             revision: 0,
             digest: None,
             stamp: None,
@@ -111,8 +131,7 @@ impl Queue {
             last: 0,
             paused: false,
         };
-        // Ne pas rattacher un coffre existant à un document distant déjà publié.
-        // Aucun consentement durable si la lecture initiale est impossible.
+        // Le premier ordinateur ne doit jamais écraser une publication existante.
         if publish {
             let reply: Reply = g.signed(
                 "pull",

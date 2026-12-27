@@ -35,6 +35,9 @@ pub(crate) enum Action {
 pub(crate) enum Status {
     Coffre(devices::desktop::Report),
     Pret,
+    Actif,
+    Suspendu,
+    Indisponible,
     FacteurRequis,
     ReconnexionRequise,
     NonConfigure,
@@ -386,7 +389,9 @@ impl Auth {
                 return Ok(if !sync_enabled() {
                     Status::NonConfigure
                 } else if session.verified_session().is_some() {
-                    Status::Pret
+                    self.storage.as_ref().map_or(Status::Pret, |store| {
+                        store.sync_status(&session.tokens.user.id)
+                    })
                 } else if !session.tokens.user.protected() {
                     Status::FacteurRequis
                 } else {

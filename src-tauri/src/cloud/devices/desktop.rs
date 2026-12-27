@@ -70,7 +70,6 @@ pub(crate) struct Report {
     disponible: bool,
     suspendu: bool,
     origine: bool,
-    vierge: bool,
     liaison: Option<pairing::View>,
     admin: bool,
     demandes: Vec<(String, String)>,
@@ -174,14 +173,6 @@ fn run(
     );
     let original = original_vault(account, &device, &Native)?;
     report.origine = original.is_some();
-    if matches!(operation, Actualiser | Activer | PublierCoffre | Connecter) {
-        report.vierge = local
-            .active_session(lock)
-            .map_err(|_| Error::Denied)?
-            .sync_identity()
-            .map_err(|_| Error::Storage)?
-            .1;
-    }
     let joined = Native
         .read(&slot)
         .map_err(|_| Error::Storage)?
@@ -217,14 +208,6 @@ fn run(
             .map(|d| d.as_secs())
             .map_err(|_| Error::Invalid)
     };
-    let empty = || {
-        local
-            .active_session(lock)
-            .map_err(|_| Error::Denied)?
-            .sync_identity()
-            .map(|(_, empty)| empty)
-            .map_err(|_| Error::Storage)
-    };
     if matches!(operation, Association(_) | Connecter) && !report.disponible {
         return Err(Error::Denied);
     }
@@ -235,7 +218,7 @@ fn run(
         operation
     };
     if matches!(operation, Association(pairing::Step::Chercher)) {
-        if original.is_some() || !empty()? {
+        if original.is_some() {
             return Err(Error::Format);
         }
         let link = match Pairing::find(&mut relay, account, session, lock, now()?) {
@@ -293,7 +276,10 @@ fn run(
     }
     let operation = if matches!(operation, Connecter) {
         match queue.as_ref() {
-            Some(q) if q.paused => Reactiver,
+            Some(q) if q.paused => {
+                report.etat = "suspendu";
+                return Ok(());
+            }
             Some(_) => Reprendre,
             None if report.origine => PublierCoffre,
             None => Activer,
@@ -305,9 +291,7 @@ fn run(
         use pairing::{Outcome, Step};
         report.admin = report.origine && report.actif;
         let joining = matches!(step, Step::Rejoindre(_));
-        if (joining || matches!(step, Step::Chercher))
-            && (original.is_some() || queue.is_some() || !empty()?)
-        {
+        if (joining || matches!(step, Step::Chercher)) && (original.is_some() || queue.is_some()) {
             return Err(Error::Format);
         }
         if matches!(step, Step::Offrir | Step::Autoriser(_))
@@ -431,7 +415,6 @@ fn run(
         && joined.is_some()
         && original.is_none()
         && queue.is_none()
-        && report.vierge
         && matches!(refreshed, Err(Error::Signature))
     {
         report.etat = "recherche";

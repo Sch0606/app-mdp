@@ -53,3 +53,15 @@ pub(crate) fn prepare(dir: &Path, unlocked: impl Fn() -> bool) {
         eprintln!("Identité d’appareil indisponible. Le coffre local reste accessible.");
     }
 }
+
+pub(super) fn sync_status(dir: &Path, backend: &dyn Backend, account: &str) -> super::Status {
+    let read = || -> Result<super::Status> {
+        if let Some(device) = Identity::read(dir)? {
+            if let Some(queue) = sync::Queue::read(&device, backend)? {
+                return queue.status(account);
+            }
+        }
+        Ok(super::Status::Pret)
+    };
+    read().unwrap_or(super::Status::Indisponible)
+}
