@@ -5,12 +5,12 @@
 
 use std::{collections::HashMap, thread, time::Duration};
 
+use futures_util::StreamExt;
 use zbus::{
-    blocking::{connection::Builder, Connection, MessageIterator, Proxy},
-    message::Type as MessageType,
-    zvariant::{OwnedObjectPath, OwnedValue},
-    MatchRule,
+    connection::Builder, message::Type as MessageType, Connection, MatchRule, MessageStream,
+    OwnedObjectPath, OwnedVariant, Proxy,
 };
+use zruntime::block_on;
 
 use super::{classify_field, FieldKind, FieldRect, FocusChange, FocusedField};
 
@@ -45,18 +45,22 @@ pub fn needs_permission(_prompt: bool) -> bool {
 
 /// Ouvre le bus d’accessibilité et demande aux applications d’exposer leurs
 /// champs (propriété `IsEnabled`, celle qu’activent les lecteurs d’écran).
-fn accessibility_bus() -> zbus::Result<Connection> {
-    let session = Connection::session()?;
-    let status = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status")?;
-    if !status.get_property::<bool>("IsEnabled").unwrap_or(false) {
-        let _ = status.set_property("IsEnabled", true);
+async fn accessibility_bus() -> zbus::Result<Connection> {
+    let session = Connection::session().await?;
+    let status = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status").await?;
+    if !status
+        .get_property::<bool>("IsEnabled")
+        .await
+        .unwrap_or(false)
+    {
+        let _ = status.set_property("IsEnabled", true).await;
     }
-    let launcher = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")?;
-    let address: String = launcher.call("GetAddress", &())?;
-    Builder::address(address.as_str())?.build()
+    let launcher = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus").await?;
+    let address: String = launcher.call("GetAddress", &()).await?;
+    Builder::address(address.as_str()).build().await
 }
 
-fn proxy<'a>(
+async fn proxy<'a>(
     bus: &'a Connection,
     target: &'a Target,
     interface: &'static str,
@@ -67,6 +71,7 @@ fn proxy<'a>(
         target.path.as_str(),
         interface,
     )
+    .await
 }
 
 fn has_state(states: &[u32], state: u32) -> bool {
@@ -75,13 +80,13 @@ fn has_state(states: &[u32], state: u32) -> bool {
         .is_some_and(|word| word & (1 << (state % 32)) != 0)
 }
 
-fn field_kind(bus: &Connection, target: &Target) -> Option<FieldKind> {
-    let accessible = proxy(bus, target, ACCESSIBLE).ok()?;
-    let role: u32 = accessible.call("GetRole", &()).ok()?;
+async fn field_kind(bus: &Connection, target: &Target) -> Option<FieldKind> {
+    let accessible = proxy(bus, target, ACCESSIBLE).await.ok()?;
+    let role: u32 = accessible.call("GetRole", &()).await.ok()?;
     if !matches!(role, ROLE_PASSWORD_TEXT | ROLE_TEXT | ROLE_ENTRY) {
         return None;
     }
-    let states: Vec<u32> = accessible.call("GetState", &()).ok()?;
+    let states: Vec<u32> = accessible.call("GetState", &()).await.ok()?;
     if !has_state(&states, STATE_FOCUSED)
         || has_state(&states, STATE_DEFUNCT)
         || !has_state(&states, STATE_EDITABLE)
@@ -92,14 +97,19 @@ fn field_kind(bus: &Connection, target: &Target) -> Option<FieldKind> {
     }
     let mut name = accessible
         .get_property::<String>("Name")
+        .await
         .unwrap_or_default();
     name.push(' ');
     name.push_str(
         &accessible
             .get_property::<String>("Description")
+            .await
             .unwrap_or_default(),
     );
-    if let Ok(attributes) = accessible.call::<_, _, HashMap<String, String>>("GetAttributes", &()) {
+    if let Ok(attributes) = accessible
+        .call::<_, _, HashMap<String, String>>("GetAttributes", &())
+        .await
+    {
         for key in ["placeholder-text", "id", "name"] {
             if let Some(value) = attributes.get(key) {
                 name.push(' ');
@@ -110,10 +120,13 @@ fn field_kind(bus: &Connection, target: &Target) -> Option<FieldKind> {
     classify_field(&name, role == ROLE_PASSWORD_TEXT)
 }
 
-fn field_rect(bus: &Connection, target: &Target) -> FieldRect {
-    let extents = proxy(bus, target, COMPONENT).and_then(|component| {
-        component.call::<_, _, (i32, i32, i32, i32)>("GetExtents", &(COORD_TYPE_SCREEN,))
-    });
+async fn field_rect(bus: &Connection, target: &Target) -> FieldRect {
+    let Ok(component) = proxy(bus, target, COMPONENT).await else {
+        return FieldRect::default();
+    };
+    let extents = component
+        .call::<_, _, (i32, i32, i32, i32)>("GetExtents", &(COORD_TYPE_SCREEN,))
+        .await;
     match extents {
         // Sous Wayland, les coordonnées « écran » valent souvent 0 ou -1.
         Ok((x, y, width, height)) if width > 0 && height > 0 && (x > 0 || y > 0) => FieldRect {
@@ -127,15 +140,18 @@ fn field_rect(bus: &Connection, target: &Target) -> FieldRect {
     }
 }
 
-fn pid_of(bus: &Connection, bus_name: &str) -> Option<u32> {
+async fn pid_of(bus: &Connection, bus_name: &str) -> Option<u32> {
     let dbus = Proxy::new(
         bus,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus",
     )
+    .await
     .ok()?;
-    dbus.call("GetConnectionUnixProcessID", &(bus_name,)).ok()
+    dbus.call("GetConnectionUnixProcessID", &(bus_name,))
+        .await
+        .ok()
 }
 
 /// Nom de l’exécutable (`/proc/<pid>/exe`), à défaut `/proc/<pid>/comm`.
@@ -152,12 +168,13 @@ fn program_of(pid: u32) -> String {
 }
 
 /// Nom affiché par l’application (racine de son arbre d’accessibilité).
-fn application_name(bus: &Connection, target: &Target) -> String {
-    let Ok(accessible) = proxy(bus, target, ACCESSIBLE) else {
+async fn application_name(bus: &Connection, target: &Target) -> String {
+    let Ok(accessible) = proxy(bus, target, ACCESSIBLE).await else {
         return String::new();
     };
-    let Ok((bus_name, path)) =
-        accessible.call::<_, _, (String, OwnedObjectPath)>("GetApplication", &())
+    let Ok((bus_name, path)) = accessible
+        .call::<_, _, (String, OwnedObjectPath)>("GetApplication", &())
+        .await
     else {
         return String::new();
     };
@@ -166,27 +183,31 @@ fn application_name(bus: &Connection, target: &Target) -> String {
         bus_name,
         path: path.as_str().to_string(),
     };
-    proxy(bus, &root, ACCESSIBLE)
-        .and_then(|app| app.get_property::<String>("Name").map_err(Into::into))
-        .unwrap_or_default()
+    let Ok(app) = proxy(bus, &root, ACCESSIBLE).await else {
+        return String::new();
+    };
+    app.get_property::<String>("Name").await.unwrap_or_default()
 }
 
 /// Annonce au registre AT-SPI que Clave écoute les changements de focus :
 /// certaines applications n’émettent rien sans écouteur déclaré.
-fn register_focus_listener(bus: &Connection) {
+async fn register_focus_listener(bus: &Connection) {
     let Ok(registry) = Proxy::new(
         bus,
         "org.a11y.atspi.Registry",
         "/org/a11y/atspi/registry",
         "org.a11y.atspi.Registry",
-    ) else {
+    )
+    .await
+    else {
         return;
     };
     let event = "object:state-changed:focused";
-    let recent: zbus::Result<()> =
-        registry.call("RegisterEvent", &(event, Vec::<String>::new(), ""));
+    let recent: zbus::Result<()> = registry
+        .call("RegisterEvent", &(event, Vec::<String>::new(), ""))
+        .await;
     if recent.is_err() {
-        let _: zbus::Result<()> = registry.call("RegisterEvent", &(event,));
+        let _: zbus::Result<()> = registry.call("RegisterEvent", &(event,)).await;
     }
 }
 
@@ -195,10 +216,16 @@ fn register_focus_listener(bus: &Connection) {
 fn focus_state(message: &zbus::Message) -> Option<bool> {
     let body = message.body();
     let parsed = body
-        .deserialize::<(String, i32, i32, OwnedValue, HashMap<String, OwnedValue>)>()
+        .deserialize::<(
+            String,
+            i32,
+            i32,
+            OwnedVariant,
+            HashMap<String, OwnedVariant>,
+        )>()
         .map(|(kind, detail, ..)| (kind, detail))
         .or_else(|_| {
-            body.deserialize::<(String, i32, i32, OwnedValue, (String, OwnedObjectPath))>()
+            body.deserialize::<(String, i32, i32, OwnedVariant, (String, OwnedObjectPath))>()
                 .map(|(kind, detail, ..)| (kind, detail))
         });
     let (kind, detail) = parsed.ok()?;
@@ -215,23 +242,27 @@ pub fn watch(
             continue;
         }
         // Un redémarrage du bus ne doit pas obliger à relancer Clave.
-        let _ = listen(&is_enabled, &on_change);
+        let _ = block_on(listen(&is_enabled, &on_change));
         on_change(FocusChange::Elsewhere);
         thread::sleep(Duration::from_secs(2));
     });
 }
 
-fn listen(is_enabled: &dyn Fn() -> bool, on_change: &dyn Fn(FocusChange)) -> zbus::Result<()> {
-    let bus = accessibility_bus()?;
+async fn listen(
+    is_enabled: &dyn Fn() -> bool,
+    on_change: &dyn Fn(FocusChange),
+) -> zbus::Result<()> {
+    let bus = accessibility_bus().await?;
     let rule = MatchRule::builder()
         .msg_type(MessageType::Signal)
-        .interface("org.a11y.atspi.Event.Object")?
-        .member("StateChanged")?
-        .build();
-    let messages = MessageIterator::for_match_rule(rule, &bus, Some(64))?;
-    register_focus_listener(&bus);
+        .interface("org.a11y.atspi.Event.Object")
+        .member("StateChanged")
+        .build()?;
+    let mut messages =
+        MessageStream::for_match_rule(rule, &bus, std::num::NonZeroUsize::new(64)).await?;
+    register_focus_listener(&bus).await;
     let mut last: Option<Target> = None;
-    for message in messages {
+    while let Some(message) = messages.next().await {
         let message = message?;
         if !is_enabled() {
             break;
@@ -259,7 +290,7 @@ fn listen(is_enabled: &dyn Fn() -> bool, on_change: &dyn Fn(FocusChange)) -> zbu
             }
             continue;
         }
-        let Some(pid) = pid_of(&bus, &target.bus_name) else {
+        let Some(pid) = pid_of(&bus, &target.bus_name).await else {
             on_change(FocusChange::Elsewhere);
             continue;
         };
@@ -270,13 +301,13 @@ fn listen(is_enabled: &dyn Fn() -> bool, on_change: &dyn Fn(FocusChange)) -> zbu
         let kind = if super::is_ignored_program(&program) {
             None
         } else {
-            field_kind(&bus, &target)
+            field_kind(&bus, &target).await
         };
         last = kind.map(|_| target.clone());
         on_change(match kind {
             Some(kind) => FocusChange::Field(FocusedField {
-                rect: field_rect(&bus, &target),
-                title: application_name(&bus, &target),
+                rect: field_rect(&bus, &target).await,
+                title: application_name(&bus, &target).await,
                 program,
                 root: pid as isize,
                 target,
@@ -295,12 +326,12 @@ pub fn fill(
     current: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let bus = &target.bus;
-    let editable = proxy(bus, target, EDITABLE_TEXT).map_err(|_| super::CHANGED.to_string())?;
-    if field_kind(bus, target) != Some(kind) || !current() {
+    let editable =
+        block_on(proxy(bus, target, EDITABLE_TEXT)).map_err(|_| super::CHANGED.to_string())?;
+    if block_on(field_kind(bus, target)) != Some(kind) || !current() {
         return Err(super::CHANGED.to_string());
     }
-    let written: bool = editable
-        .call("SetTextContents", &(value,))
+    let written: bool = block_on(editable.call("SetTextContents", &(value,)))
         .map_err(|_| "Cette application n’accepte pas le remplissage automatique.".to_string())?;
     if written {
         Ok(())
