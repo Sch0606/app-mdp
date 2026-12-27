@@ -149,7 +149,7 @@ fn two_profiles_race_offline_and_lost_commit() {
     let ea = la.epoch().unwrap();
     let eb = lb.epoch().unwrap();
     let mut initial = |raw| exchange.borrow_mut()(1, raw);
-    let gb = Gateway {
+    let mut gb = Gateway {
         device: &b.device,
         pins: &b.storage,
         scope,
@@ -158,29 +158,154 @@ fn two_profiles_race_offline_and_lost_commit() {
         journal: RefCell::new(journal),
         challenge: None,
     };
-    gb.client().remember(root.head).unwrap();
-    let request = gb
-        .client()
-        .request("Deuxième ordinateur", Role::Member, now())
-        .unwrap();
-    gb.client().register(request, now()).unwrap();
-    assert!(gb.client().current_key(now()).is_err());
-    ga.refresh(now()).unwrap();
-    let (challenge, verification) = ga.client().challenge(b.id(), now()).unwrap();
-    let (answer, compared) = gb.client().answer(&challenge, now()).unwrap();
-    ga.challenge = Some(challenge);
-    ga.client()
-        .approve(verification, answer, compared, Role::Member, now())
-        .unwrap();
-    let (aa, bb) = (ga.refresh(now()).unwrap(), gb.refresh(now()).unwrap());
-    let qa = Queue::activate(&ga, &aa, &la, ea).unwrap();
     la.active_session(ea)
         .unwrap()
         .add_password("A".into(), entry())
         .unwrap();
-    sync::run(&ga, &aa, &la, ea, qa, |_| {}).unwrap();
+    assert!(matches!(
+        Queue::activate(&ga, &root, &la, ea),
+        Err(Error::Format)
+    ));
+    let before = la.active_session(ea).unwrap().sync_stamp().unwrap();
+    let mut qa = Queue::publish_local(&ga, &root, &la, ea).unwrap();
+    assert!(Queue::publish_local(&ga, &root, &la, ea).is_err());
+    qa.pause(&ga, true).unwrap();
+    let mut qa = Queue::load(&ga).unwrap().unwrap();
+    assert!(qa.paused);
+    qa.pause(&ga, false).unwrap();
+    sync::run(&ga, &root, &la, ea, qa, |_| {}).unwrap();
+    assert_eq!(before, la.active_session(ea).unwrap().sync_stamp().unwrap());
+    if std::env::var("CLAVE_TEST_PAIRING").as_deref() == Ok("1") {
+        use super::super::desktop::pairing::{advance, Outcome, Pairing, Step};
+        let mut ra = |raw| exchange.borrow_mut()(0, raw);
+        let mut rb = |raw| exchange.borrow_mut()(1, raw);
+        let mut pa = None;
+        assert!(matches!(
+            Pairing::find(&mut rb, account, sb, eb, now()),
+            Err(Error::Expired)
+        ));
+        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
+        assert!(matches!(
+            advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea + 1, now()),
+            Err(Error::Expired)
+        ));
+        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
+        assert!(matches!(
+            advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now() + 300),
+            Err(Error::Expired)
+        ));
+        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
+        assert!(matches!(
+            advance(&mut pa, Step::Annuler, &mut ga, &mut ra, ea, now()),
+            Ok(Outcome::Cancelled)
+        ));
+        assert!(matches!(
+            Pairing::find(&mut rb, account, sb, eb, now()),
+            Err(Error::Expired)
+        ));
+        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
+        let mut interrupted = Some(Pairing::find(&mut rb, account, sb, eb, now()).unwrap());
+        advance(
+            &mut interrupted,
+            Step::Chercher,
+            &mut gb,
+            &mut rb,
+            eb,
+            now(),
+        )
+        .unwrap();
+        advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
+        advance(&mut interrupted, Step::Suivre, &mut gb, &mut rb, eb, now()).unwrap();
+        assert!(matches!(
+            advance(
+                &mut interrupted,
+                Step::Rejoindre("différent".into()),
+                &mut gb,
+                &mut rb,
+                eb,
+                now()
+            ),
+            Err(Error::Signature)
+        ));
+        assert!(gb.client().pin().unwrap().is_none());
+        assert!(gb.client().current_key(now()).is_err());
+        advance(&mut pa, Step::Annuler, &mut ga, &mut ra, ea, now()).unwrap();
+        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
+        let mut pb = Some(Pairing::find(&mut rb, account, sb, eb, now()).unwrap());
+        advance(&mut pb, Step::Chercher, &mut gb, &mut rb, eb, now()).unwrap();
+        assert!(matches!(
+            advance(
+                &mut pb,
+                Step::Suivre,
+                &mut gb,
+                &mut |_| Err(Error::Network),
+                eb,
+                now()
+            ),
+            Err(Error::Network)
+        ));
+        assert!(pb.is_some());
+        advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
+        advance(&mut pb, Step::Suivre, &mut gb, &mut rb, eb, now()).unwrap();
+        let check = pa.as_ref().unwrap().view().code();
+        let compared = pb.as_ref().unwrap().view().code();
+        assert_eq!(check, compared);
+        assert!(gb.client().pin().unwrap().is_none());
+        assert!(gb.client().current_key(now()).is_err());
+        advance(
+            &mut pb,
+            Step::Rejoindre(compared.clone()),
+            &mut gb,
+            &mut rb,
+            eb,
+            now(),
+        )
+        .unwrap();
+        advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
+        assert!(gb.client().current_key(now()).is_err());
+        assert!(matches!(
+            advance(
+                &mut pa,
+                Step::Autoriser(compared),
+                &mut ga,
+                &mut ra,
+                ea,
+                now()
+            ),
+            Ok(Outcome::Approved)
+        ));
+        assert!(matches!(
+            advance(&mut pb, Step::Suivre, &mut gb, &mut rb, eb, now()),
+            Ok(Outcome::Receive)
+        ));
+    } else {
+        gb.client().remember(root.head).unwrap();
+        let request = gb
+            .client()
+            .request("Deuxième ordinateur", Role::Member, now())
+            .unwrap();
+        gb.client().register(request, now()).unwrap();
+        assert!(gb.client().current_key(now()).is_err());
+        ga.refresh(now()).unwrap();
+        let (challenge, verification) = ga.client().challenge(b.id(), now()).unwrap();
+        let (answer, compared) = gb.client().answer(&challenge, now()).unwrap();
+        ga.challenge = Some(challenge);
+        ga.client()
+            .approve(verification, answer, compared, Role::Member, now())
+            .unwrap();
+    }
+    ga.challenge = None;
+    let (aa, bb) = (ga.refresh(now()).unwrap(), gb.refresh(now()).unwrap());
+    assert!(matches!(
+        Queue::publish_local(&gb, &bb, &lb, eb),
+        Err(Error::Denied)
+    ));
     let qb = Queue::activate(&gb, &bb, &lb, eb).unwrap();
     sync::run(&gb, &bb, &lb, eb, qb, |_| {}).unwrap();
+    assert_eq!(
+        lb.active_session(eb).unwrap().load().unwrap()["A"][0].mdp,
+        entry().mdp
+    );
     // Rattrapage à révision identique. Le serveur ne renvoie pas CLS6 et
     // le moteur ne doit ni écraser le fichier ni republier.
     let before = lb.active_session(eb).unwrap().sync_stamp().unwrap();

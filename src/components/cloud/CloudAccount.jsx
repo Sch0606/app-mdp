@@ -7,9 +7,9 @@ import { CloudVerification } from './CloudVerification.jsx'
 import { CloudSecurity } from './CloudSecurity.jsx'
 
 const sessions = {
-  connecte: ['Compte Cloud connecté', 'La session prendra fin en quittant Clave. Gérez les ordinateurs dans Paramètres › Sauvegarde.'],
+  connecte: ['Compte Cloud connecté', 'La session prendra fin en quittant Clave.'],
   connecte_a_renforcer: ['Compte Cloud connecté', 'Supabase recommande de renforcer votre mot de passe Cloud.'],
-  connecte_persistant: ['Compte Cloud connecté', 'La session sera renouvelée au démarrage grâce au trousseau système. Gérez les ordinateurs dans Paramètres › Sauvegarde.'],
+  connecte_persistant: ['Compte Cloud connecté', 'La session sera renouvelée au démarrage grâce au trousseau système.'],
   connecte_temporaire: ['Session temporaire', 'Le trousseau système est indisponible. Vous devrez vous reconnecter après avoir quitté Clave.'],
   en_attente: ['Connexion en attente', 'Clave réessaiera automatiquement de renouveler la session.'],
   reprise_bloquee: ['Reprise impossible', 'Vérifiez le trousseau système et relancez Clave, ou déconnectez ce compte de l’appareil.'],
@@ -17,7 +17,7 @@ const sessions = {
 }
 const connected = (status) => Object.hasOwn(sessions, status)
 
-export function CloudAccount({ onBack }) {
+export function CloudAccount({ onBack, onSync }) {
   const [status, setStatus] = useState('chargement')
   const [signup, setSignup] = useState(false)
   const [email, setEmail] = useState('')
@@ -26,12 +26,23 @@ export function CloudAccount({ onBack }) {
   const [notice, setNotice] = useState('')
   const [verification, setVerification] = useState(null)
   const [security, setSecurity] = useState(false)
+  const [sync, setSync] = useState(null)
   const [resendSeconds, setResendSeconds] = useState(0)
   const waiting = resendSeconds > 0
   const verifying = status === 'confirmation'
   const signedIn = connected(status)
   const canRemember = status === 'connecte' || status === 'connecte_a_renforcer' || status === 'connecte_temporaire'
   const active = canRemember || status === 'connecte_persistant'
+
+  useEffect(() => {
+    setSync(null)
+    if (!active || security || verification) return
+    let current = true
+    tauri.invoke('statut_cloud', { synchronisation: true }).then(value => {
+      if (current) setSync(value)
+    }).catch(() => { if (current) setSync('indisponible') })
+    return () => { current = false }
+  }, [active, security, verification, status])
 
   // Le serveur reste responsable des quotas, même si la fenêtre est fermée.
   useEffect(() => {
@@ -197,13 +208,18 @@ export function CloudAccount({ onBack }) {
           <div className="auth-form">
             {active && (
               <div className="cloud-security">
-                <p className="cloud-notice">Une application d’authentification est requise pour récupérer votre compte. Prévoyez un second appareil de secours.</p>
+                {sync === 'pret' ? <>
+                  <p className="cloud-notice">Sur le premier ordinateur, Clave envoie une copie chiffrée du coffre. Sur le second, Clave la récupère après votre accord.</p>
+                  <button type="button" className="primary-button" disabled={busy} onClick={onSync}>Ouvrir et synchroniser</button>
+                </> : sync === 'reconnexion_requise' ?
+                  <p className="cloud-notice">Pour synchroniser, déconnectez-vous puis reconnectez-vous avec votre mot de passe Cloud et le code de votre application.</p> :
+                  <p className="cloud-notice">Une application d’authentification est requise pour récupérer votre compte et synchroniser le coffre. Ajoutez-la dans Sécurité du compte.</p>}
                 <button type="button" className="secondary-button" disabled={busy} onClick={() => setSecurity(true)}>
                   <ShieldCheck size={16} aria-hidden="true" /> Sécurité du compte
                 </button>
               </div>
             )}
-            <button type="button" className="primary-button" onClick={onBack}>Revenir au coffre</button>
+            <button type="button" className={sync === 'pret' ? 'text-button auth-link' : 'primary-button'} onClick={onBack}>Revenir au coffre</button>
             {canRemember && <button type="button" className="secondary-button" disabled={busy} onClick={() => run('memoriser_session_cloud')}>Rester connecté sur cet appareil</button>}
             <button type="button" className="text-button auth-link" disabled={busy} onClick={() => run('deconnecter_cloud')}>Se déconnecter sur cet appareil</button>
             {error && <p className="auth-error" role="alert">{error}</p>}

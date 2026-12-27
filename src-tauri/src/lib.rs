@@ -461,8 +461,14 @@ async fn gerer_ordinateurs_cloud(
 async fn statut_cloud(
     window: tauri::WebviewWindow,
     state: State<'_, cloud::Cloud>,
+    synchronisation: Option<bool>,
 ) -> cloud::Reply {
-    state.execute(window.label(), cloud::Action::Status).await
+    let action = if synchronisation == Some(true) {
+        cloud::Action::SyncStatus
+    } else {
+        cloud::Action::Status
+    };
+    state.execute(window.label(), action).await
 }
 
 #[tauri::command]

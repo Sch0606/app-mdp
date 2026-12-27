@@ -29,7 +29,11 @@ async function start(page, { dark = true, configured = true, offline = false, en
       const account = accounts.get(args.email)
       switch (command) {
         case 'auth_status': return { configured, unlocked: false, recovery_configured: true }
-        case 'statut_cloud': return cloud
+        case 'statut_cloud': return args.synchronisation ? window.syncStatus || 'facteur_requis' : cloud
+        case 'gerer_ordinateurs_cloud': {
+          window.operations.push(args.operation)
+          return { coffre: window.outcomes.shift() }
+        }
         case 'memoriser_session_cloud':
           cloud = available ? 'connecte_persistant' : 'connecte_temporaire'
           return cloud
@@ -64,12 +68,19 @@ async function start(page, { dark = true, configured = true, offline = false, en
           cloud = 'deconnecte'
           return cloud
         case 'unlock': return { ouverture: 'test' }
+        case 'setup_master_password': return { ouverture: 'test', recoveryKey: 'kit-fictif' }
         case 'charger': return { Perso: [] }
         case 'lock': return { configured, unlocked: false }
         default: return undefined
       }
     }
-    window.__TAURI__ = { core: { invoke: window.demoVault(invoke) }, updater: { check: async () => null } }
+    const listeners = new Map()
+    window.emitCloud = (name, payload) => listeners.get(name)?.({ payload })
+    window.__TAURI__ = { core: { invoke: window.demoVault(invoke) }, updater: { check: async () => null },
+      event: { listen: async (name, handler) => {
+        listeners.set(name, handler)
+        return () => { if (listeners.get(name) === handler) listeners.delete(name) }
+      } } }
   }, { dark, configured, offline, enabled, initial, available, expectedPassword, weak })
   await page.goto('/')
   await expect(page.locator('#master-password')).toBeVisible()
@@ -77,6 +88,100 @@ async function start(page, { dark = true, configured = true, offline = false, en
 }
 
 const button = (page, name) => page.getByRole('button', { name, exact: true })
+
+const comparison = 'aabbccdd 00112233 44556677 8899aabb ccddeeff 22334455 66778899 aabbccdd'
+const stage = (phase, code = null) => ({ etat: 'association', liaison: { phase, code } })
+const complete = { actif: true, etat: 'termine', disponible: true }
+async function connectToVault(page, dark, outcomes, cancel = false) {
+  await start(page, { dark })
+  await page.evaluate(replies => {
+    window.syncStatus = 'pret'
+    window.operations = []
+    window.outcomes = replies
+  }, outcomes)
+  await button(page, 'Compte Cloud').click()
+  await fill(page)
+  await button(page, 'Se connecter').click()
+  await button(page, 'Ouvrir et synchroniser').click()
+  expect(await page.evaluate(() => window.operations)).toEqual([])
+  if (cancel) await button(page, 'Annuler la demande').click()
+  await page.locator('#master-password').fill('maitre-local')
+  await button(page, 'Déverrouiller').click()
+  await expect(page.getByTestId('vault-workspace')).toBeVisible()
+}
+
+for (const dark of [true, false]) {
+  test('la connexion associe le second ordinateur sans fichier en thème ' + (dark ? 'sombre' : 'clair'), async ({ page }) => {
+    await connectToVault(page, dark, [{ etat: 'recherche' }, stage('demande'), stage('confirmer', comparison),
+      stage('attente', comparison), complete])
+    await expect(page.getByText('Recherche du coffre')).toBeVisible()
+    await expect(page.locator('.cloud-comparison span')).toHaveText(comparison.split(' '))
+    expect(await page.evaluate(() => window.operations)).toEqual(['connecter', { association: 'chercher' }, { association: 'suivre' }])
+    await button(page, 'Les codes sont identiques').click()
+    await expect(page.getByText('En attente de votre accord')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Coffre synchronisé' })).toBeVisible()
+    expect(await page.evaluate(() => window.operations.slice(-2))).toEqual([{ association: { rejoindre: comparison } }, { association: 'suivre' }])
+    expect(await page.evaluate(() => window.calls.filter(c => c.leaked).map(c => c.command))).toEqual(['unlock'])
+  })
+}
+
+test('le premier ordinateur attend un accord explicite même après le signal privé', async ({ page }) => {
+  await connectToVault(page, true, [{ ...complete, admin: true }, stage('offre'), stage('defi', comparison),
+    stage('comparer', comparison), { etat: 'accepte', actif: true, admin: true }])
+  await expect(page.getByText('Coffre synchronisé')).toBeVisible()
+  await button(page, 'Retour au coffre').click()
+  await page.evaluate(() => window.emitCloud('demande-association'))
+  await expect(page.getByText('Vérifiez le second ordinateur')).toBeVisible()
+  await page.evaluate(() => window.emitCloud('rapport-cloud', { actif: true, etat: 'termine', admin: true }))
+  await expect(page.locator('.cloud-comparison span')).toHaveText(comparison.split(' '))
+  await button(page, 'Autoriser cet ordinateur').click()
+  await expect(page.getByText('Ordinateur autorisé')).toBeVisible()
+  expect(await page.evaluate(() => window.operations)).toEqual(['connecter', { association: 'offrir' },
+    { association: 'suivre' }, { association: 'suivre' }, { association: { autoriser: comparison } }])
+})
+
+test('le verrouillage interrompt la recherche et retire le code', async ({ page }) => {
+  await connectToVault(page, false, [stage('confirmer', comparison)])
+  await expect(page.locator('#task-slot .cloud-comparison')).toBeVisible()
+  await button(page, 'Verrouiller le coffre').first().click()
+  await expect(page.locator('#master-password')).toBeVisible()
+  await expect(page.locator('.cloud-comparison')).toHaveCount(0)
+  await page.evaluate(() => window.emitCloud('demande-association'))
+  expect(await page.evaluate(() => window.operations)).toEqual(['connecter'])
+})
+
+test('annuler avant ouverture conserve un déverrouillage local sans envoi', async ({ page }) => {
+  await connectToVault(page, true, [], true)
+  expect(await page.evaluate(() => window.operations)).toEqual([])
+})
+
+test('un second coffre existant reste accessible après le refus de remplacement', async ({ page }) => {
+  await connectToVault(page, false, [{ etat: 'incompatible' }])
+  await expect(page.getByText(/Clave ne remplace pas un coffre existant/)).toBeVisible()
+  await button(page, 'Retour au coffre').click()
+  await expect(page.getByTestId('vault-workspace')).toBeVisible()
+  expect(await page.evaluate(() => window.operations)).toEqual(['connecter'])
+})
+
+test('sur un ordinateur neuf, le kit local précède la demande d’accès', async ({ page }) => {
+  await start(page, { configured: false, initial: 'connecte' })
+  await page.evaluate(() => {
+    window.syncStatus = 'pret'
+    window.operations = []
+    window.outcomes = [{ etat: 'recherche' }]
+  })
+  await button(page, 'Compte Cloud').click()
+  await button(page, 'Ouvrir et synchroniser').click()
+  await expect(page.getByText('Protéger cet ordinateur')).toBeVisible()
+  await page.locator('#master-password').fill('Nouveau-Secret-1')
+  await button(page, 'Créer le coffre').click()
+  await expect(page.locator('#recovery-key-value')).toBeVisible()
+  expect(await page.evaluate(() => window.operations)).toEqual([])
+  await page.locator('#recovery-kit-saved').check()
+  await page.locator('#confirm-recovery-kit').click()
+  await expect(page.getByText('Recherche du coffre')).toBeVisible()
+  expect(await page.evaluate(() => window.operations)).toEqual(['connecter'])
+})
 async function fill(page, email = 'compte@example.invalid') {
   await page.getByLabel('Adresse e-mail').fill(email)
   await page.getByLabel('Mot de passe Cloud').fill('compte-fictif')

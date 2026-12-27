@@ -235,6 +235,12 @@ fn desktop_signup_otp_totp_and_resume() {
         Ok(Status::Connecte)
     );
     assert!(client.auth.responses.is_empty());
+    if super::super::super::sync_enabled() {
+        assert_eq!(
+            auth.handle(&mut client, Action::SyncStatus),
+            Ok(Status::Pret)
+        );
+    }
     auth.session.as_mut().unwrap().pending = true;
     auth.bootstrap(&mut client);
     assert!(client.result.is_none());

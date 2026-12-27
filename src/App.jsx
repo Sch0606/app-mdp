@@ -16,6 +16,7 @@ import { initialVaultState, loadSnapshot, vaultReducer } from './state/vaultRedu
 import { msUntilNextSwitch, resolveDarkMode } from './lib/theme.js'
 import { allEntries, generateSecurePassword, MAX_TAGS, normalizeSiteUrl, normalizeTags } from './lib/security.js'
 
+const CloudPairing = lazy(() => import('./components/cloud/CloudPairing.jsx').then((module) => ({ default: module.CloudPairing })))
 const BackupDialog = lazy(() => import('./components/overlays/BackupDialog.jsx').then((module) => ({ default: module.BackupDialog })))
 const CategoryContextMenu = lazy(() => import('./components/overlays/CategoryContextMenu.jsx').then((module) => ({ default: module.CategoryContextMenu })))
 const CommandPalette = lazy(() => import('./components/overlays/CommandPalette.jsx').then((module) => ({ default: module.CommandPalette })))
@@ -60,7 +61,6 @@ export function App() {
   const permissionRequest = useRef(0)
   const lastHeartbeat = useRef(Date.now())
   const [phase, setPhase] = useState('loading')
-  const cloudSync = useCloudSync(phase)
   const [screen, setScreen] = useState('vault')
   const [configured, setConfigured] = useState(true)
   const [recoveryAvailable, setRecoveryAvailable] = useState(false)
@@ -72,6 +72,7 @@ export function App() {
   const kitRequest = useRef(0)
   const stopHotkeyCapture = useRef(null)
   const [recoveryKit, setRecoveryKit] = useState(null)
+  const cloudSync = useCloudSync(phase, Boolean(recoveryKit))
   const [systemLock, setSystemLock] = useState(defaultSystemLock)
   const [screenProtection, setScreenProtection] = useState(defaultScreenProtection)
   const [biometry, setBiometry] = useState(emptyBiometry)
@@ -375,6 +376,10 @@ export function App() {
     }
     sessionGeneration.current += 1
     if (status?.recovery_configured !== undefined) recordKitStatus(status)
+    if (status?.recoveryKey) {
+      setRecoveryAvailable(true)
+      setRecoveryKit({ key: status.recoveryKey, mode: 'setup' })
+    }
     dispatch(load)
     setScreen('vault')
     setBusy(false)
@@ -396,10 +401,6 @@ export function App() {
         if (!isCurrentSession(session)) return
         setConfigured(true)
         if (!await openVault(session, result)) return
-        if (result?.recoveryKey) {
-          setRecoveryAvailable(true)
-          setRecoveryKit({ key: result.recoveryKey, mode: 'setup' })
-        }
       }
     } catch (cause) {
       await closeNativeSession(session)
@@ -1300,6 +1301,8 @@ export function App() {
         {phase === 'locked' && (
           <LockScreen
             key="lock"
+            syncRequested={cloudSync.intent}
+            onSync={cloudSync.connect}
             configured={configured}
             kitStatus={kitStatus}
             recoveryAvailable={recoveryAvailable}
@@ -1420,6 +1423,7 @@ export function App() {
         onConfigure={() => { setShareTarget(null); openSettings('sharing') }}
         onClose={() => setShareTarget(null)}
       />
+      {phase === 'unlocked' && cloudSync.link && !recoveryKit && !categoryDialog && !backupDialog && !shareTarget && !importPreview && <CloudPairing {...cloudSync} />}
       <RecoveryKitDialog kit={recoveryKit} onCopy={(key) => copySecure(key, 'Clé de récupération copiée.')} onFeedback={showToast} onClose={cancelKit} onActivate={() => handleSettingsAction('confirm-recovery-kit')} />
       </Suspense>
       <Suspense fallback={null}>

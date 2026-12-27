@@ -423,6 +423,18 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
 .cloud-account .cloud-back { margin-left: -8px; color: var(--text-2); }
 .cloud-account .cloud-code { font-family: var(--mono); letter-spacing: .24em; }
 .cloud-notice { margin: 0; }
+.cloud-comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9ch, 1fr));
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  color: var(--text);
+  font: 600 15px/1.5 var(--mono);
+  text-align: center;
+  user-select: text;
+}
 .cloud-account .cloud-state { display: flex; align-items: center; gap: 7px; color: var(--accent-text); }
 .cloud-account .auth-form { grid-template-columns: minmax(0, 1fr); }
 .cloud-account .auth-submit { white-space: normal; }

@@ -29,6 +29,13 @@ pub(super) struct Verification {
     expected: Hash,
 }
 
+impl Verification {
+    // Empreinte du défi créé localement, jamais celle d’une réponse relayée.
+    pub(super) fn fingerprint(&self) -> Hash {
+        self.challenge
+    }
+}
+
 impl Client<'_> {
     fn id(&self) -> Id {
         self.device.public.id

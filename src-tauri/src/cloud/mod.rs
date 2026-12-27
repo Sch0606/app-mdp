@@ -20,6 +20,7 @@ use zeroize::{Zeroize, Zeroizing};
 pub(crate) enum Action {
     Vault(Task),
     Status,
+    SyncStatus,
     SignUp(String, Zeroizing<String>),
     SignIn(String, Zeroizing<String>),
     Verify(String, Zeroizing<String>),
@@ -33,6 +34,9 @@ pub(crate) enum Action {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Status {
     Coffre(devices::desktop::Report),
+    Pret,
+    FacteurRequis,
+    ReconnexionRequise,
     NonConfigure,
     Deconnecte,
     Confirmation,
@@ -232,6 +236,7 @@ impl Session {
 #[derive(Default)]
 struct Auth {
     approval: Option<devices::desktop::Pending>,
+    pairing: Option<devices::desktop::Pairing>,
     session: Option<Session>,
     // Jamais consulté par remember() ou par la rotation des jetons.
     flow: Option<mfa::Flow>,
@@ -374,8 +379,23 @@ impl Auth {
         let signup = matches!(action, Action::SignUp(..));
         let result = match action {
             Action::Status => return Ok(self.status()),
+            Action::SyncStatus => {
+                let Some(session) = self.session.as_ref().filter(|s| !s.pending) else {
+                    return Ok(self.status());
+                };
+                return Ok(if !sync_enabled() {
+                    Status::NonConfigure
+                } else if session.verified_session().is_some() {
+                    Status::Pret
+                } else if !session.tokens.user.protected() {
+                    Status::FacteurRequis
+                } else {
+                    Status::ReconnexionRequise
+                });
+            }
             Action::SignOut => {
                 self.approval = None;
+                self.pairing = None;
                 self.cancel_flow(client);
                 self.expired = false;
                 let unconfirmed = self.restoring.take().is_some()
@@ -417,6 +437,7 @@ impl Auth {
                     &sid,
                     client,
                     &mut self.approval,
+                    &mut self.pairing,
                 )));
             }
             Action::Security(action) => return self.security(client, action),

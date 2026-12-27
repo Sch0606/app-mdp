@@ -1,5 +1,6 @@
-//! Adaptation du protocole au bureau. Les fichiers publics passent directement
-//! d’un ordinateur à l’autre par le sélecteur natif, jamais par la WebView.
+//! Les paquets publics circulent par le relais ou le sélecteur natif.
+//! Seules les empreintes de comparaison sont transmises à la WebView.
+pub(in crate::cloud::devices) mod pairing;
 use super::{
     bootstrap::{original_vault, parse_id, uuid, PROJECT},
     gateway::Gateway,
@@ -10,6 +11,7 @@ use super::{
 };
 use crate::cloud::{transport::Error as Http, Endpoint, Tokens, Transport};
 use data_encoding::HEXLOWER;
+pub(in crate::cloud) use pairing::Pairing;
 use std::{
     cell::RefCell,
     io::{Read, Write},
@@ -21,7 +23,12 @@ use tauri::{Emitter, Manager};
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
     Actualiser,
+    Connecter,
     Activer,
+    PublierCoffre,
+    Suspendre,
+    Reactiver,
+    Association(pairing::Step),
     Reprendre,
     #[serde(skip)]
     Automatique {
@@ -60,14 +67,18 @@ pub(crate) struct Report {
     derniere: u64,
     pub(in crate::cloud) actif: bool,
     attente: bool,
-    essai: bool,
+    disponible: bool,
+    suspendu: bool,
+    origine: bool,
+    vierge: bool,
+    liaison: Option<pairing::View>,
     admin: bool,
     demandes: Vec<(String, String)>,
     verification: bool,
 }
 
 pub(crate) fn enabled() -> bool {
-    cfg!(debug_assertions) && std::env::var("CLAVE_SYNC_TEST").as_deref() == Ok("synthetique")
+    !cfg!(debug_assertions) || std::env::var("CLAVE_SYNC_TEST").as_deref() == Ok("synthetique")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -139,6 +150,7 @@ fn run(
     session: &str,
     http: &mut impl Transport,
     pending: &mut Option<Pending>,
+    pairing: &mut Option<Pairing>,
     report: &mut Report,
 ) -> Result<()> {
     use Operation::*;
@@ -161,6 +173,15 @@ fn run(
         HEXLOWER.encode(&digest("join", &(project, account, &device.public))?)
     );
     let original = original_vault(account, &device, &Native)?;
+    report.origine = original.is_some();
+    if matches!(operation, Actualiser | Activer | PublierCoffre | Connecter) {
+        report.vierge = local
+            .active_session(lock)
+            .map_err(|_| Error::Denied)?
+            .sync_identity()
+            .map_err(|_| Error::Storage)?
+            .1;
+    }
     let joined = Native
         .read(&slot)
         .map_err(|_| Error::Storage)?
@@ -171,23 +192,13 @@ fn run(
     } else {
         None
     };
-    let Some(vault) = original
-        .or(joined)
-        .or_else(|| transfer.as_ref().map(|t| t.scope.vault))
-    else {
-        report.etat = "inconnu";
-        return Ok(());
-    };
-    let scope = Scope {
-        project,
-        account,
-        vault,
-    };
-    let mut send = |raw: Vec<u8>| {
+    let http = RefCell::new(http);
+    let request = |endpoint, raw: Vec<u8>| {
         if !open() {
             return Err(Error::Denied);
         }
-        http.request(Endpoint::Gateway, raw, Some(&tokens.access_token))
+        http.borrow_mut()
+            .request(endpoint, raw, Some(&tokens.access_token))
             .map_err(|e| match e {
                 Http::Conflict => Error::Conflict,
                 Http::Unavailable | Http::Offline | Http::Limited => Error::Network,
@@ -198,6 +209,66 @@ fn run(
                 _ => Error::Invalid,
             })
     };
+    let mut send = |raw| request(Endpoint::Gateway, raw);
+    let mut relay = |raw| request(Endpoint::Pairing, raw);
+    let now = || {
+        UNIX_EPOCH
+            .elapsed()
+            .map(|d| d.as_secs())
+            .map_err(|_| Error::Invalid)
+    };
+    let empty = || {
+        local
+            .active_session(lock)
+            .map_err(|_| Error::Denied)?
+            .sync_identity()
+            .map(|(_, empty)| empty)
+            .map_err(|_| Error::Storage)
+    };
+    if matches!(operation, Association(_) | Connecter) && !report.disponible {
+        return Err(Error::Denied);
+    }
+    let connecting = matches!(operation, Connecter);
+    let operation = if connecting && original.is_none() && joined.is_none() {
+        Association(pairing::Step::Chercher)
+    } else {
+        operation
+    };
+    if matches!(operation, Association(pairing::Step::Chercher)) {
+        if original.is_some() || !empty()? {
+            return Err(Error::Format);
+        }
+        let link = match Pairing::find(&mut relay, account, session, lock, now()?) {
+            Err(Error::Expired) => {
+                report.etat = "recherche";
+                return Ok(());
+            }
+            other => other?,
+        };
+        if joined.is_some_and(|vault| vault != link.vault()) {
+            return Err(Error::Denied);
+        }
+        *pairing = Some(link);
+    }
+    let Some(vault) = original
+        .or(joined)
+        .or_else(|| transfer.as_ref().map(|t| t.scope.vault))
+        .or_else(|| {
+            if matches!(operation, Association(_)) {
+                pairing.as_ref().map(Pairing::vault)
+            } else {
+                None
+            }
+        })
+    else {
+        report.etat = "inconnu";
+        return Ok(());
+    };
+    let scope = Scope {
+        project,
+        account,
+        vault,
+    };
     let mut g = Gateway {
         device: &device,
         scope,
@@ -206,12 +277,6 @@ fn run(
         send: RefCell::new(&mut send),
         journal: RefCell::new(Journal::default()),
         challenge: None,
-    };
-    let now = || {
-        UNIX_EPOCH
-            .elapsed()
-            .map(|d| d.as_secs())
-            .map_err(|_| Error::Invalid)
     };
     report.verification = pending
         .as_ref()
@@ -222,8 +287,79 @@ fn run(
     let mut queue = Queue::load(&g)?;
     if let Some(q) = &queue {
         report.derniere = q.last;
-        report.actif = report.essai;
+        report.suspendu = q.paused;
+        report.actif = report.disponible && !q.paused;
         report.attente = report.actif && q.dirty(&local, lock)?;
+    }
+    let operation = if matches!(operation, Connecter) {
+        match queue.as_ref() {
+            Some(q) if q.paused => Reactiver,
+            Some(_) => Reprendre,
+            None if report.origine => PublierCoffre,
+            None => Activer,
+        }
+    } else {
+        operation
+    };
+    let operation = if let Association(step) = operation {
+        use pairing::{Outcome, Step};
+        report.admin = report.origine && report.actif;
+        let joining = matches!(step, Step::Rejoindre(_));
+        if (joining || matches!(step, Step::Chercher))
+            && (original.is_some() || queue.is_some() || !empty()?)
+        {
+            return Err(Error::Format);
+        }
+        if matches!(step, Step::Offrir | Step::Autoriser(_))
+            && (!report.actif || queue.as_ref().is_none_or(|q| q.revision == 0))
+        {
+            return Err(Error::Denied);
+        }
+        let result = pairing::advance(pairing, step, &mut g, &mut relay, lock, now()?);
+        report.liaison = pairing.as_ref().map(Pairing::view);
+        match result? {
+            Outcome::Progress => {
+                if joining {
+                    if !open() {
+                        return Err(Error::Denied);
+                    }
+                    Native.write(&slot, &vault).map_err(|_| Error::Storage)?;
+                    if Native
+                        .read(&slot)
+                        .map_err(|_| Error::Storage)?
+                        .as_deref()
+                        .map(Vec::as_slice)
+                        != Some(&vault)
+                    {
+                        return Err(Error::Storage);
+                    }
+                }
+                report.etat = "association";
+                return Ok(());
+            }
+            Outcome::Cancelled => {
+                report.etat = "annule";
+                return Ok(());
+            }
+            Outcome::Approved => {
+                report.etat = "accepte";
+                report.admin = true;
+                return Ok(());
+            }
+            Outcome::Receive => Activer,
+        }
+    } else {
+        operation
+    };
+    if matches!(operation, Suspendre) {
+        if !open() {
+            return Err(Error::Denied);
+        }
+        queue.as_mut().ok_or(Error::Denied)?.pause(&g, true)?;
+        report.suspendu = true;
+        report.actif = false;
+        report.etat = "suspendu";
+        return Ok(());
     }
     if matches!(operation, Reprendre | Automatique { .. } | Reabonner(_)) && !report.actif {
         return Ok(());
@@ -247,7 +383,12 @@ fn run(
             }
         }
     }
-    if matches!(operation, Activer) && !report.essai {
+    if matches!(operation, Activer | PublierCoffre | Reactiver) && !report.disponible {
+        return Err(Error::Denied);
+    }
+    if (matches!(operation, PublierCoffre) && !report.origine)
+        || (matches!(operation, Activer) && report.origine && !cfg!(debug_assertions))
+    {
         return Err(Error::Denied);
     }
     if let Some(mut t) = transfer {
@@ -283,7 +424,20 @@ fn run(
         }
         return Ok(());
     }
-    let state = g.refresh(now()?).map_err(|e| match e {
+    let refreshed = g.refresh(now()?);
+    // Une demande confirmée sur le second écran peut avoir été interrompue
+    // avant l’accord du premier. Rechercher une nouvelle offre du même coffre.
+    if connecting
+        && joined.is_some()
+        && original.is_none()
+        && queue.is_none()
+        && report.vierge
+        && matches!(refreshed, Err(Error::Signature))
+    {
+        report.etat = "recherche";
+        return Ok(());
+    }
+    let state = refreshed.map_err(|e| match e {
         Error::Signature if queue.is_some() || original.is_some() => Error::Revoked,
         Error::Signature => Error::Pending,
         _ => e,
@@ -368,9 +522,18 @@ fn run(
             report.verification = false;
             report.etat = "accepte";
         }
-        Activer | Reprendre | Automatique { .. } => {
-            if matches!(operation, Activer) {
-                queue = Some(Queue::activate(&g, &state, &local, lock)?);
+        Activer | PublierCoffre | Reactiver | Reprendre | Automatique { .. } => {
+            if matches!(operation, Reactiver) {
+                let q = queue.as_mut().filter(|q| q.paused).ok_or(Error::Denied)?;
+                q.pause(&g, false)?;
+                report.actif = true;
+                report.suspendu = false;
+            } else if matches!(operation, Activer | PublierCoffre) {
+                queue = Some(if matches!(operation, PublierCoffre) {
+                    Queue::publish_local(&g, &state, &local, lock)?
+                } else {
+                    Queue::activate(&g, &state, &local, lock)?
+                });
                 report.actif = true;
                 report.attente = true;
             }
@@ -394,7 +557,7 @@ fn run(
             report.etat = "termine";
             report.attente = false;
         }
-        Demander | Repondre => return Err(Error::Denied),
+        Demander | Repondre | Suspendre | Association(_) | Connecter => return Err(Error::Denied),
     }
     Ok(())
 }
@@ -405,13 +568,14 @@ pub(in crate::cloud) fn execute(
     session: &str,
     http: &mut impl Transport,
     pending: &mut Option<Pending>,
+    pairing: &mut Option<Pairing>,
 ) -> Report {
     let mut r = Report {
         etat: "inactif",
-        essai: enabled(),
+        disponible: enabled(),
         ..Report::default()
     };
-    if let Err(e) = run(task, tokens, session, http, pending, &mut r) {
+    if let Err(e) = run(task, tokens, session, http, pending, pairing, &mut r) {
         r.etat = match e {
             Error::Network => "hors_ligne",
             Error::Session => "session",

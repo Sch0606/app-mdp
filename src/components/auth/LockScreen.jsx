@@ -26,7 +26,7 @@ function shellMotion(reduced) {
     : { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0, scale: 1.015, transition: { duration: 0.22, ease: [0.4, 0, 1, 1] } }, transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] } }
 }
 
-export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
+export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover, syncRequested, onSync }) {
   const reduced = useReducedMotion()
   const [password, setPassword] = useState('')
   const [visible, setVisible] = useState(false)
@@ -65,7 +65,7 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
       <motion.main className="auth-shell" {...shellMotion(reduced)}>
         <AuroraBackdrop />
         <Beam active className="auth-beam">
-          <CloudAccount onBack={() => setCloud(false)} />
+          <CloudAccount onBack={() => setCloud(false)} onSync={() => { onSync(true); setCloud(false) }} />
         </Beam>
         <p className="auth-footnote">Le coffre local reste accessible hors ligne.</p>
       </motion.main>
@@ -117,12 +117,14 @@ export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry,
       <Beam active busy={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
         <AuthBrand>
           <button type="button" className="text-button cloud-entry" disabled={verifying}
-            onClick={() => { setPassword(''); setVisible(false); setCloud(true) }}>
+            onClick={() => { onSync(false); setPassword(''); setVisible(false); setCloud(true) }}>
             <UserRound size={15} aria-hidden="true" /> Compte Cloud
           </button>
         </AuthBrand>
         <div className="auth-heading">
-          <h1>{configured ? 'Déverrouiller Clave' : 'Créer votre coffre'}</h1>
+          <h1>{configured ? 'Déverrouiller Clave' : syncRequested ? 'Protéger cet ordinateur' : 'Créer votre coffre'}</h1>
+          {syncRequested && <p className="cloud-notice">{configured ? 'La synchronisation démarrera après le déverrouillage.' : 'Ce mot de passe protège la copie locale. Vous pourrez ensuite retrouver vos accès.'}
+            {' '}<button className="text-button" type="button" disabled={verifying} onClick={() => onSync(false)}>Annuler la demande</button></p>}
           <span>{configured ? 'Saisissez votre mot de passe maître pour retrouver vos accès.' : `Choisissez un mot de passe maître unique d’au moins ${MIN_NEW_PASSWORD_LENGTH} caractères.`}</span>
         </div>
 

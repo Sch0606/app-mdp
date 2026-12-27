@@ -118,6 +118,7 @@ impl Error {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Endpoint {
     Gateway,
+    Pairing,
     SignUp,
     SignIn,
     Verify,
@@ -136,7 +137,7 @@ pub(super) enum Endpoint {
 
 impl Endpoint {
     fn url(&self) -> Result<Url, Error> {
-        if self == &Self::Gateway {
+        if matches!(self, Self::Gateway | Self::Pairing) {
             Url::parse(AUTH).and_then(|base| base.join(&self.path()))
         } else {
             Url::parse(&format!("{AUTH}{}", self.path()))
@@ -156,6 +157,7 @@ impl Endpoint {
     fn path(&self) -> String {
         match self {
             Self::Gateway => "/functions/v1/clave-gateway",
+            Self::Pairing => "/rest/v1/rpc/clave_pairing",
             Self::SignUp => "/signup",
             Self::SignIn => "/token?grant_type=password",
             Self::Verify => "/verify",
@@ -312,7 +314,9 @@ impl Transport for Supabase {
                 return Err(Error::InvalidResponse);
             }
         }
-        if endpoint == Endpoint::Gateway && bearer.is_none_or(str::is_empty) {
+        if matches!(endpoint, Endpoint::Gateway | Endpoint::Pairing)
+            && bearer.is_none_or(str::is_empty)
+        {
             return Err(Error::InsufficientAssurance);
         }
         let url = endpoint.url()?;
@@ -365,7 +369,7 @@ impl Transport for Supabase {
         })?;
         let status = response.status();
         // Le QR SVG de Supabase peut dépasser la limite des réponses JSON ordinaires.
-        let limit = if endpoint == Endpoint::Gateway {
+        let limit = if matches!(endpoint, Endpoint::Gateway | Endpoint::Pairing) {
             8 * 1024 * 1024
         } else if endpoint == Endpoint::Enroll {
             1024 * 1024
@@ -458,11 +462,20 @@ mod tests {
         );
         assert_eq!(Endpoint::Gateway.method(), reqwest::Method::POST);
         assert_eq!(
+            Endpoint::Pairing.url().unwrap().as_str(),
+            "https://bpedafhgfqaqunldmoxi.supabase.co/rest/v1/rpc/clave_pairing"
+        );
+        assert_eq!(Endpoint::Pairing.method(), reqwest::Method::POST);
+        assert_eq!(
             Endpoint::SignUp.url().unwrap().as_str(),
             format!("{AUTH}/signup")
         );
         let mut client = Supabase::new("sb_publishable_0000000000000000".into()).unwrap();
         for bearer in [None, Some("")] {
+            assert!(matches!(
+                client.request(Endpoint::Pairing, Vec::new(), bearer),
+                Err(Error::InsufficientAssurance)
+            ));
             assert!(matches!(
                 client.request(Endpoint::Gateway, Vec::new(), bearer),
                 Err(Error::InsufficientAssurance)

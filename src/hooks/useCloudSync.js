@@ -5,7 +5,10 @@ function canResume(report) {
   return report.actif && !['acces', 'session', 'preuve', 'ancienne', 'corrompu', 'incompatible'].includes(report.etat)
 }
 
-export function useCloudSync(phase) {
+export function useCloudSync(phase, blocked) {
+  const [intent, connect] = useState(false)
+  const [link, setLink] = useState(null)
+  const started = useRef(0)
   const [report, setReport] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -26,6 +29,12 @@ export function useCloudSync(phase) {
       return
     }
     const current = session.current
+    const association = operation?.association
+    const onboarding = operation === 'connecter' || association !== undefined
+    if (operation === 'connecter' || association === 'offrir' || (association === 'chercher' && !started.current)) {
+      started.current = Date.now()
+      setLink({ phase: 'connexion' })
+    }
     clearTimeout(timer.current)
     active.current = true
     setBusy(true)
@@ -36,14 +45,21 @@ export function useCloudSync(phase) {
       if (session.current !== current) return
       if (!result?.coffre) throw 'Connectez-vous à Clave Cloud depuis l’écran de verrouillage.'
       const next = result.coffre
+      if (onboarding) {
+        if (association === 'annuler') setLink(null)
+        else if (next.liaison) setLink(next.liaison)
+        else if (next.etat === 'attente') setLink({ phase: 'interrompu' })
+        else setLink({ phase: next.etat })
+      }
       setReport(next)
       enabled.current = canResume(next)
       if (!enabled.current) queued.current = false
       if (next.etat === 'termine') setRealtime(previous => previous === 'distant' ? 'abonne' : previous)
-      retry = next.actif && ['hors_ligne', 'incertain', 'expire', 'attente'].includes(next.etat)
+      retry = !association && next.actif && ['hors_ligne', 'incertain', 'expire', 'attente'].includes(next.etat)
     } catch (cause) {
       if (session.current !== current) return
       setError(errorMessage(cause, 'Impossible de vérifier le compte Cloud.'))
+      if (onboarding) setLink(association === 'annuler' ? null : { phase: 'erreur' })
       retry = operation === 'reprendre'
     } finally {
       if (session.current === current) {
@@ -59,6 +75,40 @@ export function useCloudSync(phase) {
       }
     }
   }, [])
+
+  useEffect(() => {
+    if (phase !== 'unlocked' || !report?.actif || !report.admin || (link && link.phase !== 'termine') || busy) return
+    let alive = true
+    const stop = tauri.listen('demande-association', () => {
+      if (alive && opened.current && enabled.current) run({ association: 'offrir' })
+    })
+    return () => {
+      alive = false
+      stop.then(unlisten => unlisten()).catch(() => {})
+    }
+  }, [phase, report?.actif, report?.admin, link, busy, run])
+
+  useEffect(() => {
+    if (busy || phase !== 'unlocked' || !link || !started.current) return
+    const search = link.phase === 'recherche'
+    const poll = search || ['offre', 'demande', 'defi', 'attente'].includes(link.phase)
+    if (!poll && !link.code) return
+    const remaining = started.current + 300000 - Date.now()
+    const timeout = setTimeout(() => {
+      if (Date.now() >= started.current + 300000) setLink({ phase: 'expire' })
+      else if (poll) run({ association: search ? 'chercher' : 'suivre' })
+    }, poll ? Math.min(remaining, search ? 3500 : 1800) : remaining)
+    return () => clearTimeout(timeout)
+  }, [busy, link, phase, run])
+
+  function closeLink() {
+    if (busy) return
+    if (['offre', 'demande', 'defi', 'confirmer', 'comparer', 'attente'].includes(link?.phase)) {
+      run({ association: 'annuler' })
+    }
+    started.current = 0
+    setLink(null)
+  }
 
   useEffect(() => {
     let alive = true
@@ -104,9 +154,12 @@ export function useCloudSync(phase) {
   }, [run])
 
   useEffect(() => {
+    if (opened.current && phase !== 'unlocked') connect(false)
     opened.current = phase === 'unlocked'
     if (!opened.current) {
       session.current++
+      started.current = 0
+      setLink(null)
       enabled.current = false
       setRealtime('deconnecte')
       setAutomatic(false)
@@ -118,5 +171,11 @@ export function useCloudSync(phase) {
       setError('')
     }
   }, [phase, run])
-  return { report, busy, error, run, realtime, automatic }
+  // L’ouverture de session doit précéder la consommation de la demande.
+  useEffect(() => {
+    if (phase !== 'unlocked' || blocked || busy || !intent || !opened.current) return
+    connect(false)
+    run('connecter')
+  }, [intent, phase, blocked, busy, run])
+  return { report, busy, error, run, realtime, automatic, intent, connect, link, closeLink }
 }

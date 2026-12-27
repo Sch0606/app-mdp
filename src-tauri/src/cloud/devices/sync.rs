@@ -20,10 +20,18 @@ pub(super) struct Queue {
     stamp: Option<Hash>,
     pending: Option<String>,
     pub last: u64,
+    #[serde(default)]
+    pub(super) paused: bool,
 }
 
 fn slot(device: &Device) -> String {
-    format!("device.sync.v1.{}", HEXLOWER.encode(&device.public.id))
+    // Un essai en développement ne vaut jamais consentement pour la version installée.
+    let prefix = if cfg!(debug_assertions) {
+        "device.sync.v1"
+    } else {
+        "device.sync.desktop.v1"
+    };
+    format!("{prefix}.{}", HEXLOWER.encode(&device.public.id))
 }
 
 impl Queue {
@@ -58,6 +66,29 @@ impl Queue {
     }
 
     pub fn activate(g: &Gateway<'_>, state: &State, local: &AppState, lock: u64) -> Result<Self> {
+        Self::bind(g, state, local, lock, false)
+    }
+
+    // Action réservée au premier ordinateur, après confirmation locale explicite.
+    pub fn publish_local(
+        g: &Gateway<'_>,
+        state: &State,
+        local: &AppState,
+        lock: u64,
+    ) -> Result<Self> {
+        if state.admin(&g.device.public.id)? != &g.device.public {
+            return Err(Error::Denied);
+        }
+        Self::bind(g, state, local, lock, true)
+    }
+
+    fn bind(
+        g: &Gateway<'_>,
+        state: &State,
+        local: &AppState,
+        lock: u64,
+        publish: bool,
+    ) -> Result<Self> {
         if Self::load(g)?.is_some() {
             return Err(Error::Denied);
         }
@@ -66,7 +97,7 @@ impl Queue {
             .map_err(|_| Error::Denied)?
             .sync_identity()
             .map_err(|_| Error::Storage)?;
-        if !empty {
+        if !empty && !publish {
             return Err(Error::Format);
         }
         let q = Self {
@@ -78,9 +109,41 @@ impl Queue {
             stamp: None,
             pending: None,
             last: 0,
+            paused: false,
         };
+        // Ne pas rattacher un coffre existant à un document distant déjà publié.
+        // Aucun consentement durable si la lecture initiale est impossible.
+        if publish {
+            let reply: Reply = g.signed(
+                "pull",
+                state.head,
+                Pull {
+                    epoch: state.epoch,
+                    known: None,
+                },
+                None,
+            )?;
+            if reply.verify(&q)?.0 != 0 {
+                return Err(Error::Format);
+            }
+            if local
+                .active_session(lock)
+                .map_err(|_| Error::Denied)?
+                .sync_identity()
+                .map_err(|_| Error::Storage)?
+                .0
+                != q.space
+            {
+                return Err(Error::Format);
+            }
+        }
         q.save(g)?;
         Ok(q)
+    }
+
+    pub fn pause(&mut self, g: &Gateway<'_>, paused: bool) -> Result<()> {
+        self.paused = paused;
+        self.save(g)
     }
 }
 
@@ -174,6 +237,9 @@ pub(super) fn run(
     mut q: Queue,
     notify: impl Fn(&str),
 ) -> Result<(u64, u64)> {
+    if q.paused {
+        return Err(Error::Denied);
+    }
     let epoch = state.epoch;
     let key = g.client().open_current(&g.journal.borrow(), state)?;
     for _ in 0..3 {
@@ -205,6 +271,9 @@ pub(super) fn run(
             return Ok((q.last, q.revision));
         }
         let (revision, remote) = reply.verify(&q)?;
+        if !q.joining && q.revision == 0 && revision != 0 && q.pending.is_none() {
+            return Err(Error::Format);
+        }
         if q.pending.is_some() && revision > q.revision && q.pending != reply.digest {
             notify("conflit");
         }
@@ -311,6 +380,7 @@ mod tests {
             stamp: None,
             pending: None,
             last: 0,
+            paused: false,
         };
         let mut r = Reply {
             revision: "0".into(),

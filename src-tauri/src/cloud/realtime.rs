@@ -202,6 +202,7 @@ impl Control {
                     | "incompatible"
                     | "erreur"
                     | "inactif"
+                    | "suspendu"
                     | "inconnu"
                     | "stockage"
                     | "taille"

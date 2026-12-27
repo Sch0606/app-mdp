@@ -65,6 +65,18 @@ try {
       if (body === 'fin') break
       const session = sessions[Number(body[0])]
       const raw = body.slice(1)
+      if (raw !== 'signal' && JSON.parse(raw).p_action) {
+        const { p_action, p_id, p_packet } = JSON.parse(raw)
+        const claims = { sub: account, session_id: session, aal: 'aal2', is_anonymous: false, exp: 4102444800,
+          role: 'authenticated', aud: 'authenticated', amr: [{ method: 'password' }, { method: 'totp' }] }
+        await db.exec('begin')
+        await rows("select set_config('request.jwt.claims',$1,true)", [JSON.stringify(claims)])
+        await db.exec('set local role authenticated')
+        const [result] = await rows('select public.clave_pairing($1,$2,$3) as reply', [p_action, p_id, JSON.stringify(p_packet)])
+        await db.exec('commit')
+        process.stdout.write(JSON.stringify(result.reply) + '\n')
+        continue
+      }
       if (raw === 'signal') {
         const claims = { sub: account, session_id: session, aal: 'aal2', is_anonymous: false, exp: 4102444800 }
         await db.exec('begin')
@@ -72,7 +84,11 @@ try {
           await rows("select set_config('request.jwt.claims',$1,true),set_config('realtime.topic',$2,true)",
             [JSON.stringify(claims), 'clave:' + account])
           await db.exec('set local role authenticated')
-          const hints = await rows("select * from realtime.messages order by (payload->>'revision')::bigint")
+          const hints = await rows("select * from realtime.messages where event = 'vault_changed' order by (payload->>'revision')::bigint")
+          const calls = await rows("select * from realtime.messages where event = 'device_pair_requested'")
+          if (process.env.CLAVE_TEST_PAIRING === '1') assert.deepEqual(calls, [
+            { extension: 'broadcast', event: 'device_pair_requested', private: true, payload: {}, topic: 'clave:' + account },
+          ])
           assert.deepEqual(hints.map(h => h.payload), [{ revision: '1' }, { revision: '2' }, { revision: '3' }])
           const { extension, topic, private: restricted, event, payload } = hints.at(-1)
           assert.equal(restricted, true)
