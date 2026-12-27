@@ -18,6 +18,8 @@ const sessions = {
 const connected = (status) => Object.hasOwn(sessions, status)
 const syncNotices = {
   chargement: 'Vérification de la synchronisation…',
+  pret: 'Synchronisation à configurer',
+  actif: 'Synchronisation activée',
   suspendu: 'Synchronisation en pause. Vous pouvez la reprendre dans Paramètres › Sauvegarde.',
   reconnexion_requise: 'Pour synchroniser, déconnectez-vous puis reconnectez-vous avec votre mot de passe Cloud et le code de votre application.',
   facteur_requis: 'Une application d’authentification est requise pour récupérer votre compte et synchroniser le coffre. Ajoutez-la dans Sécurité du compte.',
@@ -40,7 +42,7 @@ export function CloudAccount({ onBack }) {
   const signedIn = connected(status)
   const canRemember = status === 'connecte' || status === 'connecte_a_renforcer' || status === 'connecte_temporaire'
   const active = canRemember || status === 'connecte_persistant'
-  const syncEnabled = active && (sync === 'pret' || sync === 'actif')
+  const syncNotice = active && (sync === 'pret' || sync === 'actif') ? syncNotices[sync] : ''
 
   useEffect(() => {
     setSync('chargement')
@@ -55,8 +57,8 @@ export function CloudAccount({ onBack }) {
   // Après une connexion réussie, revenir directement au mot de passe maître.
   // Une visite ultérieure du compte laisse les réglages accessibles.
   useEffect(() => {
-    if (justSignedIn && syncEnabled) onBack(true)
-  }, [justSignedIn, syncEnabled, onBack])
+    if (justSignedIn && syncNotice) onBack(syncNotice)
+  }, [justSignedIn, syncNotice, onBack])
 
   // Le serveur reste responsable des quotas, même si la fenêtre est fermée.
   useEffect(() => {
@@ -90,7 +92,7 @@ export function CloudAccount({ onBack }) {
   function leave() {
     // L’accès hors ligne ne doit jamais attendre la réponse du serveur.
     if (verification || security || busy) tauri.invoke('annuler_verification_cloud').catch(() => {})
-    onBack(syncEnabled)
+    onBack(syncNotice)
   }
 
   function finishVerification(next) {
@@ -227,7 +229,7 @@ export function CloudAccount({ onBack }) {
             {active && (
               <div className="cloud-security">
                 <p className="cloud-notice" role="status">
-                  {syncEnabled ? 'Synchronisation activée' : syncNotices[sync] || 'Synchronisation indisponible sur cet ordinateur.'}
+                  {syncNotices[sync] || 'Synchronisation indisponible sur cet ordinateur.'}
                 </p>
                 <button type="button" className="secondary-button" disabled={busy} onClick={() => setSecurity(true)}>
                   <ShieldCheck size={16} aria-hidden="true" /> Sécurité du compte

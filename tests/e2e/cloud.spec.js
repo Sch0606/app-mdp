@@ -105,7 +105,7 @@ async function connectToVault(page, dark, outcomes) {
   await button(page, 'Compte Cloud').click()
   await fill(page)
   await button(page, 'Se connecter').click()
-  await expect(page.getByText('Synchronisation activée')).toBeVisible()
+  await expect(page.getByText('Synchronisation à configurer')).toBeVisible()
   await expect(button(page, 'Ouvrir et synchroniser')).toHaveCount(0)
   expect(await page.evaluate(() => window.operations)).toEqual([])
   await unlock(page)
@@ -168,7 +168,7 @@ test('la déconnexion avant ouverture conserve un déverrouillage local sans env
   await start(page, { initial: 'connecte' })
   await page.evaluate(() => { window.syncStatus = 'pret' })
   await button(page, 'Compte Cloud').click()
-  await expect(page.getByText('Synchronisation activée')).toBeVisible()
+  await expect(page.getByText('Synchronisation à configurer')).toBeVisible()
   await button(page, 'Se déconnecter sur cet appareil').click()
   await expect(page.getByLabel('Mot de passe Cloud')).toBeVisible()
   await button(page, 'Retour au coffre local').click()
@@ -191,6 +191,17 @@ test('une session mémorisée démarre sans passer par l’écran du compte', as
   await unlock(page)
   await expect.poll(() => callsTo(page, 'statut_cloud')).toBe(2)
   expect(await page.evaluate(() => window.operations)).toEqual(['connecter'])
+})
+
+test('seul un coffre déjà lié annonce une synchronisation active avant l’ouverture', async ({ page }) => {
+  await start(page, { initial: 'connecte' })
+  await page.evaluate(() => { window.syncStatus = 'actif' })
+  await button(page, 'Compte Cloud').click()
+  await expect(page.getByText('Synchronisation activée')).toBeVisible()
+  await button(page, 'Revenir au coffre').click()
+  await expect(page.locator('#master-password')).toBeVisible()
+  await expect(page.getByText('Synchronisation activée')).toBeVisible()
+  expect(await page.evaluate(() => window.operations)).toEqual([])
 })
 
 test('la première synchronisation reprend au retour du réseau sans nouvelle action', async ({ page }) => {

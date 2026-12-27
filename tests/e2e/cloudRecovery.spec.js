@@ -141,7 +141,7 @@ for (const dark of [true, false]) {
     await expect(page.getByText('Compte Cloud connecté')).toHaveCount(0)
     await page.getByLabel('Secours').check()
     await verify(page, '004242')
-    await expect(page.getByText('Synchronisation activée')).toBeVisible()
+    await expect(page.getByText('Synchronisation à configurer')).toBeVisible()
     await expect(page.locator('#master-password')).toHaveValue('')
     const calls = await page.evaluate(() => window.calls)
     expect(calls.filter(c => c === 'reinitialiser_mot_de_passe_cloud')).toHaveLength(1)
