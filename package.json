@@ -8,6 +8,8 @@
     "dev": "node tools/tauri.cjs dev",
     "demo:maj": "node tools/previewUpdates.mjs maj",
     "demo:nouveautes": "node tools/previewUpdates.mjs nouveautes",
+    "demo:sync": "node tools/previewUpdates.mjs sync",
+    "demo:sync-bouton": "node tools/previewUpdates.mjs sync-bouton",
     "build": "tauri build",
     "web:dev": "vite",
     "web:build": "vite build",

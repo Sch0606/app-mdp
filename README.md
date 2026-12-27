@@ -85,6 +85,23 @@ officiel et de ses limites (10 liens par minute et par adresse IP, quotas de l�
 Cloudflare). Vous pouvez aussi déployer votre propre instance du Worker : voir
 [`cloudflare-worker/README.md`](cloudflare-worker/README.md).
 
+## Tester le bouton Synchronisation sans compte
+
+Lancez `pnpm demo:sync-bouton` à la racine du projet. Le navigateur ouvre un coffre
+fictif déjà associé. Cliquez sur **Synchronisation** au-dessus de **Paramètres**
+pour accéder aux réglages. Changez un favori pour voir « En cours… » puis « À jour ».
+Ce délai est simulé. La démo ne contacte pas Clave Cloud. Arrêtez-la avec `Ctrl+C`.
+
+Consultez les mesures des 35 actions [sur Supabase avant et après optimisation](docs/optimisation-synchronisation.md)
+et [entre deux coffres en local](docs/latence-synchronisation.md).
+
+## Tester la première synchronisation
+
+Lancez `pnpm demo:sync` à la racine du projet. Le navigateur ouvre un coffre fictif.
+Après la rotation de l’icône, saisissez `000042` puis choisissez **Autoriser**.
+Un autre code permet de tester le refus. Actualisez la page pour recommencer ou
+arrêtez la démo avec `Ctrl+C`. La démo ne contacte pas Clave Cloud.
+
 ## Prévisualiser les notifications de mise à jour
 
 | Commande | Aperçu |
