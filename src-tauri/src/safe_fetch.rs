@@ -145,18 +145,35 @@ pub(crate) async fn realtime_socket(url: Url) -> Result<tokio::net::TcpStream, (
         .map_err(|_| ())
 }
 
-/// Client à usage unique pour les requêtes Auth. Aucune redirection avec les
-/// identifiants, même vers une autre adresse publique.
-pub(crate) fn auth_client(url: &Url) -> Result<reqwest::blocking::Client, String> {
-    let (host, address) = validate_target(url)?;
-    crate::pq_tls::client_builder()
+pub(crate) struct AuthClient {
+    target: (String, SocketAddr),
+    client: reqwest::blocking::Client,
+}
+
+/// Revalider chaque destination avant de réutiliser la connexion du worker.
+/// Aucun identifiant par défaut, aucune redirection, même vers un autre hôte public.
+pub(crate) fn auth_client(
+    url: &Url,
+    cached: &mut Option<AuthClient>,
+) -> Result<reqwest::blocking::Client, String> {
+    let target = validate_target(url)?;
+    if let Some(previous) = cached.as_ref().filter(|c| c.target == target) {
+        return Ok(previous.client.clone());
+    }
+    let client = crate::pq_tls::client_builder()
         .https_only(true)
         .no_proxy()
-        .resolve(&host, address)
+        .resolve(&target.0, target.1)
+        .pool_max_idle_per_host(1)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(Duration::from_secs(15))
         .build()
-        .map_err(|_| "Connexion au compte indisponible.".into())
+        .map_err(|_| "Connexion au compte indisponible.")?;
+    *cached = Some(AuthClient {
+        target,
+        client: client.clone(),
+    });
+    Ok(client)
 }
 
 /// GET sans suivi automatique des redirections : chaque saut est revalidé.
@@ -296,6 +313,21 @@ mod tests {
         );
         let bytes = super::read_prefix(page.as_bytes(), 64).unwrap();
         assert_eq!(bytes, &page.as_bytes()[..64]);
+    }
+
+    #[test]
+    fn cloud_client_revalidates_the_destination_even_with_a_warm_pool() {
+        // Adresses littérales, aucune connexion ni requête DNS.
+        let mut cached = None;
+        let client = |cache: &mut _, url| super::auth_client(&Url::parse(url).unwrap(), cache);
+        client(&mut cached, "https://1.1.1.1/auth").unwrap();
+        client(&mut cached, "https://1.1.1.1/sync").unwrap();
+        assert!(client(&mut cached, "https://127.0.0.1/").is_err());
+        assert!(client(&mut cached, "http://1.1.1.1/").is_err());
+        assert!(client(&mut cached, "https://1.1.1.1:8080/").is_err());
+        assert_eq!(cached.as_ref().unwrap().target.0, "1.1.1.1");
+        client(&mut cached, "https://1.0.0.1/").unwrap();
+        assert_eq!(cached.unwrap().target.0, "1.0.0.1");
     }
 
     #[test]

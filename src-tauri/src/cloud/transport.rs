@@ -7,12 +7,16 @@ use url::Url;
 use zeroize::Zeroizing;
 
 pub(super) const AUTH: &str = "https://bpedafhgfqaqunldmoxi.supabase.co/auth/v1";
+// La passerelle effectue plusieurs allers-retours SQL par requête.
+const DATABASE_REGION: &str = "eu-west-1";
 const MAX_RESPONSE: usize = 64 * 1024;
 
 pub(super) struct Supabase {
     pub(super) key: String,
     pub dir: Option<std::path::PathBuf>,
     attempt: Option<(String, Option<std::time::Instant>)>,
+    http: Option<safe_fetch::AuthClient>,
+    automatic_region_until: Option<std::time::Instant>,
     pending_recovery: Option<reqwest::blocking::RequestBuilder>,
 }
 
@@ -31,8 +35,27 @@ impl Supabase {
             key,
             dir: None,
             attempt: None,
+            http: None,
+            automatic_region_until: None,
             pending_recovery: None,
         })
+    }
+
+    fn gateway_region(&self, endpoint: &Endpoint) -> Option<&'static str> {
+        (*endpoint == Endpoint::Gateway
+            && self
+                .automatic_region_until
+                .is_none_or(|t| std::time::Instant::now() >= t))
+        .then_some(DATABASE_REGION)
+    }
+
+    fn region_unavailable(&mut self, endpoint: &Endpoint) {
+        // Une région imposée ne bascule pas automatiquement. Laisser Supabase
+        // router les prochains appels, sans rejouer une écriture incertaine.
+        if self.gateway_region(endpoint).is_some() {
+            self.automatic_region_until =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        }
     }
 }
 
@@ -320,7 +343,7 @@ impl Transport for Supabase {
             return Err(Error::InsufficientAssurance);
         }
         let url = endpoint.url()?;
-        let client = safe_fetch::auth_client(&url).map_err(|_| {
+        let client = safe_fetch::auth_client(&url, &mut self.http).map_err(|_| {
             if endpoint == Endpoint::Recover {
                 Error::Offline
             } else {
@@ -342,6 +365,9 @@ impl Transport for Supabase {
                     "application/json"
                 },
             );
+        if let Some(region) = self.gateway_region(&endpoint) {
+            request = request.header("x-region", region);
+        }
         if endpoint.method() != reqwest::Method::GET && endpoint.method() != reqwest::Method::DELETE
         {
             request = request.body(reqwest::blocking::Body::sized(
@@ -360,6 +386,7 @@ impl Transport for Supabase {
             return Ok(Zeroizing::new(Vec::new()));
         }
         let response = request.send().map_err(|error| {
+            self.region_unavailable(&endpoint);
             // Après envoi, une réponse perdue peut cacher une rotation déjà effectuée.
             if endpoint == Endpoint::Refresh && !error.is_connect() {
                 Error::InvalidResponse
@@ -368,6 +395,9 @@ impl Transport for Supabase {
             }
         })?;
         let status = response.status();
+        if status.is_server_error() {
+            self.region_unavailable(&endpoint);
+        }
         // Le QR SVG de Supabase peut dépasser la limite des réponses JSON ordinaires.
         let limit = if matches!(endpoint, Endpoint::Gateway | Endpoint::Pairing) {
             8 * 1024 * 1024
@@ -454,6 +484,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_gateway_prefers_the_database_region_and_falls_back_temporarily() {
+        let mut client = Supabase::new("sb_publishable_0000000000000000".into()).unwrap();
+        assert_eq!(client.gateway_region(&Endpoint::Gateway), Some("eu-west-1"));
+        for endpoint in [Endpoint::Pairing, Endpoint::SignIn, Endpoint::User] {
+            assert_eq!(client.gateway_region(&endpoint), None);
+            client.region_unavailable(&endpoint);
+        }
+        assert_eq!(client.gateway_region(&Endpoint::Gateway), Some("eu-west-1"));
+        client.region_unavailable(&Endpoint::Gateway);
+        assert_eq!(client.gateway_region(&Endpoint::Gateway), None);
+        client.automatic_region_until = Some(std::time::Instant::now());
+        assert_eq!(client.gateway_region(&Endpoint::Gateway), Some("eu-west-1"));
+    }
+
+    #[test]
     fn gateway_requires_a_session_and_uses_the_project_origin() {
         let url = Endpoint::Gateway.url().unwrap();
         assert_eq!(
@@ -485,7 +530,7 @@ mod tests {
         if std::env::var("CLAVE_TEST_GATEWAY_HEAD").as_deref() == Ok("1") {
             let key = env!("CLAVE_COMPILED_PUBLISHABLE_KEY");
             assert!(is_publishable(key));
-            let response = safe_fetch::auth_client(&url)
+            let response = safe_fetch::auth_client(&url, &mut client.http)
                 .unwrap()
                 .head(url)
                 .header("apikey", key)
