@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>La première trace · La Plagne</title>
+<link rel="icon" href="data:,">
+<style>
+:root {color-scheme:dark;--blanc:#f7f5ef;--noir:#0d1218;--accent:#ff784f;--texte:#b8c2ce;--ligne:#34404c;--r:6px}
+*{box-sizing:border-box}
+body{margin:0 auto;width:min(94%,1760px);background:var(--noir);color:var(--blanc);font:16px/1.5 system-ui,sans-serif}
+header,footer,.ligne{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{margin:6vh 0 4vh;border-bottom:1px solid var(--ligne);padding-bottom:18px}
+header span,small{font-size:12px;letter-spacing:.18em;text-transform:uppercase;font-weight:600}
+header span:before{content:"";display:inline-block;background:var(--accent);height:12px;width:12px;border-radius:50%;margin-right:12px}
+h1{font:italic 400 clamp(36px,4vw,70px)/1.05 Georgia,serif;letter-spacing:-.04em;margin:.2em 0 .45em}
+h2{font-size:18px;margin:12px 0 2px}
+main{display:grid;grid-template-columns: minmax(0,1fr) clamp(366px,28vw,510px);gap:3vw;align-items:start}
+video{display:block;width:100%;border:0;background:var(--noir)}
+video{aspect-ratio:1920/816}
+input[type=number]{background:var(--noir);color:var(--blanc);font:16px/1.5 system-ui;width:100px;border:1px solid var(--ligne);padding:6px;border-radius:var(--r)}
+output{font-variant-numeric:tabular-nums}
+#info{overflow-wrap:anywhere}
+#marque{height:3px;background:var(--ligne);margin:18px 0 0}
+#barre{background:var(--accent);height:100%;width:0}
+#reglages p{font-size:14px}
+p,footer,small{color:var(--texte)}
+p{font-size:15px;margin:.6em 0 1.25em}
+button{color:var(--blanc);background:transparent;border:1px solid var(--ligne);font:600 14px/1 system-ui;padding:13px 15px;border-radius:var(--r);cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--blanc)}
+#load{background:var(--accent);color:var(--noir);border:none}
+#offset{font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+footer{border-top:1px solid var(--ligne);padding:20px 0;margin-top:3vh;font-size:13px}
+a{color:inherit;text-underline-offset:4px}
+aside .ligne{margin-top:16px}
+@media(max-width:950px){header{margin-top:16px}main{display:block}aside{max-width:560px}video{max-height:37vh}p{margin:.5em 0}footer{margin-top:18px}}
+</style>
+<header><span>La Plagne</span><small>Montage de travail &nbsp; / &nbsp; 48,8 s</small></header>
+<h1>La première trace</h1>
+<main>
+<section>
+<video id="film" playsinline controls src="../renders/La-Plagne/La-Plagne-brouillon.mp4" poster="../renders/La-Plagne/La-Plagne-affiche.jpg" preload="auto" aria-label="Bande-annonce La Plagne"></video>
+<div id="marque"><div id="barre"></div></div><div class="ligne"><p id="info" role="status">Le brouillon contient « Sillage », une composition originale provisoire.</p><output id="chrono">00,00 s</output></div>
+</section>
+<aside>
+<small>Référence musicale</small>
+<h2>High Hopes · Panic! At The Disco</h2>
+<p>Le montage suit les deux derniers refrains à 164 battements par minute. La chanson reste à autoriser.</p>
+<input type="file" id="master" accept="audio/*" hidden>
+<button id="load">Écouter avec un fichier autorisé</button>
+<div id="reglages" hidden>
+<div class="ligne">
+<label for="offset">Départ du morceau en secondes</label>
+<input id="offset" type="number" step="0.01" value="0" min="0">
+</div>
+<div class="ligne">
+<button id="avant">− 1 image</button>
+<button id="apres">+ 1 image</button>
+<button id="repartir">Rejouer</button>
+</div>
+<p>Réglez le départ pour entendre le retour de la batterie à 23,42 s dans le film. Chaque image correspond à 40 ms.</p>
+<button id="retour">Revenir à la musique provisoire</button>
+</div>
+<p><a href="https://www.youtube.com/watch?v=IPXIgEAGe4U&t=146s" target="_blank" rel="noopener">Voir le repère du clip sur YouTube</a></p>
+</aside>
+</main>
+<footer><span>Projection privée · Les fichiers restent sur cet appareil.</span>
+<span>25 images par seconde &nbsp; / &nbsp; 2,35:1</span></footer>
+<script>
+const $=id=>document.getElementById(id)
+const film=$('film'),info=$('info'),offset=$('offset'),initial=info.textContent
+const son=new Audio(),bruit=new Audio('../renders/La-Plagne/La-Plagne-bruitages.wav')
+let actif=false,fichier=''
+function arret(){
+  son.pause()
+  bruit.pause()
+}
+function solo(){
+  film.pause()
+  arret()
+  actif=false
+  $('reglages').hidden=true
+  film.muted=false
+  info.textContent=initial
+  if(fichier)URL.revokeObjectURL(fichier)
+  fichier=''
+  son.removeAttribute('src')
+  $('master').value=''
+}
+function suivre(force=false){
+  if(!actif)return
+  const defaut=Math.max(0,Math.min(Number(offset.max),Number(offset.value)||0))
+  const instant=film.currentTime
+  for(const piste of [son,bruit]){
+    const pos=instant+(piste===son?defaut:0)
+    if(!piste.readyState||pos>=piste.duration)continue
+    piste.playbackRate=film.playbackRate
+    if(force||Math.abs(piste.currentTime-pos)>.07)piste.currentTime=pos
+    if(!film.paused&&!film.seeking&&film.readyState>=3&&piste.paused){
+      piste.play().catch(e=>{if(e.name!=='AbortError')info.textContent='Lecture audio interrompue. Relancez le film.'})
+    }
+  }
+}
+function afficher(){
+  const t=film.currentTime
+  $('barre').style.width=(100*t/48.8)+'%'
+  $('chrono').textContent=t.toFixed(2).replace('.',',')+' s'
+  suivre()
+}
+function ajuster(v){
+  offset.value=Math.max(0,Math.min(Number(offset.max),v)).toFixed(2)
+  suivre(true)
+}
+$('load').onclick=()=>$('master').click()
+$('master').onchange=()=>{
+  const f=$('master').files[0]
+  if(!f)return
+  solo()
+  film.currentTime=0
+  son.onloadedmetadata=()=>{
+    if(!Number.isFinite(son.duration)||son.duration<46.82){
+      solo()
+      info.textContent='Prévoyez au moins 46,83 s pour les deux refrains.'
+      return
+    }
+    actif=true
+    film.muted=true
+    bruit.volume=.32
+    offset.max=(son.duration-46.82).toFixed(2)
+    ajuster(son.duration>=184?140.49:0)
+    info.textContent=f.name+' · Mixage de contrôle'
+    $('reglages').hidden=false
+  }
+  son.onerror=()=>{if(fichier){solo();info.textContent='Ce fichier audio est illisible.'}}
+  fichier=URL.createObjectURL(f)
+  son.src=fichier
+}
+$('retour').onclick=solo
+$('avant').onclick=()=>ajuster(Number(offset.value)-.04)
+$('apres').onclick=()=>ajuster(Number(offset.value)+.04)
+offset.onchange=()=>ajuster(Number(offset.value))
+$('repartir').onclick=()=>{film.currentTime=0;film.play()}
+film.onvolumechange=()=>{if(actif&&!film.muted)film.muted=true}
+film.onplaying=film.onseeked=()=>suivre(true)
+film.ontimeupdate=afficher
+film.onseeking=film.onpause=film.onended=film.onwaiting=arret
+window.addEventListener('pagehide',arret)
+</script>
+</html>

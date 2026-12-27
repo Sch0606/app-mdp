@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Retenez ce virage · La Plagne × Clave</title>
+<link rel="icon" href="../assets/clave.svg">
+<style>
+@font-face{font-family:Nunito;src:url("../empreinte/assets/Nunito.woff2")}
+*{box-sizing:border-box}
+:root{color-scheme:dark;--jade:#a6fbd8;--neige:#fffaf0;--fond:#041514}
+body{margin:0;background:#010403;color:var(--neige);font:600 clamp(14px,1.35vw,19px)/1.45 Nunito,sans-serif}
+video,main{position:fixed;inset:0;width:100%;height:100%}
+video{background:#000;object-fit:contain}
+main{display:flex;flex-direction:column;justify-content:space-between;padding:5.2vh 6vw;background:linear-gradient(90deg,rgba(0,20,24,.88),rgba(4,21,20,.43) 46%,transparent 79%),linear-gradient(0deg,#001014b8,transparent 58%),url('../renders/La-Plagne/Clave-La-Plagne-ouverture.jpg') calc(44% + 23vw) 50% / max(158vw,235.3vh) auto;overflow:auto;gap:14px}
+header,footer,.actions,button{display:flex;align-items:center}
+header,footer{justify-content:space-between;gap:15px}
+header,.caps{font-size:.76em;letter-spacing:.21em;font-weight:850;text-transform:uppercase}
+header strong{display:flex;align-items:center;gap:.37em;font-size:1.9em;text-transform:none;font-weight:950;letter-spacing:-.05em}
+header img{width:1.55em}
+h1{font:italic 400 clamp(44px,min(10vw,15vh),158px)/.93 Georgia,serif;letter-spacing:-.055em;margin:.2em 0 .36em}
+section .caps{color:var(--jade)}
+.actions{gap:1em;flex-wrap:wrap}
+button{border:0;border-radius:4em;background:var(--jade);font:850 1em Nunito,sans-serif;padding:.91em 1.55em;color:var(--fond);cursor:pointer;gap:.72em}
+button:hover{background:white}
+button:focus-visible{outline:2px solid white;outline-offset:5px}
+button svg{width:1em;fill:currentColor}
+footer{font-size:.85em}
+footer span{font-variant-numeric:tabular-nums}
+p{margin:.75em 0 0;max-width:35em;text-wrap:pretty}
+#message{font-size:.9em;color:#e0edea;min-height:2.9em}
+#note{position:fixed;bottom:2vh;left:50%;transform:translateX(-50%);padding:8px 18px;font-size:.81em;color:white;background:#031614d9;border-radius:30px;text-align:center;max-width:94%;width:max-content}
+[hidden]{display:none!important}
+@media (max-width:640px){header,.caps{font-size:.7em}header{letter-spacing:.09em}}
+</style>
+<video id="film" playsinline preload="auto" aria-label="Retenez ce virage. Film d’hiver à La Plagne." src="../renders/La-Plagne/Clave-La-Plagne.mp4"></video>
+<main id="ecran">
+  <header><strong><img alt="" src="../assets/clave.svg">Clave</strong>Projection privée</header>
+  <section>
+    <div class="caps">La Plagne &nbsp; / &nbsp; Alpes françaises</div>
+    <h1>Retenez<br>ce virage.</h1>
+    <div class="actions">
+      <button id="ouvrir" type="button"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 1.5Q3 0 4.5 1L15 7.3Q16 8 15 8.7L4.5 15Q3 16 3 14.5Z"/></svg><span id="action">Lancer avec YouTube</span></button>
+    </div>
+    <p id="message" role="status">Le clip s’ouvre à côté du film. Le montage démarre à 2 min 26 s.</p>
+  </section>
+  <footer><span>High Hopes &nbsp; / &nbsp; Panic! At The Disco</span><span>00:48,8</span></footer>
+</main>
+<div id="note" role="status" hidden></div>
+<script>
+const film=document.querySelector('video')
+const ecran=document.querySelector('main')
+const ouvrir=document.querySelector('#ouvrir')
+const action=document.querySelector('#action')
+const message=document.querySelector('#message')
+const note=document.querySelector('#note')
+const projection=typeof window.lancerProjection==='function'
+let etat='',blocage=false,attente=false,reprises=0
+function etiquette(el,s){if(el.textContent!==s)el.textContent=s}
+function annonce(s){
+  if(note.hidden===!!s)note.hidden=!s
+  etiquette(note,s)
+}
+function accueil(titre,texte){
+  film.pause()
+  ecran.hidden=false
+  ouvrir.hidden=false
+  annonce('')
+  etiquette(action,titre)
+  etiquette(message,texte)
+  etat='accueil'
+}
+function jouer(){
+  if(!film.paused||blocage||attente)return
+  attente=true
+  film.play().catch(e=>{if(e.name==='NotAllowedError')blocage=true}).finally(()=>attente=false)
+}
+function amorcer(){
+  blocage=false
+  film.play().catch(()=>{})
+  film.pause()
+  film.currentTime=0
+}
+ouvrir.onclick=async()=>{
+  if(!projection){
+    film.controls=true
+    ecran.hidden=true
+    film.currentTime=0
+    await film.play()
+    return
+  }
+  amorcer()
+  ouvrir.hidden=true
+  etat='attente'
+  etiquette(message,'Dans YouTube, choisissez vos préférences puis lancez le clip si nécessaire.')
+  try{await window.lancerProjection()}catch{
+    accueil('Réessayer','Impossible d’ouvrir le clip. Vérifiez la connexion à YouTube.')
+  }
+}
+if(!projection){
+  accueil('Voir avec les bruitages','Pour entendre High Hopes, ouvrez Projection.cmd dans ce dossier.')
+  film.onended=()=>accueil('Revoir le film','Pour entendre High Hopes, ouvrez Projection.cmd dans ce dossier.')
+}
+film.addEventListener('click',()=>{if(projection&&blocage){blocage=false;jouer()}})
+film.onerror=()=>accueil('Réessayer','Le fichier vidéo local est introuvable ou illisible.')
+window.arreterProjection=texte=>accueil('Relancer avec YouTube',texte)
+window.suivre=ref=>{
+  if(!ref){
+    film.pause()
+    if(ecran.hidden)annonce('En attente du clip officiel dans YouTube…')
+    else etiquette(message,'Dans YouTube, choisissez vos préférences puis lancez le clip si nécessaire.')
+    return
+  }
+  // Ramener les deux horloges au même instant, y compris le trajet entre fenêtres.
+  const retard=(performance.timeOrigin+performance.now()-ref.horloge)*.001
+  const cible=ref.position+(ref.lecture?Math.min(.075,Math.max(0,retard))*ref.vitesse:0)
+  if(cible>=film.duration-.004||cible>=48.8){
+    if(etat!=='fin'){
+      accueil('Revoir avec YouTube','Fin de la projection. Le clip se termine dans la fenêtre YouTube.')
+      etat='fin'
+    }
+    return {fin:true}
+  }
+  if(cible<0){
+    film.pause()
+    if(film.currentTime>.001)film.currentTime=0
+    ecran.hidden=false
+    ouvrir.hidden=true
+    annonce('')
+    etat='attente'
+    etiquette(message,ref.lecture?'Début dans '+Math.ceil(-cible)+' s. Gardez les deux fenêtres ouvertes.':'Lancez le clip dans la fenêtre YouTube. Le film suit automatiquement.')
+    return
+  }
+  if(!ecran.hidden)ecran.hidden=true
+  etat='film'
+  const delta=cible-film.currentTime
+  if(!film.seeking&&Math.abs(delta)>(ref.lecture ? .145 : .021)){
+    // Laisser au décodeur environ une image pour reprendre après un saut.
+    film.currentTime=Math.min(48.799,cible+(ref.lecture ? .038*ref.vitesse : 0))
+    reprises++
+  }
+  if(!ref.lecture){
+    film.pause()
+  }else{
+    const correction=Math.abs(delta)<.004||film.seeking?0:Math.min(.098,Math.max(-.098,4*delta))
+    const vitesse=ref.vitesse*(1+correction)
+    if(Math.abs(film.playbackRate-vitesse)>.004)film.playbackRate=vitesse
+    jouer()
+  }
+  annonce(blocage?'Cliquez sur le film pour démarrer.':!ref.lecture?'Reprenez la lecture dans YouTube.':ref.muet?'Activez le son dans YouTube.':'')
+  return {cible,delta,reprises,pause:film.paused,recale:film.seeking,lecture:ref.lecture,muet:ref.muet}
+}
+</script>
+</html>
