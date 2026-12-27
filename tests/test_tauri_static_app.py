@@ -1,4 +1,5 @@
 import json
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,25 @@ class TauriReactAppTest(unittest.TestCase):
     def test_windows_release_does_not_open_a_console_window(self):
         main_rs = Path("src-tauri/src/main.rs").read_text(encoding="utf-8")
         self.assertIn('windows_subsystem = "windows"', main_rs)
+
+    def test_release_versions_and_fallback_downloads_match(self):
+        config = json.loads(Path("src-tauri/tauri.conf.json").read_text(encoding="utf-8"))
+        version = config["version"]
+        package = json.loads(Path("package.json").read_text(encoding="utf-8"))
+        cargo = tomllib.loads(Path("src-tauri/Cargo.toml").read_text(encoding="utf-8"))
+        lock = tomllib.loads(Path("src-tauri/Cargo.lock").read_text(encoding="utf-8"))
+        self.assertEqual(package["version"], version)
+        self.assertEqual(cargo["package"]["version"], version)
+        self.assertEqual([p["version"] for p in lock["package"] if p["name"] == "clave"], [version])
+
+        releases = "https://github.com/Sch0606/app-mdp/releases"
+        self.assertTrue(config["bundle"]["createUpdaterArtifacts"])
+        self.assertEqual(config["plugins"]["updater"]["endpoints"], [f"{releases}/latest/download/latest.json"])
+        site = Path("website/index.html").read_text(encoding="utf-8")
+        for suffix in ("x64-setup.exe", "universal.dmg"):
+            self.assertIn(f'href="{releases}/download/v{version}/Clave_{version}_{suffix}"', site)
+        self.assertIn(f'href="{releases}/tag/v{version}"', site)
+        self.assertIn(f"<span data-version>Version {version}</span>", site)
 
     def test_security_and_accessibility_foundations_are_preserved(self):
         style = Path("src/style.css").read_text(encoding="utf-8")

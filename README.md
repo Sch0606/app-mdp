@@ -2,11 +2,23 @@
 
 Gestionnaire de mots de passe de bureau (Tauri + React).
 
-## Mise à jour du coffre et de l’extension
+## Mise à jour vers Clave 0.4.0
 
 Avant le premier déverrouillage avec cette version, conservez une sauvegarde chiffrée
 vérifiée et gardez le kit de secours à part. La sauvegarde des accès exclut l’historique
 et la corbeille.
+
+Fermez les anciennes instances de Clave. Au premier déverrouillage, l’application
+convertit les coffres v4 et v5 au format v6 après avoir vérifié une copie locale
+des fichiers chiffrés d’origine. Les versions antérieures ne lisent pas le format v6.
+Les modifications effectuées après la migration ne figurent pas dans les copies d’origine.
+
+Le coffre reste utilisable hors ligne, sans compte. Le compte Clave Cloud est facultatif
+et utilise un mot de passe distinct du mot de passe maître. La synchronisation du coffre
+et les notifications privées restent réservées aux essais en développement.
+La création d’un compte ne sauvegarde pas les accès en ligne.
+
+## Compatibilité des sauvegardes et de l’extension
 
 Le déverrouillage par mot de passe convertit automatiquement l’ancienne protection de la
 clé du coffre vers Argon2id. Les anciens mots de passe restent valides. Choisissez au moins
@@ -17,7 +29,7 @@ ni importer les nouvelles sauvegardes. Clave conserve la lecture des sauvegardes
 Mettez aussi à jour [l’extension 0.6.1](browser-extension/README.md) et rechargez-la dans
 Chrome ou Edge. L’application et l’extension utilisent désormais le protocole chiffré v2.
 Le [rapport de sécurité du 12 décembre 2026](docs/audit-securite-2026-12-12.md) décrit les
-vérifications, la migration et les limites de cette version.
+vérifications réalisées à cette date.
 
 ## Partager un accès par lien
 
