@@ -206,8 +206,12 @@ impl Ledger {
                     }
                 }
                 let mut names = Vec::new();
-                row.links
-                    .retain(|tag, _| m.tags.get(tag).is_some_and(|t| t.version.live()));
+                // Une suppression séquentielle conserve le marqueur de retrait
+                // du lien. L’effacer ici republierait un index différent à
+                // horloge identique. Un lien concurrent encore actif disparaît.
+                row.links.retain(|tag, link| {
+                    !link.live() || m.tags.get(tag).is_some_and(|t| t.version.live())
+                });
                 for (tag, link) in &row.links {
                     if link.live() {
                         names.push(m.tags[tag].name.clone());

@@ -195,6 +195,23 @@ fn history_and_trash_restore_keep_identity_and_archive_the_replaced_version() {
 }
 
 #[test]
+fn merging_then_deleting_an_assigned_tag_does_not_republish_the_successor() {
+    let (_dir, source) = fixture();
+    edit(&source, |e| e.tags.push("cible".into()));
+    let mut previous = source.load_state().unwrap();
+    Ledger::fork(&mut previous).unwrap();
+    for (name, replacement) in [("a", Some("cible".into())), ("cible", None)] {
+        source.change_tag(name, replacement, None).unwrap();
+        let next = source.load_state().unwrap();
+        let received = Ledger::merge(&previous, &next).unwrap();
+        assert!(Ledger::same_state(&received, &next).unwrap());
+        assert!(Ledger::merge(&next, &received).unwrap() == next);
+        previous = received;
+    }
+    assert!(previous.categories["C"][0].tags.is_empty());
+}
+
+#[test]
 fn catalog_and_origin_guards_survive_the_merge() {
     let (_dir, a) = fixture();
     let (_d, b) = branch(&a);
