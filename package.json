@@ -6,6 +6,8 @@
   "scripts": {
     "tauri": "node tools/tauri.cjs",
     "dev": "node tools/tauri.cjs dev",
+    "demo:maj": "node tools/previewUpdates.mjs maj",
+    "demo:nouveautes": "node tools/previewUpdates.mjs nouveautes",
     "build": "tauri build",
     "web:dev": "vite",
     "web:build": "vite build",

@@ -2,6 +2,7 @@ import { targetOf, invalidateSecrets } from './lib/vaultSecrets.js'
 import { useVaultHealth } from './hooks/useVaultHealth.js'
 import { useCloudSync } from './hooks/useCloudSync.js'
 import { useAppUpdates } from './hooks/useAppUpdates.js'
+import { useUpdatePreview } from './dev/useUpdatePreview.js'
 import { TagColorsContext } from './hooks/useTagColor.js'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
@@ -17,6 +18,7 @@ import { initialVaultState, loadSnapshot, vaultReducer } from './state/vaultRedu
 import { msUntilNextSwitch, resolveDarkMode } from './lib/theme.js'
 import { allEntries, generateSecurePassword, MAX_TAGS, normalizeSiteUrl, normalizeTags } from './lib/security.js'
 
+const useUpdateNotice = import.meta.env.DEV ? useUpdatePreview : (updates) => updates
 const CloudPairing = lazy(() => import('./components/cloud/CloudPairing.jsx').then((module) => ({ default: module.CloudPairing })))
 const BackupDialog = lazy(() => import('./components/overlays/BackupDialog.jsx').then((module) => ({ default: module.BackupDialog })))
 const CategoryContextMenu = lazy(() => import('./components/overlays/CategoryContextMenu.jsx').then((module) => ({ default: module.CategoryContextMenu })))
@@ -93,6 +95,7 @@ export function App() {
   const [activityItems, setActivityItems] = useState({ history: [], trash: [] })
   const [toast, setToast] = useState('')
   const updates = useAppUpdates(phase, configured)
+  const notice = useUpdateNotice(updates)
   const [autofill, setAutofill] = useState({ enabled: false, running: false, port: 32191, tokenPreview: '', desktopEnabled: false, desktopSupported: false, desktopNeedsPermission: false, desktopPlatform: '' })
   const [preferences, setPreferences] = useState(() => ({
     autoLockDelay: storedDelay('clave-auto-lock-delay', [0, 60_000, 300_000, 600_000, 1_800_000], 300_000),
@@ -1406,8 +1409,8 @@ export function App() {
         onAction={handleCommandAction}
       />
       </Suspense>
-      {canShowUpdate && updates.showNotice && (
-        <UpdateNotice updates={updates} onOpenNotes={() => handleSettingsAction('open-release-notes')} />
+      {canShowUpdate && notice.showNotice && (
+        <UpdateNotice updates={notice} onOpenNotes={() => handleSettingsAction('open-release-notes')} />
       )}
       <Toast message={toast} onDismiss={() => setToast('')} />
     </div>

@@ -74,3 +74,17 @@ les deux cas qu’un texte chiffré opaque. Héberger le vôtre vous évite de d
 officiel et de ses limites (10 liens par minute et par adresse IP, quotas de l’offre gratuite
 Cloudflare). Vous pouvez aussi déployer votre propre instance du Worker : voir
 [`cloudflare-worker/README.md`](cloudflare-worker/README.md).
+
+## Prévisualiser les notifications de mise à jour
+
+| Commande | Aperçu |
+| --- | --- |
+| `pnpm demo:maj` | Mise à jour disponible |
+| `pnpm demo:nouveautes` | Nouveautés de la version installée |
+
+Si `pnpm dev` tourne, lancez la commande dans un second terminal à la racine du projet.
+La notification apparaît dans le coffre déverrouillé. Sinon, la commande ouvre le
+coffre de démonstration dans le navigateur. Arrêtez la démo avec `Ctrl+C`.
+
+Dans l’aperçu, « Installer puis redémarrer » simule l’installation et affiche les
+nouveautés. Aucun téléchargement ni redémarrage réel n’est lancé.
