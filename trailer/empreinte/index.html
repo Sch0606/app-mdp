@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1920,height=1080">
+  <title>Clave — Empreinte</title>
+  <link rel="preload" href="assets/Nunito.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="studio.css">
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+</head>
+<body>
+  <main data-composition-id="empreinte" data-start="0" data-width="1920" data-height="1080" data-duration="30" data-fps="60">
+    <canvas id="studio" width="3840" height="2160" aria-hidden="true"></canvas>
+    <canvas id="gestes" width="3840" height="2160" aria-hidden="true"></canvas>
+    <section class="clip" id="ouverture" data-start="0" data-duration="5.95" data-track-index="1">
+      <h1 id="tous"><span>Tous vos</span><span>mots de passe.</span></h1>
+      <h2 id="seul"><span>Un seul</span><span>à retenir.</span></h2>
+    </section>
+    <section class="clip" id="marque" data-start="5.8" data-duration="3" data-track-index="2">
+      <h2 id="nom">Clave</h2>
+    </section>
+    <section class="clip" id="produit" data-start="7.8" data-duration="5.2" data-track-index="3">
+      <h2 id="titre-app">Un coffre chiffré.</h2>
+      <div id="cadre">
+        <div id="app">
+          <img width="1360" height="766" src="assets/app.png" alt="Coffre Clave, compte GitHub de démonstration">
+          <img id="symbole" src="assets/clave.svg" alt="">
+          <div id="reflet"></div>
+          <div id="copie">
+            <svg width="20" height="20" viewBox="0 0 24 24"><path d="M5 12l5 5L20 6" pathLength="1"></path></svg>
+          </div>
+        </div>
+      </div>
+      <div id="verdict">
+        <svg width="54" height="54" viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>
+        Mot de passe copié
+      </div>
+    </section>
+    <section class="clip" id="tirage" data-start="12.25" data-duration="4.65" data-track-index="4">
+      <h2 id="unique"><span>Un mot de passe unique</span><span>pour chaque compte.</span></h2>
+    </section>
+    <section class="clip" id="extension" data-start="16" data-duration="5.35" data-track-index="5">
+      <div id="accroche"><h2><span>Plus rien</span><span>à taper.</span></h2>
+        <p>Avec l’extension Clave<br>pour Chrome et Edge.</p></div>
+    </section>
+    <section class="clip" id="ordinateur" data-start="20.75" data-duration="5.85" data-track-index="6">
+      <h2 id="local"><span>Votre coffre</span><span>reste sur votre</span><span>ordinateur.</span></h2>
+      <h2 id="offline"><span>Même</span><span>hors ligne.</span></h2>
+    </section>
+    <section class="clip" id="signature" data-start="26" data-duration="4" data-track-index="7">
+      <h2>Clave</h2>
+      <p>Gratuit sur Windows et macOS.</p>
+    </section>
+    <svg id="curseur" viewBox="0 0 42 48" width="64" height="73" aria-hidden="true">
+      <path d="M4 4Q4 .8 7 3L38 26Q42 29 38 30L23 31L15 44Q13 47 12 43Z" fill="#141918" stroke="white" stroke-width="2.8" stroke-linejoin="round"/>
+    </svg>
+    <canvas id="iris" width="3840" height="2160" aria-hidden="true"></canvas>
+    <audio id="empreinte-son" data-start="0" data-duration="30" data-volume="1" data-track-index="8" src="assets/empreinte.wav" preload="auto"></audio>
+  </main>
+  <script src="jade.js"></script>
+  <script src="gestes.js"></script>
+  <script src="film.js"></script>
+</body>
+</html>

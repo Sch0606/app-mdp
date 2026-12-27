@@ -1,0 +1,52 @@
+@font-face {
+  font-family: Nunito;
+  font-weight: 200 1000;
+  src: url("assets/Nunito.woff2") format("woff2");
+  font-display: block;
+}
+:root {
+  --nuit: #081410;
+  --jade: #087c58;
+  --menthe: #8cf2c8;
+  --blanc: #f7fbf9;
+}
+* { box-sizing: border-box }
+body, main { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: var(--blanc) }
+main { position: relative; font-family: Nunito, sans-serif; color: var(--nuit); text-rendering: geometricPrecision }
+canvas, section { position: absolute; inset: 0; width: 1920px; height: 1080px; pointer-events: none }
+section { visibility: hidden }
+h1, h2, p { position: absolute; margin: 0; letter-spacing: -.032em; font-weight: 915; line-height: .97; white-space: nowrap }
+h1 span, h2 span { display: block }
+h1 b, h2 b { display: inline-block; font-weight: inherit; transform-origin: 50% 80% }
+#tous { inset: 340px 0 auto; text-align: center; font-size: 198px }
+#tous span+span, #seul span+span, #unique span+span, #accroche h2 span+span { color: var(--jade) }
+#seul { top: 326px; left: 827px; font-size: 202px }
+#nom, #signature h2 { font-size: 255px; top: 406px; left: 767px; color: var(--blanc); font-weight: 950; letter-spacing: -.04em }
+#titre-app { inset: 58px 0 auto; font-size: 112px; text-align: center; color: #0a362d }
+#cadre { position: absolute; inset: 0; perspective: 2400px }
+#app {
+  position: absolute; top: 211px; left: 280px; width: 1360px; height: 766px;
+  transform-origin: 50% 50%;
+  border-radius: 27px; overflow: hidden;
+  box-shadow: inset 0 0 0 1px #ffffff42, 0 3px 4px #04171239, 0 13px 32px -9px #0f332e57, 0 44px 85px -20px #022e26a6;
+}
+#app img { display: block }
+#symbole { position: absolute; left: 19px; top: 23px; width: 32px; height: 32px; border-radius: 9px }
+#reflet { position: absolute; inset: 0; background: linear-gradient(113deg, transparent 26%, #e7fff936 47%, #f7ffff04 58%, transparent 62%) }
+#copie { position: absolute; top: 277.95px; left: 1255.37px; width: 34px; height: 34px; display: grid; place-items: center; background: #19392f; border-radius: 10px; color: #99ffcf }
+#verdict { position: absolute; top: 687px; width: 100%; color: #b2ffe3; font-size: 60px; font-weight: 850; letter-spacing: -.045em; display: flex; justify-content: center; align-items: center; gap: 18px }
+#copie path, #verdict path { fill: none; stroke: currentColor; stroke-width: 2.8; stroke-linejoin: round; stroke-linecap: round }
+#unique { inset: 140px 0 auto; font-size: 132px; text-align: center }
+#accroche { position:absolute; left: 132px; top: 285px }
+#accroche h2 { font-size: 170px }
+#accroche p { top: 367px; font-size: 50px; font-weight: 690; letter-spacing: -.039em; line-height: 1.09; color: #415e55 }
+#ordinateur { color: var(--blanc) }
+#local { top: 322px; left: 932px; font-size: 129px }
+#offline { top: 369px; left: 932px; font-size: 165px }
+#local span:last-child, #offline span:last-child { color: var(--menthe) }
+#signature h2 { top: 341px }
+#signature p { top: 655px; width: 100%; font-size: 62px; font-weight: 730; text-align: center; letter-spacing: -.036em; color: #b4e6d5 }
+#curseur { position: absolute; left: 0; top: 0; transform-origin: 5px 5px; filter: drop-shadow(0 5px 6px #04181655); opacity: 0 }
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none; transition: none }
+}
