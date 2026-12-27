@@ -116,8 +116,11 @@ for (const dark of [true, false]) {
     await expect(news).toBeHidden()
     await page.locator('#settings-button').click()
     await page.getByRole('button', { name: 'À propos' }).click()
-    await page.getByText('Nouveautés de Clave 0.4.2').click()
-    await expect(page.getByRole('region', { name: 'Notes de version' })).toContainText('réunir deux coffres')
+    await page.getByText('Nouveautés de Clave 0.4.3').click()
+    await expect(page.getByText('Nouveautés de Clave 0.4.2')).toHaveCount(0)
+    const notes = page.getByRole('region', { name: 'Notes de version' })
+    await expect(notes).toContainText('codes 2FA')
+    await expect(notes).not.toContainText('réunir deux coffres')
   })
 }
 
@@ -129,6 +132,22 @@ test('depuis la 0.4.2 déjà lue, seule la 0.4.3 est annoncée', async ({ page }
   await expect(news).toContainText('codes 2FA')
   await expect(news).not.toContainText('réunir deux coffres')
   await expect(news).not.toContainText('0.4.2')
+})
+
+test('la mise à jour suivante ne répète pas la notification précédente, même laissée ouverte', async ({ page }) => {
+  await openApp(page, { initialVersion: '0.4.3', offline: true })
+  const news = page.getByRole('region', { name: 'Nouveautés de Clave' })
+  await expect(news).toContainText('Versions 0.4.2 à 0.4.3')
+  await page.evaluate(() => {
+    sessionStorage.setItem('test-version', '0.4.4')
+    localStorage.setItem('clave-update-notes', JSON.stringify({ version: '0.4.4', notes: 'Nouveau filtre' }))
+  })
+  await page.reload()
+  await expect(news).toContainText('Version 0.4.4 installée')
+  const notes = news.getByRole('region', { name: 'Notes de version' })
+  await expect(notes).toBeVisible()
+  await expect(notes).not.toContainText('codes 2FA')
+  await expect(notes).not.toContainText('réunir deux coffres')
 })
 
 test('un échec de redémarrage ne relance pas le téléchargement', async ({ page }) => {

@@ -35,6 +35,12 @@ export function useAppUpdates(phase, configured) {
     return () => { active = false }
   }, [ready, configured])
 
+  // La prochaine mise à jour part de cette version, même si Clave est quitté
+  // sans fermer la notification. Un démarrage verrouillé ne la consomme pas.
+  useEffect(() => {
+    if (unlocked && release?.unread) markReleaseSeen(release.version)
+  }, [unlocked, release])
+
   useEffect(() => () => {
     available?.close?.().catch(() => {})
   }, [available])
@@ -94,8 +100,7 @@ export function useAppUpdates(phase, configured) {
 
   function dismiss() {
     if (release?.unread) {
-      markReleaseSeen(release.version)
-      setRelease({ ...release, unread: false })
+      setRelease({ ...release, unread: false, missed: [] })
     } else {
       setDeferred(available.version)
     }

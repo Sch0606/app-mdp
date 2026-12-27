@@ -51,14 +51,13 @@ test('regroupe les versions manquées par ordre décroissant, sans doublons ni v
   const release = read()
   assert.equal(release.notes, 'Notes publiées')
   assert.equal(release.unread, true)
-  assert.deepEqual(release.history, [
-    { version: '0.4.9', notes: 'Recherche', unread: true },
-    { version: '0.4.3', notes: 'Codes', unread: true },
-    { version: '0.4.2', notes: 'Déjà lu', unread: false },
+  assert.deepEqual(release.missed, [
+    { version: '0.4.9', notes: 'Recherche' },
+    { version: '0.4.3', notes: 'Codes' },
   ])
   assert.deepEqual(read(), release)
   markReleaseSeen(release.version)
-  assert.equal(read().history.some(item => item.unread), false)
+  assert.deepEqual(read().missed, [])
   assert.equal(installedRelease('0.4.9', true, '', archive).unread, false)
   assert.equal(read().unread, false)
 })
@@ -68,17 +67,31 @@ test('sans numéro mémorisé, seul un coffre existant reçoit les versions pré
   const archive = { '0.4.2': 'Cloud', '0.4.3': 'Codes' }
   const read = configured => installedRelease('0.4.3', configured, '', archive)
   assert.equal(read(true).notes, 'Codes')
-  assert.equal(read(true).history[0].unread, true)
+  assert.deepEqual(read(true).missed, [{ version: '0.4.2', notes: 'Cloud' }])
   assert.equal(read(false).unread, false)
   assert.equal(read(true).unread, false)
-  assert.deepEqual(read(true).history, [{ version: '0.4.2', notes: 'Cloud', unread: false }])
+  assert.deepEqual(read(true).missed, [])
+})
+
+test('repart de la dernière installation à chaque saut de versions', (t) => {
+  installStorage(t)
+  const archive = Object.fromEntries([2, 3, 4, 5, 6, 7].map(n => [`0.4.${n}`, `Notes ${n}`]))
+  function upgrade(version) {
+    const release = installedRelease(version, true, '', archive)
+    assert.equal(release.unread, true)
+    markReleaseSeen(version)
+    return [release, ...release.missed].map(item => item.notes)
+  }
+  assert.deepEqual(upgrade('0.4.3'), ['Notes 3', 'Notes 2'])
+  assert.deepEqual(upgrade('0.4.4'), ['Notes 4'])
+  assert.deepEqual(upgrade('0.4.7'), ['Notes 7', 'Notes 6', 'Notes 5'])
 })
 
 test('ne reprend les notes du manifeste que pour la version réellement installée', (t) => {
   installStorage(t)
   markReleaseSeen('1.0.0')
   rememberUpdate({ version: '1.1.0', rawJson: { notes: 'Nouveau filtre' } })
-  assert.deepEqual(installedRelease('1.0.0', true), { version: '1.0.0', unread: false, notes: '', history: [] })
+  assert.deepEqual(installedRelease('1.0.0', true), { version: '1.0.0', unread: false, notes: '', missed: [] })
   assert.equal(installedRelease('1.1.0', true).notes, 'Nouveau filtre')
   assert.equal(installedRelease('1.1.0', true, 'Notes intégrées').notes, 'Notes intégrées')
   assert.equal(installedRelease('1.2.0', true).notes, '')

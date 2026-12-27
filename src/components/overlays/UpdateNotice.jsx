@@ -9,7 +9,7 @@ export function UpdateNotice({ updates, onOpenNotes }) {
   const reduced = useReducedMotion()
   const { release, available, installing, installError, restartRequired, dismiss } = updates
   const news = release?.unread
-  const missed = news ? [release, ...(release.history || []).filter(item => item.unread)] : []
+  const missed = news ? [release, ...(release.missed || [])] : []
   const title = news ? 'Nouveautés de Clave' : restartRequired ? 'Mise à jour installée' : 'Mise à jour disponible'
   const subtitle = missed.length > 1
     ? `Versions ${missed.at(-1).version} à ${release.version}`

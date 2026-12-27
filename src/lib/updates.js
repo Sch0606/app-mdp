@@ -47,17 +47,14 @@ export function installedRelease(version, configured, bundledNotes, archive = {}
     || (cached?.version === version ? notesText(cached.notes) : '')
   // Avant la 0.4.2, aucun numéro n’était mémorisé. Seul un coffre existant
   // reçoit alors tout l’historique, du plus récent au plus ancien.
-  const history = Object.entries(archive)
-    .filter(([number, text]) => isUpgrade(number, version) && notesText(text))
+  const missed = Object.entries(archive)
+    .filter(([number]) => isUpgrade(number, version) && (previous ? isUpgrade(previous, number) : configured))
     .sort(([a], [b]) => b.localeCompare(a, 'en', { numeric: true }))
-    .map(([number, text]) => ({
-      version: number,
-      notes: notesText(text),
-      unread: previous ? isUpgrade(previous, number) : configured,
-    }))
-  const unread = previous ? isUpgrade(previous, version) : Boolean(configured && (notes || history.length))
+    .map(([number, text]) => ({ version: number, notes: notesText(text) }))
+    .filter(item => item.notes)
+  const unread = previous ? isUpgrade(previous, version) : Boolean(configured && (notes || missed.length))
   if (!unread && !isUpgrade(version, previous)) markReleaseSeen(version)
-  return { version, notes, unread, history }
+  return { version, notes, unread, missed }
 }
 
 // Traduit une erreur du module de mise à jour en message compréhensible.

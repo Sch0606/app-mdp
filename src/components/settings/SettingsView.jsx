@@ -377,12 +377,12 @@ export function SettingsView({ cloudSync, initialSection = 'security', preferenc
                 <article className="settings-card settings-card-wide about-card">
                   <div><p className="section-label">À propos</p><h2>Clave <span id="app-version">{release ? `v${release.version}` : ''}</span></h2></div>
                   <p className="settings-copy" id="update-status" role="status">{status}</p>
-                  {release && [release, ...release.history].filter(item => item.notes).map(item => (
-                    <details className="about-notes" key={item.version}>
-                      <summary>Nouveautés de Clave {item.version}</summary>
-                      <ReleaseNotes releases={[item]} />
+                  {release?.notes && (
+                    <details className="about-notes">
+                      <summary>Nouveautés de Clave {release.version}</summary>
+                      <ReleaseNotes releases={[release]} />
                     </details>
-                  ))}
+                  )}
                   <p className="settings-copy about-website">
                     Pour en savoir plus sur Clave, suivre les nouveautés ou l’installer sur un autre ordinateur :{' '}
                     <button className="link-button" id="open-website" type="button" onClick={() => onAction('open-website')}>visitez le site officiel</button>.
