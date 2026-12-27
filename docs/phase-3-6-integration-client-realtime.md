@@ -1,0 +1,34 @@
+# Clave Cloud 3.6 — Intégration du client
+
+## Activation contrôlée
+
+Le démarrage reste `pnpm tauri dev` avec la configuration Cloud habituelle. La barrière de la [phase 3.5](phase-3-5-moteur-synchronisation-rust.md) reste en place. En développement seulement, le processus doit avoir `CLAVE_SYNC_TEST=synthetique`. Il faut ensuite autoriser le poste et activer explicitement la synchronisation sur un coffre de test neuf et vide. Une liaison déjà enregistrée reprend au déverrouillage dans ce mode. L’activation peut publier immédiatement. Un autre profil avec le même compte ne crée pas de coffre distant distinct.
+
+Aucun abonné dans les éditions ordinaires. Aucun déclenchement de la synchronisation sur le profil personnel pendant le développement. Il n’y a ni nouvelle commande IPC, ni réglage global Supabase requis.
+
+## Cycle de vie
+
+- L’[unique travailleur Auth](../src-tauri/src/cloud/mod.rs) garde la rotation des jetons et les opérations sur les appareils dans la même file. Il alimente le [gestionnaire natif](../src-tauri/src/cloud/realtime.rs) uniquement avec une session vérifiée du projet, un compte non anonyme, le rôle et l’audience attendus, AAL2, mot de passe, TOTP et aucun parcours de récupération. Le jeton de renouvellement reste dans Auth et le stockage natif.
+- L’ouverture confirmée et l’arrivée d’une session valide peuvent survenir dans les deux ordres. La reprise retrouve la liaison durable de l’appareil. Sans liaison, elle s’arrête avant tout accès au document. Avec liaison, elle contrôle le journal, la tête, le membre et l’enveloppe locale. Un membre autorisé en attente de la première publication peut s’abonner.
+- Une seule tâche supervise la socket. Une seconde boucle regroupe les réveils et soumet le travail à la file existante. Les mutations locales et le verrouillage passent directement du magasin à Rust. Aucune attente réseau sous le verrou du magasin. Le verrouillage manuel ou automatique invalide le numéro de session locale. Une réponse ancienne ne réactive pas la connexion.
+- Le renouvellement utilise le calendrier Auth existant et ses deux horloges. Chaque JWT remplacé entraîne la fermeture de l’ancienne connexion, une nouvelle vérification puis un nouveau `phx_join`. Ce choix force la réévaluation des droits, même si le SID reste identique. Un renouvellement en attente, une perte d’assurance, une déconnexion, une révocation constatée ou la sortie arrêtent la réception. Une demande réseau déjà envoyée peut avoir été validée. La file durable traite cette incertitude à la reprise.
+
+## Transport
+
+Le dépôt utilisait déjà Tokio, rustls et le fournisseur aws-lc-rs. Le client HTTP bloquant reste réservé aux appels de la passerelle. `tokio-tungstenite` prend en charge les trames WebSocket, TLS, Ping/Pong et la fermeture. Le [module de transport](../src-tauri/src/cloud/realtime/socket.rs) limite son adaptation au [protocole Phoenix JSON v1](https://supabase.com/docs/guides/realtime/protocol) de Supabase. Il garde l’origine Auth imposée, les contrôles DNS de `safe_fetch`, le port 443, l’adresse publique épinglée et le nom TLS vérifié. Aucun suivi de redirection.
+
+Le chemin est `/realtime/v1/websocket` avec la clé publiable et `vsn=1.0.0`. Seul le message de jonction contient le JWT, jamais l’URL. Un canal `realtime:clave:<propriétaire>` avec `config.private=true`, Presence désactivée et liste Postgres Changes vide. L’accusé positif du bon sujet et de la bonne référence est obligatoire. Limite de 8 Kio par trame et par message. Délai de 10 s pour la connexion, les envois et la réponse de jonction. Heartbeat sur `phoenix` après 15 s, accusé corrélé attendu sous 10 s. Une erreur de canal, un refus, un délai dépassé ou une fermeture relancent la connexion avec délai exponentiel aléatoire entre la moitié et la totalité du plafond courant, de 1–2 s à 30–60 s.
+
+À la reconnexion, Rust revalide le registre avant de rejoindre le canal. Tout abonnement confirmé exige ensuite une lecture de rattrapage. Une coupure qui survient entre la validation du registre et la réception des événements reste couverte. Aucun sondage de révision sur une session saine au repos.
+
+## Regroupement et lecture conditionnelle
+
+1. Un signal valide plus récent que le témoin local marque une vérification à faire. La fenêtre fixe de 450 ms conserve le maximum. Un seul passage automatique à la fois, un seul lot différé. Un numéro annoncé n’avance jamais la révision durable et cesse d’être une cible dès que le lot part.
+2. L’[adaptateur bureau](../src-tauri/src/cloud/devices/desktop.rs) relit la file. Il ignore un écho désormais couvert si le fichier n’a pas changé. Le [moteur 3.5](../src-tauri/src/cloud/devices/sync.rs) conserve la décision de fusion et de publication, les vérifications CLS6, la reprise après conflit et le contrôle de l’empreinte locale pendant le vol.
+3. Quand la réplique a une révision confirmée, sans rattachement, intention ni modification locale en attente, le `pull` peut signer `data.known` avec `revision` décimale et `digest` SHA-256 hexadécimal. La passerelle v3 conserve le format antérieur sans condition. Elle exécute toujours `sync_vault`, sous les mêmes contrôles et avec consommation du défi. La projection SQL omet le document seulement si les deux valeurs concordent. Les octets restent alors en base. Le serveur calcule encore le SHA-256.
+4. Rust n’accepte cette réponse sans document positif que pour sa propre condition exacte, après nouvelle vérification du fichier. Une édition concurrente provoque une relecture complète. Un recul, une substitution ou une réponse incomplète suspendent la fusion. Le remplacement de document lors d’une rotation demande toujours une lecture complète.
+5. Le signal reçu pendant une opération est réévalué avec le résultat durable. Les révisions déjà intégrées disparaissent du lot. Les échecs transitoires entraînent des reprises espacées. Après trois nouvelles tentatives, une connexion déjà établie attend un autre signal, le retour en ligne ou une action manuelle. Avant le premier abonnement, une panne réseau conserve la reprise progressive. Le fichier v6 et la file du trousseau restent exploitables hors ligne.
+
+## Interface
+
+La fiche **Paramètres → Sauvegarde → Ordinateurs et synchronisation** réutilise le style existant. `realtime-cloud` décrit la connexion, la jonction, l’abonnement, la détection et les reconnexions. `auto-cloud` signale le travail automatique. `rapport-cloud` reprend le rapport public du bureau avec état, dernière réussite et éventuelles demandes d’appareils. `etat-cloud` signale notamment un conflit. `vault-changed` demande une actualisation après écriture locale réussie. La révision native est exclue de la sérialisation. Aucune trame, URL, identité de canal, clé, preuve ou session n’est transmise à React. Le bouton manuel reste disponible en cas d’indisponibilité du canal.

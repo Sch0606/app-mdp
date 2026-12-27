@@ -1,0 +1,61 @@
+# Clave Cloud · Plan de déploiement 3.3B
+
+> Document historique. Le [rapport de reprise et d’audit de la passerelle](phase-3-3b-reprise-et-audit-passerelle.md) précise les versions effectivement appliquées et celles à écarter. Les liens ci-dessous suivent les fichiers déplacés.
+
+**Plan futur, aucune exécution distante en 3.3A.2.** Seul périmètre prévu, le projet existant `app-mdpClave`, référence `bpedafhgfqaqunldmoxi`, région `eu-west-1`. Une autorisation distincte sera nécessaire pour la première opération distante. La publication du bureau, les releases et la mise à jour personnelle restent en dehors de ce plan.
+
+## 1. Décisions bloquant l’écriture Cloud
+
+- Définir comment le premier administrateur obtient une racine fiable, puis comment un candidat apprend une tête vérifiable avant sa première demande. La passerelle refuse `Create`. Une simple session Auth ne doit jamais recréer une racine. Aucune méthode de connexion, aucun QR et aucun code supplémentaire.
+- Fixer l’UUID logique du projet commun aux postes et au vérificateur. La référence Supabase textuelle n’est pas cet UUID. Définir l’association durable entre compte, registre, coffre et génération locale, l’épinglage et la réaction aux têtes divergentes. Faire revoir les octets signés v1, la preuve de transport et le conteneur externe `CLV6`.
+- Définir comment le poste autorisé obtient et protège localement le secret d’époque. Valider sur deux machines le maintien d’un second administrateur, la comparaison indépendante et la preuve de possession. Tester l’indisponibilité du dernier administrateur. Ne pas introduire de récupération du secret en cas de perte totale.
+- Concevoir l’écriture signée d’un instantané complet avec empreinte, parent, révision, époque, périmètre et tête. Vérifier l’autorisation active sous verrou, comparer la révision, produire sa suivante et gérer les accusés perdus. Une révocation doit empêcher toute publication dans l’ancienne époque. Garantir une transition cohérente entre rotation du lot et republication du chiffré. L’écriture directe par les rôles API reste interdite.
+- Raccorder le client Rust aux canaux privés, à la lecture RLS, à la validation du registre, à la fusion et à la relance périodique. Rendre explicite la confirmation d’une restauration et valider sa granularité. La [politique de sauvegarde](phase-3-3a-2-politique-sauvegardes.md) précise les contraintes de génération et de mémoire.
+- Fixer le budget par coffre et par compte, les limites d’admission, de fréquence et de concurrence, la rétention des traces, la surveillance et la réponse à une saturation. Le protocole local borne le journal à 1 024 transitions, 64 identités simultanément retenues et 8 Mio pour le fichier. Tester la compatibilité des limites cumulées avec le transport et la taille réelle des paquets. Une demande autonome signée ne confère aucun droit, mais peut consommer de la capacité.
+
+## 2. Contrôles préalables sur le projet existant
+
+Lorsqu’un accès distant aura été autorisé, refaire un inventaire de métadonnées ciblé et le comparer au [relevé du 26 décembre](audit-supabase-2026-12-26.md). Arrêter la procédure en cas de projet, région, propriétaire, historique ou schéma inattendu. Confirmer le nombre de coffres et la compatibilité des lignes sans afficher leur contenu. Établir une capacité de reprise vérifiée avant tout changement et décider de la protection hors site des sauvegardes. Free ne fournit pas de restauration de projet pilotable dans le relevé.
+
+| Domaine | Contrôles et modifications ultérieures |
+|---|---|
+| PostgreSQL | Confirmer la distribution 17.12 et les correctifs proposés. Évaluer toute mise à niveau dans une intervention séparée après qualification locale. Vérifier les droits de création de rôles, d’attribution et de retrait de rôle, le propriétaire des fonctions et les privilèges par défaut. Confirmer l’existence, les types, les permissions et la stabilité de `auth.sessions(id,user_id,aal,not_after)`, dont la référence en cascade. Ne pas modifier le schéma Auth géré pour débloquer une migration. |
+| Accès SQL | Recenser les accès directs, le pool, l’administration et la future fonction. Vérifier le certificat et le nom d’hôte, tester l’accès de secours, puis imposer SSL et définir les plages IPv4/IPv6 strictement nécessaires. Confirmer la compatibilité réseau de l’exécution Edge avec le point direct. Si les sorties de la fonction ne sont pas compatibles avec les restrictions, étudier un intermédiaire SQL restreint ou un pool qualifié avant activation. Ne jamais ouvrir toute la base pour contourner cette difficulté. |
+| Auth | Confirmer minimum serveur et quota SMTP, viser les 12 caractères du client, conserver confirmation e-mail, six chiffres, délai de renvoi, quotas IP, renouvellement rotatif, MFA TOTP et détection de réutilisation. Vérifier le modèle de récupération et le drapeau de compilation. Contrôler les redirections, les liens magiques non utilisés, la réauthentification sensible et les alertes. Tester la prise en charge du CAPTCHA dans le client avant activation. Aucune demande de répétition des essais réels déjà consignés. |
+| Realtime | Inventorier les autres usages, politiques, publications et préfixes avant de réserver `clave:`. Ne pas ajouter les coffres à Postgres Changes. Confirmer l’autorisation Broadcast privé, le comportement d’un canal public homonyme et les permissions de `realtime.send` pour le futur écrivain. Ne désactiver globalement les canaux publics que si tous les autres usages sont compatibles et l’intervention expressément validée. |
+| Quotas | Mesurer volume disponible, pic du huitième point, durée du lot, mémoire et taille de réponse, sortie réseau, nombre de connexions et risques de pause. Définir alertes avant saturation, délais et reprise. Aucun changement de formule automatique. |
+
+## 3. Ordre SQL à examiner
+
+| Ordre | Migration | Condition |
+|---|---|---|
+| Référence | [20261220193234](../supabase/migrations/20261220193234_clave_cloud_vaults.sql) | Déjà connue comme appliquée. Comparer, ne pas rejouer. |
+| 1 | [20261226144307 (version déployée)](../supabase/migrations/20261226184431_clave_device_registry.sql) | Crée les rôles et les cinq tables privées. Isolée, cette proposition ferme temporairement la lecture et les signaux. |
+| 2 | [20261226144308 (archive refusée)](../supabase/archives/20261226144308_clave_device_transactions.sql) | Fonctions de registre, sous le rôle limité. Vérifier les droits après `reset role`. |
+| 3 | [20261226165457 (ancienne proposition archivée)](../supabase/archives/20261226192907_clave_gateway.sql) | Rétablit la lecture du propriétaire, ajoute les garde-fous et défis, remplace le corps de la fonction de notification. |
+| 4 | [20261226165458 (en attente)](../supabase/en_attente/20261226165458_clave_daily_backups.sql) | Archives, contrôle et accès administrateur. Aucune planification implicite. |
+
+**Ne pas appliquer les étapes 1 et 2 seules.** Préparer une livraison atomique des trois premières étapes locales. Si l’outil assure une transaction indépendante par migration, regrouper les propositions encore inédites dans un lot révisé avant première publication ou enlever de la proposition 1 les trois fermetures temporaires et requalifier le lot. Garder l’historique de la migration déjà appliquée. Le banc local exerce aussi les états intermédiaires historiques. Contrôler les rôles et l’historique après chaque lot. Exécuter les diagnostics de sécurité, de performances et les plans réels sous les rôles applicatifs.
+
+## 4. Passerelle et planification
+
+1. Préparer un login dédié `clave_gateway` sans héritage, propriété, administration, création de rôles, privilèges de tables ou `BYPASSRLS`. Sa seule capacité applicative doit être de prendre `clave_verifier` **dans une transaction**. Auditer aussi les droits implicites de `PUBLIC`, notamment le schéma et les fonctions. Ne rien accorder à `authenticator`, `anon`, `authenticated` ou `service_role` dans le schéma privé. Ne jamais accorder `clave_registry_writer` ou `clave_archivist` à ce login.
+2. Préparer uniquement côté serveur `CLAVE_PROJECT_UUID`, `CLAVE_PUBLISHABLE_KEY`, `CLAVE_VERIFIER_PASSWORD` et `CLAVE_DATABASE_CA`. Vérifier leur présence sans les imprimer. Confirmer la chaîne TLS de la base et la compatibilité du pilote avec le runtime. Ne pas transmettre les paramètres SQL au bureau. Vérifier la révision et le verrouillage des dépendances Deno avant publication.
+3. Déployer ultérieurement la seule fonction [clave-gateway](../supabase/functions/clave-gateway/index.ts), avec contrôles JWT compatibles avec les clés du projet et le contrôle Auth côté fonction. Restreindre les requêtes à la route prévue, limiter volume et fréquence en amont et surveiller les statuts agrégés. Interdire la journalisation des corps, en-têtes, paramètres du pilote et données d’erreur. Vérifier la gestion des connexions et les délais avec le pool réel. Ne pas faciliter une panne de validation par un accès de service.
+4. Si l’offre et les permissions le permettent, préparer `pg_cron`, puis le [travail séparé](../supabase/operations/planifier_sauvegardes.sql) une fois la fonction SQL qualifiée. Contrôler le rôle d’exécution, la présence d’un seul travail et son historique. Surveiller les erreurs du moteur, `archive_failures`, les jours manquants et l’intégrité. Le succès technique du job seul ne suffit pas. Ne pas installer `pg_net` pour cette solution.
+5. Conserver l’écriture fermée tant que ces tests et les décisions du premier chapitre ne sont pas satisfaits. Si le plan Free est insuffisant, rester au stade de préparation locale. Aucun achat ni création de projet prévu.
+
+## 5. Recette après déploiement autorisé
+
+Utiliser des données synthétiques désignées pour la recette dans le projet existant, avec autorisation préalable. Aucun vrai coffre.
+
+- Contrôler deux comptes par les API réelles. Un propriétaire non anonyme lit son chiffré. Les accès croisés et les écritures REST directes échouent. Aucune route publique pour les tables privées. Vérifier les plans et les privilèges après une simulation locale de droit trop large.
+- Vérifier un jeton expiré, révoqué, étranger, anonyme, en récupération et AAL1. Confirmer les méthodes `amr`, les facteurs réellement renvoyés par Auth et l’actualisation de `auth.sessions`. Éprouver le changement de compte sur une connexion réutilisée et l’absence de secrets dans les journaux.
+- Sur deux appareils, tester admission, refus, promotion via demande Admin signée, concurrence de révocations, perte d’accusé, tentative d’auto-révocation, refus après retrait et absence d’enveloppe de l’époque suivante. Tester la conservation de la tête locale à travers une fermeture brutale.
+- Par WebSocket réel, tester propriétaire, tiers, anonyme, lecture seule, canal public homonyme, requête de diffusion frauduleuse, renouvellement JWT, coupure, réabonnement, ordre inversé et perte d’événement. Vérifier une convergence par lecture périodique quand aucun signal n’est reçu.
+- Suivre huit journées UTC, avec au moins deux journées sans changement et une erreur contrôlée séparée. Vérifier sept dates, empreintes et conservation de l’ancien point en cas d’échec. Restaurer sur une copie isolée ouverte, puis tester le refus de publication sur parent obsolète, la fusion, l’historique et l’absence de réapparition des suppressions.
+- Qualifier Windows, macOS et Linux, y compris les trousseaux verrouillés et le fonctionnement hors ligne. Vérifier la compilation réellement destinée à la distribution uniquement lors d’une phase de publication autorisée.
+
+## 6. Arrêt et retour arrière
+
+En cas de fuite, divergence, saturation, conflit de périmètre ou erreur de restauration, suspendre les écritures et les nouveaux enrôlements, retirer la capacité de connexion du vérificateur et interrompre la tâche identifiée si nécessaire. Maintenir les protections RLS. Conserver les têtes, décisions, nonces, révocations, enveloppes actuelles et points valides. Une transaction non validée peut être annulée. Après validation, privilégier une correction vérifiée et tracée. Ne jamais restaurer arbitrairement une ancienne tête ni rejouer une distribution incertaine. Le coffre local doit rester utilisable pendant l’incident.
