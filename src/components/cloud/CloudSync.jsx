@@ -1,7 +1,9 @@
+import { cloudAccountNotices } from '../../lib/cloudSyncStatus.js'
+
 export const messages = {
   suspendu: 'Synchronisation en pause sur cet ordinateur.',
   inactif: 'Synchronisation désactivée.',
-  inconnu: 'Connectez-vous au même compte sur le premier ordinateur et déverrouillez-le.',
+  inconnu: 'Compte connecté. Ouvrez le coffre sur le premier ordinateur, puis choisissez « Synchroniser ce coffre » ici.',
   demande: 'Demande envoyée. Faites-la vérifier sur le premier ordinateur dans les cinq minutes.',
   invitation: 'Invitation enregistrée. Ouvrez-la directement sur le deuxième ordinateur.',
   verification: 'Ouvrez la vérification sur le deuxième ordinateur et rapportez sa réponse.',
@@ -26,7 +28,8 @@ export const messages = {
 
 export function CloudSync({ report, busy, error, run, link }) {
   const macKeychain = report?.etat === 'trousseau_mac'
-  const notice = error || messages[report?.etat]
+  const account = report?.compte
+  const notice = error || (account ? cloudAccountNotices[account] || cloudAccountNotices.indisponible : messages[report?.etat])
   const action = (label, operation) => (
     <button className="secondary-button" disabled={busy || Boolean(link)} type="button" onClick={() => run(operation)}>{label}</button>
   )
@@ -37,7 +40,7 @@ export function CloudSync({ report, busy, error, run, link }) {
       {report?.derniere > 0 && <p className="settings-copy">Dernière synchronisation réussie le {new Date(report.derniere * 1000).toLocaleString('fr-FR')}.</p>}
       {report?.etat === 'autorise' && !report.actif && !report.suspendu && <p className="settings-copy">Synchronisation désactivée. Les modifications restent locales.</p>}
       <div className="settings-actions">
-        {action('Actualiser les ordinateurs', 'actualiser')}
+        {action('Actualiser les ordinateurs', account ? 'statut' : 'actualiser')}
         {report?.disponible && macKeychain && !link && action('Utiliser le trousseau de session', 'connecter_avec_trousseau')}
         {report?.disponible && !report.actif && !macKeychain && (report.suspendu
           ? action('Reprendre la synchronisation', 'reactiver')
@@ -53,7 +56,7 @@ export function CloudSync({ report, busy, error, run, link }) {
           {action('Refuser', { refuser: id })}
         </div>
       ))}
-      {report && !macKeychain && <details>
+      {report && !account && !macKeychain && <details>
         <summary className="settings-copy">Association manuelle par fichiers</summary>
         <p className="settings-copy">Transférez les fichiers de vérification directement entre vos deux ordinateurs sur un support de confiance. N’acceptez que la réponse provenant de votre deuxième ordinateur.</p>
         <div className="settings-actions">

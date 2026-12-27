@@ -15,6 +15,21 @@ test('seul un coffre lié affiche la dernière synchronisation confirmée', () =
   assert.equal(cloudSyncStatus({ report, error: 'Lecture impossible' }).kind, 'error')
 })
 
+test('la barre latérale distingue le compte, le trousseau du Mac et la liaison du coffre', () => {
+  const account = compte => cloudSyncStatus({ report: { compte }, channel: 'deconnecte' })
+  for (const status of ['deconnecte', 'deconnecte_nettoyage_en_attente', 'non_configure']) {
+    assert.equal(account(status), null)
+  }
+  assert.equal(account('en_attente').label, 'En attente')
+  assert.equal(account('facteur_requis').label, 'À configurer')
+  assert.equal(account('expire').label, 'Session expirée')
+  for (const status of ['effacement_incomplet', 'reprise_bloquee', 'indisponible', 'reconnexion_requise']) {
+    assert.equal(account(status).label, 'À vérifier')
+  }
+  assert.equal(cloudSyncStatus({ report: { etat: 'trousseau_mac' } }).label, 'À configurer')
+  assert.equal(cloudSyncStatus({ report: { etat: 'trousseau', actif: false } }).label, 'À vérifier')
+})
+
 test('une publication incertaine ou en attente ne reprend pas l’heure du dernier succès', () => {
   for (const next of [{ attente: true }, { etat: 'incertain' }, { etat: 'conflit' }]) {
     const pending = { ...report, ...next }

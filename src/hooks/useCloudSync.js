@@ -29,6 +29,7 @@ export function useCloudSync(phase, blocked) {
       return
     }
     const current = session.current
+    const checking = operation === 'statut'
     const association = operation?.association
     const validating = Boolean(operation?.valider_association)
     const connecting = operation === 'connecter' || operation === 'connecter_avec_trousseau'
@@ -45,10 +46,38 @@ export function useCloudSync(phase, blocked) {
     setError('')
     if (onboarding) setCodeError('')
     let retry = false
+    let connect = false
+    let waiting = false
+    function accountStatus(status) {
+      waiting = status === 'en_attente'
+      queued.current = false
+      resume.current = waiting ? 'statut' : null
+      setLink(null)
+      setReport({ compte: status || 'indisponible' })
+    }
     try {
+      if (checking) {
+        const status = await tauri.invoke('statut_cloud', { synchronisation: true })
+        if (session.current !== current) return
+        if (status === 'pret') connect = true
+        else if (status === 'actif') {
+          // Un rapport natif a pu arriver pendant la consultation du statut.
+          if (resume.current === 'statut') resume.current = null
+          setReport(previous => previous?.actif ? previous : { etat: 'initialisation', actif: true, disponible: true })
+        } else if (status === 'suspendu') {
+          resume.current = null
+          setReport({ etat: 'suspendu', suspendu: true, actif: false, disponible: true })
+        } else if (status) accountStatus(status)
+        return
+      }
       const result = await tauri.invoke('gerer_ordinateurs_cloud', { operation })
       if (session.current !== current) return
-      if (!result?.coffre) throw 'Connectez-vous à Clave Cloud depuis l’écran de verrouillage.'
+      // Une reprise ou une déconnexion peut intervenir entre le statut et
+      // l’opération. Ne jamais rejouer un code ou une autorisation.
+      if (!result?.coffre) {
+        accountStatus(typeof result === 'string' ? result : 'indisponible')
+        return
+      }
       const next = result.coffre
       // Une panne avant la création de la liaison exige de reprendre la
       // première connexion. « reprendre » ne traite que les coffres déjà liés.
@@ -71,13 +100,23 @@ export function useCloudSync(phase, blocked) {
         return
       }
       setError(errorMessage(cause, 'Impossible de vérifier le compte Cloud.'))
+      if (checking || connecting) {
+        accountStatus('indisponible')
+        resume.current = 'statut'
+        retry = true
+        return
+      }
       if (onboarding) setLink(association === 'annuler' ? null : { phase: 'erreur' })
       retry = operation === 'reprendre'
     } finally {
       if (session.current === current) {
         active.current = false
         setBusy(false)
-        if (queued.current) {
+        if (connect) {
+          submit('connecter')
+        } else if (waiting) {
+          timer.current = setTimeout(() => submit('statut'), 15000)
+        } else if (queued.current) {
           queued.current = false
           timer.current = setTimeout(() => submit('reprendre'), 0)
         } else if (retry && resume.current && retries.current < 3) {
@@ -192,26 +231,18 @@ export function useCloudSync(phase, blocked) {
   // celles qui manquent, une fois le kit local sauvegardé.
   useEffect(() => {
     if (phase !== 'unlocked' || blocked || checked.current) return
-    let alive = true
-    let retry
-    async function check() {
-      const status = await tauri.invoke('statut_cloud', { synchronisation: true }).catch(() => 'indisponible')
-      if (!alive || !opened.current) return
-      if (status === 'en_attente') {
-        retry = setTimeout(check, 15000)
-        return
-      }
-      checked.current = true
-      if (status === 'pret') run('connecter')
-      if (status === 'actif') setReport(previous => previous ?? { etat: 'initialisation', actif: true, disponible: true })
-      if (status === 'suspendu') setReport({ etat: 'suspendu', suspendu: true, actif: false, disponible: true })
-    }
-    check()
-    return () => {
-      alive = false
-      clearTimeout(retry)
-    }
+    checked.current = true
+    run('statut')
   }, [phase, blocked, run])
+
+  // Le premier rapport peut précéder le montage de la vue. Sans lui,
+  // le premier ordinateur ne reçoit pas les demandes d’association.
+  useEffect(() => {
+    if (phase !== 'unlocked' || blocked || report?.etat !== 'initialisation' || busy || automatic || error) return
+    const timeout = setTimeout(() => run('reprendre'), 15000)
+    return () => clearTimeout(timeout)
+  }, [phase, blocked, report?.etat, busy, automatic, error, run])
+
   const indicator = useMemo(() => cloudSyncStatus({
     report, busy: busy || automatic, channel, offline, error: refreshError || error, link,
   }), [report, busy, automatic, channel, offline, refreshError, error, link])

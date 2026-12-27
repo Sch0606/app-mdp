@@ -46,7 +46,10 @@ export function CloudPairing({ link, busy, closeLink, run, error, codeError }) {
           </span>
           Synchronisation
         </>}
-        description={validation ? `Autoriser l’accès au coffre sur ${platforms[plateforme]} ?` : undefined}
+        description={validation ? `Autoriser l’accès au coffre sur ${platforms[plateforme]} ?`
+          : phase === 'recherche'
+            ? 'Sur le premier ordinateur, ouvrez le coffre avec le même compte Clave Cloud. Si la demande ne s’affiche pas, choisissez Paramètres › Sauvegarde › Ajouter un ordinateur.'
+            : 'Gardez les deux coffres ouverts pendant l’association.'}
         dismissible={!busy} onClose={closeLink}
         actions={<>
           <button type="button" className="secondary-button" disabled={busy} onClick={closeLink}>Annuler</button>

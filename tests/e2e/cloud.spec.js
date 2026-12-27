@@ -32,10 +32,16 @@ async function start(page, { dark = true, configured = true, offline = false, en
       const account = accounts.get(args.email)
       switch (command) {
         case 'auth_status': return { configured, unlocked: false, recovery_configured: true }
-        case 'statut_cloud': return args.synchronisation && cloud.startsWith('connecte')
-          ? window.syncStatus || 'facteur_requis' : cloud
+        case 'statut_cloud':
+          if (args.synchronisation && window.checkBusy) {
+            window.checkBusy = false
+            throw 'Compte occupé. Réessayez dans un instant.'
+          }
+          return args.synchronisation && cloud.startsWith('connecte')
+            ? window.syncStatus || 'facteur_requis' : cloud
         case 'gerer_ordinateurs_cloud': {
           window.operations.push(args.operation)
+          if (window.accountReply) return window.accountReply
           if (args.operation.valider_association && args.operation.valider_association.code !== '000042') {
             throw 'Code d’application incorrect ou expiré.'
           }
@@ -215,6 +221,7 @@ test('la fenêtre est centrée et la rotation cesse quand on annule la recherche
   await connectToVault(page, true, [{ etat: 'recherche' }])
   const popup = pairing(page)
   await expect(popup).toBeVisible()
+  await expect(popup).toContainText('Paramètres › Sauvegarde › Ajouter un ordinateur')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await expect(popup.locator('.spin')).toHaveCSS('animation-name', 'clave-spin')
   const { width, height } = page.viewportSize()
@@ -358,11 +365,93 @@ test('un coffre déjà lié reste silencieux avant l’ouverture', async ({ page
   expect(await page.evaluate(() => window.operations)).toEqual([])
 })
 
+test('si le premier rapport a été manqué, le premier ordinateur retrouve les demandes d’association', async ({ page }) => {
+  await page.clock.install()
+  await start(page, { initial: 'connecte_persistant' })
+  await page.evaluate(reply => {
+    window.syncStatus = 'actif'
+    window.outcomes = [reply]
+  }, { ...complete, admin: true })
+  await unlock(page)
+  await expect(button(page, 'Synchronisation, Connexion…')).toBeVisible()
+  await page.clock.runFor(15_100)
+  await expect(button(page, 'Synchronisation, À jour')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => window.listensToCloud('demande-association'))).toBe(true)
+  await page.clock.runFor(16_000)
+  expect(await page.evaluate(() => window.operations)).toEqual(['reprendre'])
+})
+
 test('la première synchronisation reprend au retour du réseau sans nouvelle action', async ({ page }) => {
   await connectToVault(page, true, [{ etat: 'hors_ligne', actif: false, disponible: true }, complete])
   await page.evaluate(() => window.dispatchEvent(new Event('online')))
   await expect.poll(() => page.evaluate(() => window.operations)).toEqual(['connecter', 'connecter'])
   await expect(page.locator('#cloud-pairing-title')).toHaveCount(0)
+})
+
+test('un compte occupé au déverrouillage ne bloque pas la première association du Mac', async ({ page }) => {
+  await start(page, { initial: 'connecte_temporaire' })
+  await page.evaluate(reply => {
+    window.checkBusy = true
+    window.syncStatus = 'pret'
+    window.outcomes = [{ etat: 'trousseau_mac', disponible: true }, reply]
+  }, complete)
+  await unlock(page)
+  await button(page, 'Utiliser le trousseau de session').click()
+  await expect(button(page, 'Synchronisation, À jour')).toBeVisible()
+  expect(await page.evaluate(() => window.operations)).toEqual(['connecter', 'connecter_avec_trousseau'])
+})
+
+test('Actualiser distingue une reprise en attente et relance l’association dès que le compte est prêt', async ({ page }) => {
+  await start(page, { initial: 'connecte_temporaire', dark: false })
+  await page.evaluate(() => {
+    window.syncStatus = 'pret'
+    window.accountReply = 'en_attente'
+  })
+  await unlock(page)
+  await page.locator('#settings-button').click()
+  await button(page, 'Sauvegarde').click()
+  const cloud = page.getByRole('article', { name: 'Clave Cloud' })
+  await expect(cloud).toContainText('Renouvellement de la session')
+  await expect(page.getByText(/Connectez-vous à Clave Cloud/)).toHaveCount(0)
+  await page.evaluate(reply => {
+    window.accountReply = null
+    window.outcomes = [reply]
+  }, complete)
+  await button(page, 'Actualiser les ordinateurs').click()
+  await expect(button(page, 'Synchroniser maintenant')).toBeEnabled()
+  expect(await page.evaluate(() => window.operations)).toEqual(['connecter', 'connecter'])
+})
+
+test('le coffre indique le facteur manquant sans inviter à reconnecter un compte déjà ouvert', async ({ page }) => {
+  await start(page, { initial: 'connecte_persistant' })
+  await unlock(page)
+  await button(page, 'Synchronisation, À configurer').click()
+  await expect(page.getByRole('article', { name: 'Clave Cloud' })).toContainText('Sécurité du compte')
+  await button(page, 'Actualiser les ordinateurs').click()
+  expect(await page.evaluate(() => window.operations)).toEqual([])
+})
+
+test('un nettoyage bloqué ne se transforme pas en demande de connexion après actualisation', async ({ page }) => {
+  await start(page, { initial: 'effacement_incomplet' })
+  await unlock(page)
+  await page.locator('#settings-button').click()
+  await button(page, 'Sauvegarde').click()
+  await button(page, 'Actualiser les ordinateurs').click()
+  await expect(page.getByRole('article', { name: 'Clave Cloud' })).toContainText('La déconnexion n’a pas pu être confirmée')
+  await expect(page.getByText(/Connectez-vous à Clave Cloud/)).toHaveCount(0)
+  expect(await page.evaluate(() => window.operations)).toEqual([])
+})
+
+test('le verrouillage annule la reprise de session planifiée', async ({ page }) => {
+  await page.clock.install()
+  await start(page, { initial: 'en_attente' })
+  await unlock(page)
+  await expect(button(page, 'Synchronisation, En attente')).toBeVisible()
+  await button(page, 'Verrouiller le coffre').first().click()
+  await expect(page.locator('#master-password')).toBeVisible()
+  await page.clock.runFor(16_000)
+  expect(await callsTo(page, 'statut_cloud')).toBe(1)
+  expect(await page.evaluate(() => window.operations)).toEqual([])
 })
 
 for (const dark of [true, false]) {
