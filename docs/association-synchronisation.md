@@ -12,7 +12,7 @@ Clave utilise la clé dérivée à l’ouverture pour déchiffrer l’accès apr
 
 ## Déploiement et compatibilité
 
-Appliquer la [migration d’association](../supabase/migrations/20261227190000_clave_enrollment.sql) après la migration du relais historique, avant de distribuer les nouveaux clients. La passerelle continue à traiter les opérations signées du registre existant. Les coffres, leurs formats et les liaisons déjà actives restent inchangés. Pour le nouveau parcours, les deux installations doivent être à jour. L’association manuelle par fichiers reste disponible.
+Appliquer la [migration d’association](../supabase/migrations/20261228164614_clave_enrollment.sql) après la migration du relais historique, avant de distribuer les nouveaux clients. La passerelle continue à traiter les opérations signées du registre existant. Les coffres, leurs formats et les liaisons déjà actives restent inchangés. Pour le nouveau parcours, les deux installations doivent être à jour. L’association manuelle par fichiers reste disponible.
 
 Les anciennes versions ne publiaient pas cet accès. La première synchronisation du poste d’origine après mise à jour et ouverture par mot de passe le crée, même si les données du coffre sont déjà à jour. Si ce poste est indisponible avant cette première synchronisation, le compte et le code seuls ne peuvent pas déchiffrer l’ancienne copie distante.
 

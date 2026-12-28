@@ -16,7 +16,7 @@ export const previous = 'archives/20261226144308_clave_device_transactions.sql'
 export const sync = 'migrations/20261226222648_clave_vault_sync.sql'
 export const realtime = 'migrations/20261226233330_clave_private_realtime.sql'
 export const pairing = 'migrations/20261227124056_clave_device_pairing.sql'
-export const enrollment = 'migrations/20261227190000_clave_enrollment.sql'
+export const enrollment = 'migrations/20261228164614_clave_enrollment.sql'
 const active = [vault, devices, transactions, gateway, sync, realtime, pairing, enrollment]
 const files = (await readdir(new URL('migrations/', root))).filter(f => f.endsWith('.sql')).sort()
 assert.deepEqual(files.map(f => 'migrations/' + f), active, 'Ordre ou contenu inattendu du dossier des migrations')
