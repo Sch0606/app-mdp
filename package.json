@@ -1,6 +1,6 @@
 {
   "name": "clave",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,6 +8,7 @@
     "dev": "node tools/tauri.cjs dev",
     "demo:maj": "node tools/previewUpdates.mjs maj",
     "demo:nouveautes": "node tools/previewUpdates.mjs nouveautes",
+    "demo:nouveau": "node tools/previewUpdates.mjs nouveau",
     "demo:sync": "node tools/previewUpdates.mjs sync",
     "demo:sync-bouton": "node tools/previewUpdates.mjs sync-bouton",
     "build": "tauri build",

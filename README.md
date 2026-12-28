@@ -2,13 +2,13 @@
 
 Gestionnaire de mots de passe de bureau (Tauri + React).
 
-## Mise à jour vers Clave 0.4.5
+## Mise à jour vers Clave 0.4.6
 
 Depuis la version 0.4.1, ouvrez **Paramètres › À propos** et choisissez
 **Rechercher une mise à jour**. Depuis la 0.4.2, Clave vous prévient automatiquement.
 Au premier déverrouillage, retrouvez les nouveautés de chaque version manquée.
-Si vous passez de la 0.4.3 à la 0.4.5, vous verrez celles de la [0.4.5](docs/releases/0.4.5.md)
-et de la [0.4.4](docs/releases/0.4.4.md). Dans **Paramètres › À propos**, seules
+Si vous passez de la 0.4.4 à la 0.4.6, vous verrez celles de la [0.4.6](docs/releases/0.4.6.md)
+et de la [0.4.5](docs/releases/0.4.5.md). Dans **Paramètres › À propos**, seules
 les nouveautés de la version installée restent consultables, même hors ligne.
 
 Avant le premier déverrouillage avec cette version, conservez une sauvegarde chiffrée
@@ -58,7 +58,7 @@ clé du coffre vers Argon2id. Les anciens mots de passe restent valides. Choisis
 Les versions précédentes de Clave ne peuvent pas ouvrir le nouveau fichier d’authentification
 ni importer les nouvelles sauvegardes. Clave conserve la lecture des sauvegardes v1 et v2.
 
-Mettez aussi à jour [l’extension 0.6.1](browser-extension/README.md) et rechargez-la dans
+Mettez aussi à jour [l’extension 0.6.3](browser-extension/README.md) et rechargez-la dans
 Chrome ou Edge. L’application et l’extension utilisent désormais le protocole chiffré v2.
 Le [rapport de sécurité du 12 décembre 2026](docs/audit-securite-2026-12-12.md) décrit les
 vérifications réalisées à cette date.
