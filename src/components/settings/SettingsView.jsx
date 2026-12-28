@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { motionProps, spring } from '../../motion/presets.js'
 import { DelaySelector } from './DelaySelector.jsx'
 import { DesktopAutofillSettings } from './DesktopAutofillSettings.jsx'
+import { ExtensionGuide } from './ExtensionGuide.jsx'
 import { CloudSync } from '../cloud/CloudSync.jsx'
 import { ReleaseNotes } from '../overlays/ReleaseNotes.jsx'
 import { Switch } from '../ui/index.js'
@@ -15,6 +16,7 @@ const sections = [
   ['security', 'Sécurité', Shield],
   ['interface', 'Interface', MonitorCog],
   ['autofill', 'Remplissage', Sparkles],
+  ['sync', 'Synchronisation', RefreshCw],
   ['backup', 'Sauvegarde', CloudDownload],
   ['sharing', 'Partage', Link2],
   ['shortcuts', 'Raccourcis', Keyboard],
@@ -69,10 +71,10 @@ const managerFormats = [
   ['LastPass', 'Options avancées › Exporter › fichier CSV'],
 ]
 
-export function SettingsView({ cloudSync, initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, kitStatus, recoveryConfigured, updates, onClose, onPreference, onAction }) {
+export function SettingsView({ setupPending = false, cloudSync, initialSection = 'security', preferences, darkMode = preferences.darkMode, biometry, autofill, systemLock, screenProtection, kitStatus, recoveryConfigured, updates, onClose, onPreference, onAction }) {
   const reduced = useReducedMotion()
   const { release, status, available, busy, restartRequired } = updates
-  const [section, setSection] = useState(initialSection)
+  const [section, setSection] = useState(initialSection === 'extension' ? 'autofill' : initialSection)
   const [passwords, setPasswords] = useState({ old: '', next: '', confirm: '' })
   const [recoveryPassword, setRecoveryPassword] = useState('')
   const [shareServer, setShareServer] = useState(preferences.shareServer)
@@ -196,7 +198,7 @@ export function SettingsView({ cloudSync, initialSection = 'security', preferenc
                     </div>
                     {(biometry.isAvailable || biometry.isEnabled) && <>
                       <label className="settings-field"><span>Mot de passe maître</span><input id="biometry-master" name="master" required type="password" autoComplete="current-password" /></label>
-                      {recoveryConfigured && <label className="settings-field"><span>Clé du kit actuel à conserver</span><input id="biometry-kit" name="kit" required type="password" autoComplete="off" /></label>}
+                      {(biometry.isEnabled ? recoveryConfigured : biometry.needsKit) && <label className="settings-field"><span>Clé du kit actuel à conserver</span><input id="biometry-kit" name="kit" required type="password" autoComplete="off" /></label>}
                       <small>Cette opération renouvelle la clé du coffre et le verrouille. Si le kit est perdu, créez-en un nouveau avant de continuer. Le format v5 exige une version compatible de Clave. Il faudra réassocier l’extension.</small>
                       <div className="settings-actions">
                         {biometry.isEnabled
@@ -237,7 +239,7 @@ export function SettingsView({ cloudSync, initialSection = 'security', preferenc
                         {autofill.running ? 'Prêt' : 'Indisponible pour le moment'}
                       </span>
                     </div>
-                    <p className="settings-copy">Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent tout seuls sur les pages de connexion.</p>
+                    <p className="settings-copy">Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent sur les pages de connexion. Clave vérifie d’abord votre identité : {biometry.isAvailable && biometry.isEnabled ? 'par déverrouillage rapide' : 'avec votre mot de passe maître'}. La vérification reste valable 5 minutes, ou jusqu’au verrouillage.</p>
                     <div className="settings-switch"><label htmlFor="toggle-autofill"><strong>Autoriser l’extension Clave</strong><small>Le navigateur peut demander vos identifiants à Clave sur cet ordinateur</small></label><Switch id="toggle-autofill" checked={autofill.enabled} disabled={!autofill.running} onChange={(checked) => onAction('set-autofill-enabled', checked)} /></div>
                     <div className="pairing-panel">
                       <div>
@@ -250,16 +252,12 @@ export function SettingsView({ cloudSync, initialSection = 'security', preferenc
                         <button className="text-button" id="rotate-autofill-token" type="button" disabled={!autofill.tokenPreview} onClick={() => onAction('rotate-autofill-token')}><RefreshCw size={15} /> Renouveler</button>
                       </div>
                     </div>
-                    <ol className="autofill-steps">
-                      <li>Ouvrez <strong>chrome://extensions</strong> ou <strong>edge://extensions</strong>.</li>
-                      <li>Activez le <strong>Mode développeur</strong>, cliquez sur <strong>Charger l’extension non empaquetée</strong> et choisissez le dossier <strong>browser-extension</strong>.</li>
-                      <li>Ouvrez les options de l’extension et collez-y le code de liaison.</li>
-                    </ol>
                   </article>
+                  <ExtensionGuide autofill={autofill} focused={initialSection === 'extension'} onAction={onAction} />
                 </>
               )}
 
-              {section === 'backup' && <CloudSync {...cloudSync} />}
+              {section === 'sync' && <CloudSync {...cloudSync} />}
               {section === 'backup' && (
                 <article className="settings-card settings-card-wide">
                   <div><p className="section-label">Sauvegarde</p><h2>Sauvegarder et importer</h2></div>
@@ -373,6 +371,13 @@ export function SettingsView({ cloudSync, initialSection = 'security', preferenc
                 </article>
               )}
 
+              {section === 'about' && setupPending && (
+                <article className="settings-card settings-card-wide setup-pending" id="setup-pending">
+                  <span className="settings-icon"><Sparkles size={20} /></span>
+                  <div><h2>Terminer la configuration</h2><p className="settings-copy">Déverrouillage rapide, remplissage automatique, protections, affichage et compte : il vous reste quelques choix.</p></div>
+                  <button className="primary-button" id="resume-setup" type="button" onClick={() => onAction('resume-setup')}>Continuer la configuration</button>
+                </article>
+              )}
               {section === 'about' && (
                 <article className="settings-card settings-card-wide about-card">
                   <div><p className="section-label">À propos</p><h2>Clave <span id="app-version">{release ? `v${release.version}` : ''}</span></h2></div>

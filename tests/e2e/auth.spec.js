@@ -150,6 +150,7 @@ for (const dark of [true, false]) {
         name === 'auth_status' ? { configured: false, unlocked: false } : null } }
     }, dark)
     await page.goto('/')
+    await page.getByRole('button', { name: 'Configurer plus tard' }).click()
     const password = page.locator('#master-password')
     const submit = page.getByRole('button', { name: 'Créer le coffre' })
     await expect(password).toHaveAttribute('minlength', '8')

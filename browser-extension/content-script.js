@@ -34,6 +34,8 @@
     <path fill="url(#jade)" d="M418 218 Q426 218 424 210 A174 174 0 1 0 424 302 Q426 294 418 294 H393 Q388 294 388 299 V321 Q388 328 381 328 H354 Q347 328 347 321 V299 Q347 294 342 294 H316 A71 71 0 1 1 316 218 Z"/>
   </svg>`
 
+  const VERIFY_HINT = 'Répondez à la demande de Clave. Ne saisissez jamais votre mot de passe maître sur un site.'
+
   function visible(input) {
     if (input.disabled || input.readOnly || input.type === 'hidden') return false
     if (input.closest('[aria-hidden="true"],[hidden],[inert]')) return false
@@ -406,7 +408,9 @@
     const primary = shadow.querySelector('.primary')
     const message = shadow.querySelector('.message')
     primary.disabled = true
+    const waiting = setTimeout(() => { message.textContent = VERIFY_HINT }, 400)
     const response = await chrome.runtime.sendMessage({ type: 'save-pending-candidate', id })
+      .catch(() => null).finally(() => clearTimeout(waiting))
     if (shadow !== saveShadow) return
     if (response?.ok) {
       shadow.querySelector('.actions').remove()
@@ -489,19 +493,21 @@
     return fragment
   }
 
-  function lockedSheet(message) {
+  function stateSheet(titleText, message, { openClave = false } = {}) {
     const state = document.createElement('div')
     state.className = 'state'
     const title = document.createElement('strong')
-    title.textContent = 'Coffre verrouillé'
+    title.textContent = titleText
     const copy = document.createElement('span')
     copy.textContent = message
+    state.append(title, copy)
+    if (!openClave) return state
     const button = document.createElement('button')
     button.className = 'unlock'
     button.type = 'button'
     button.textContent = 'Ouvrir Clave'
     button.addEventListener('click', trusted(() => chrome.runtime.sendMessage({ type: 'focus' })))
-    state.append(title, copy, button)
+    state.append(button)
     return state
   }
 
@@ -522,12 +528,20 @@
       closeSheet()
       return
     }
+    // Sans vérification à faire, la réponse arrive avant ce message.
+    const waiting = setTimeout(() => {
+      if (fields === current) showSheet(stateSheet('Confirmez votre identité', VERIFY_HINT))
+    }, 400)
     const response = await chrome.runtime.sendMessage({
       type: 'credential',
       payload: { origin: location.origin, category: account.category, index: account.index },
-    })
+    }).catch(() => null).finally(() => clearTimeout(waiting))
     if (!response?.ok) {
-      if (response?.error?.code === 'locked') showSheet(lockedSheet(response.error.message || 'Déverrouillez Clave pour continuer.'))
+      if (fields !== current) return
+      const code = response?.error?.code
+      if (code === 'locked') showSheet(stateSheet('Coffre verrouillé', response.error.message || 'Déverrouillez Clave pour continuer.', { openClave: true }))
+      else if (code === 'verification_refused') showSheet(stateSheet('Identité non vérifiée', response.error.message))
+      else closeSheet()
       return
     }
     if (fields !== current || !frameAllowed() || !fields.anchor?.isConnected) return

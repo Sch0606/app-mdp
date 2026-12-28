@@ -221,6 +221,64 @@ fn biometric_replacement_then_revocation_survive_a_retained_system_secret() {
 }
 
 #[test]
+fn first_enrollment_needs_only_the_master_password_and_keeps_every_other_access() {
+    // Coffre neuf, puis coffre ayant déjà connu une rotation.
+    for rotated in [false, true] {
+        let (dir, mut store, kit) = fixture();
+        let old_secret = store.vault_key_for_biometry().unwrap();
+        let mut master = MASTER;
+        if rotated {
+            master = "troisième mot de passe";
+            store
+                .change_master_password(MASTER.into(), master.into(), &kit)
+                .unwrap();
+            store.unlock(master.into()).unwrap();
+        }
+        let generation = store.pairing_generation().unwrap();
+        assert_eq!(generation.is_some(), rotated);
+        assert!(!store.enrollment_needs_kit().unwrap());
+        let secret = PasswordStore::new_biometric_credential();
+        let before = fs::read(&store.data_file).unwrap();
+        assert!(store
+            .prepare_biometry(NEXT.into(), "", Some(&secret))
+            .is_err());
+        let enrollment = store
+            .prepare_biometry(master.into(), "", Some(&secret))
+            .unwrap();
+        assert!(before == fs::read(&store.data_file).unwrap());
+        // Une modification faite pendant l’invite du système est conservée.
+        store.add_category("Pendant".into()).unwrap();
+        store.commit_rotation(enrollment).unwrap();
+        assert!(!store.has_session_key());
+
+        let mut reopened = restart(dir.path());
+        assert_eq!(reopened.biometric_enrollment().unwrap(), Some(true));
+        assert!(reopened.recovery_status().1.is_none());
+        if rotated {
+            // L’extension déjà associée le reste.
+            assert_eq!(reopened.pairing_generation().unwrap(), generation);
+        }
+        assert!(reopened.unlock_biometric(&old_secret).is_err());
+        assert!(reopened.unlock_biometric(master).is_err());
+        reopened.unlock_biometric(&secret).unwrap();
+        assert!(reopened.load().unwrap().contains_key("Pendant"));
+        // Remplacer ou retirer l’accès révoque une clé : le kit reste exigé.
+        let other = PasswordStore::new_biometric_credential();
+        for credential in [Some(other.as_str()), None] {
+            assert!(matches!(
+                reopened.prepare_biometry(master.into(), "", credential),
+                Err(StoreError::KitRequired)
+            ));
+        }
+        reopened.lock();
+        reopened.unlock(master.into()).unwrap();
+        reopened.lock();
+        reopened.recover_with_key(kit, NEXT.into()).unwrap();
+        assert!(restart(dir.path()).unlock_biometric(&secret).is_err());
+    }
+}
+
+#[test]
 fn failed_enrollment_and_delayed_os_reply_cannot_switch_the_vault() {
     let (dir, mut store, kit) = fixture();
     let secret = PasswordStore::new_biometric_credential();
@@ -605,4 +663,25 @@ fn previous_v5_headers_and_v3_exports_still_open() {
         store.merge_backup(verified).unwrap().0.categories["Archive"][0].mdp,
         "abc"
     );
+}
+
+#[test]
+fn identity_is_confirmed_without_reopening_the_vault() {
+    let (_dir, mut store, _) = fixture();
+    let (epoch, session) = (
+        store.lock_epoch(),
+        store.autofill_session().unwrap().to_owned(),
+    );
+    assert!(store.confirm_password(MASTER).is_ok());
+    assert!(matches!(
+        store.confirm_password(NEXT),
+        Err(StoreError::InvalidPassword)
+    ));
+    assert_eq!(store.lock_epoch(), epoch);
+    assert_eq!(store.autofill_session(), Some(session.as_str()));
+    store.lock();
+    assert!(matches!(
+        store.confirm_password(MASTER),
+        Err(StoreError::Locked)
+    ));
 }

@@ -183,7 +183,7 @@ test('active les suggestions de bureau et appaire l’extension séparément', a
   await page.getByRole('button', { name: 'Remplissage' }).click()
 
   await expect(page.getByText('Prêt', { exact: true })).toBeVisible()
-  await expect(page.getByText('Avec l’extension Clave pour Chrome ou Edge, vos identifiants se remplissent tout seuls sur les pages de connexion.')).toBeVisible()
+  await expect(page.getByText(/Clave vérifie d’abord votre identité : avec votre mot de passe maître\./)).toBeVisible()
   await page.locator('#toggle-autofill').check()
   const status = await page.evaluate(() => window.__TAURI__.core.invoke('autofill_status'))
   expect(status).not.toHaveProperty('token')

@@ -1375,8 +1375,22 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
 .pairing-panel span { color: var(--text-2); font-size: 12px; font-weight: 500; }
 .pairing-panel code { font-family: var(--mono); font-size: 13.5px; overflow-wrap: anywhere; }
 .pairing-panel small { color: var(--text-3); font-size: 12px; }
-.autofill-steps { display: grid; gap: 8px; margin: 0; padding-left: 20px; color: var(--text-2); font-size: 13px; line-height: 1.5; }
-.autofill-steps strong { color: var(--text); font-weight: 600; }
+.extension-steps { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.extension-steps li { position: relative; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 14px; padding-bottom: 22px; }
+.extension-steps li:last-child { padding-bottom: 0; }
+.extension-steps li:not(:last-child)::before { content: ""; position: absolute; top: 34px; bottom: 4px; left: 14px; width: 2px; border-radius: var(--r-pill); background: var(--border); }
+.extension-step-number { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--r-pill); color: var(--accent-text); background: var(--accent-soft); font-size: 13px; font-weight: 600; }
+.extension-steps li > div { display: grid; justify-items: start; gap: 8px; padding-top: 4px; }
+.extension-steps h3 { margin: 0; font-size: 14px; }
+.extension-steps p { max-width: 640px; margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.55; }
+.extension-steps code { padding: 2px 6px; border-radius: var(--r-xs); color: var(--text); background: var(--surface-3); font-family: var(--mono); font-size: 12.5px; }
+.extension-folder { color: var(--accent-text); font-size: 12.5px; }
+.extension-mock { display: inline-flex; align-items: center; gap: 10px; padding: 7px 12px; border: 1px dashed var(--border-strong); border-radius: var(--r-md); color: var(--text); background: var(--surface-2); font-size: 12.5px; font-weight: 500; }
+.extension-mock i { position: relative; width: 30px; height: 18px; border-radius: var(--r-pill); background: var(--accent); }
+.extension-mock i::after { content: ""; position: absolute; top: 3px; right: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--accent-fg); }
+.settings-card.setup-pending { display: flex; align-items: center; gap: 16px; border-color: var(--accent-text); }
+.setup-pending > div { display: grid; flex: 1; gap: 4px; }
+.setup-pending > button { flex: none; align-self: center; }
 .desktop-autofill-guide { display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; color: var(--text-2); background: var(--surface-2); border-radius: var(--r-md); font-size: 12.5px; line-height: 1.55; }
 .desktop-autofill-guide svg { flex: 0 0 auto; margin-top: 2px; color: var(--accent-text); }
 .desktop-autofill-guide.warning { background: var(--warning-soft); color: var(--warning); }

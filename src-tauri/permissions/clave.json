@@ -81,7 +81,10 @@
           "definir_verrouillage_systeme",
           "protection_ecran_status",
           "definir_protection_ecran",
-          "url_changement_mot_de_passe"
+          "url_changement_mot_de_passe",
+          "preparer_extension",
+          "verifier_extension",
+          "annuler_verification_extension"
         ]
       }
     },

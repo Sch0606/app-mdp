@@ -1,4 +1,5 @@
 mod channel;
+mod verification;
 
 use std::{
     collections::HashMap,
@@ -111,6 +112,8 @@ pub struct AutofillStatus {
     pub running: bool,
     pub port: u16,
     pub token_preview: String,
+    /// L’extension a prouvé qu’elle connaît le code depuis le démarrage de Clave.
+    pub extension_connected: bool,
     /// Suggestions dans les champs des applications de bureau (BETA).
     pub desktop_enabled: bool,
     /// Faux sur les systèmes où ce remplissage n’existe pas encore.
@@ -144,7 +147,9 @@ pub struct AutofillRuntime {
     config: Arc<Mutex<AutofillConfig>>,
     store: Arc<Mutex<PasswordStore>>,
     running: Arc<AtomicBool>,
+    connected: Arc<AtomicBool>,
     nonces: Arc<Mutex<HashMap<String, Instant>>>,
+    verification: Arc<Mutex<verification::Verification>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -716,10 +721,48 @@ impl AutofillRuntime {
             config: Arc::new(Mutex::new(config)),
             store,
             running: Arc::new(AtomicBool::new(false)),
+            connected: Arc::new(AtomicBool::new(false)),
             nonces: Arc::new(Mutex::new(HashMap::new())),
+            verification: Default::default(),
         };
         let _ = runtime.persist();
         runtime
+    }
+
+    fn session(&self) -> Option<String> {
+        let store = self.store.lock().ok()?;
+        store.autofill_session().map(str::to_owned)
+    }
+
+    fn verified(&self, session: &str) -> bool {
+        self.verification
+            .lock()
+            .is_ok_and(|check| check.granted(session))
+    }
+
+    pub fn awaits_verification(&self, id: u32) -> bool {
+        self.session().is_some_and(|session| {
+            self.verification
+                .lock()
+                .is_ok_and(|check| check.awaiting(id, &session))
+        })
+    }
+
+    pub fn finish_verification(&self, id: u32, confirmed: bool) -> bool {
+        self.session().is_some_and(|session| {
+            self.verification
+                .lock()
+                .is_ok_and(|mut check| check.finish(id, &session, confirmed))
+        })
+    }
+
+    /// Refuse la demande en cours, s’il y en a une.
+    pub fn refuse_verification(&self) -> bool {
+        self.session().is_some_and(|session| {
+            self.verification
+                .lock()
+                .is_ok_and(|mut check| check.refuse(&session))
+        })
     }
 
     // Vérifier à chaque utilisation, y compris au redémarrage après une interruption
@@ -737,6 +780,7 @@ impl AutofillRuntime {
             next.generation = generation;
             self.write_config(&next)?;
             *config = next;
+            self.connected.store(false, Ordering::Relaxed);
             self.nonces
                 .lock()
                 .map_err(|_| "Appairage indisponible.")?
@@ -760,6 +804,7 @@ impl AutofillRuntime {
             port: AUTOFILL_PORT,
             // Le code est validé à la lecture (48 caractères ASCII alphanumériques).
             token_preview: format!("{}••••••••{}", &config.token[..6], &config.token[44..]),
+            extension_connected: config.enabled && self.connected.load(Ordering::Relaxed),
             desktop_enabled: config.desktop_enabled && crate::desktop_autofill::SUPPORTED,
             desktop_supported: crate::desktop_autofill::SUPPORTED,
             desktop_needs_permission: config.desktop_enabled
@@ -878,6 +923,9 @@ impl AutofillRuntime {
             check(&store)?;
             self.write_config(&next)?;
             store.revoke_autofill();
+            if !next.enabled || next.token != config.token {
+                self.connected.store(false, Ordering::Relaxed);
+            }
             *config = next;
             self.nonces
                 .lock()
@@ -1150,6 +1198,7 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
 
     match route.as_str() {
         "/v2/status" => {
+            runtime.connected.store(true, Ordering::Relaxed);
             let session = runtime
                 .store
                 .lock()
@@ -1173,6 +1222,54 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 let _ = window.set_focus();
             }
             channel.reply(request, &serde_json::json!({ "ok": true }), &origin);
+        }
+        // « verify » ouvre l’invite si nécessaire, « verification » suit son résultat.
+        "/v2/verify" | "/v2/verification" => {
+            let session = runtime
+                .store
+                .lock()
+                .ok()
+                .filter(|store| store.lock_epoch() == epoch)
+                .and_then(|store| store.autofill_session().map(str::to_owned));
+            let Some(session) = session else {
+                respond_error(
+                    request,
+                    423,
+                    "locked",
+                    "Déverrouillez Clave pour continuer.",
+                    &origin,
+                );
+                return;
+            };
+            let mut opened = None;
+            if route == "/v2/verify" {
+                let site = parse_json::<OriginRequest>(&body)
+                    .and_then(|payload| requested_host(&payload.origin));
+                let Ok(site) = site else {
+                    respond_error(
+                        request,
+                        400,
+                        "invalid_origin",
+                        "Site non pris en charge.",
+                        &origin,
+                    );
+                    return;
+                };
+                opened = runtime
+                    .verification
+                    .lock()
+                    .ok()
+                    .and_then(|mut check| check.begin(&session))
+                    .map(|id| (id, site));
+            }
+            let state = runtime
+                .verification
+                .lock()
+                .map_or("refused", |check| check.state(&session));
+            if let Some((id, site)) = opened {
+                crate::extension_check::request(app, id, epoch, site);
+            }
+            channel.reply(request, &serde_json::json!({ "state": state }), &origin);
         }
         "/v2/matches" => {
             let Ok(payload) = parse_json::<OriginRequest>(&body) else {
@@ -1214,14 +1311,18 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 );
                 return;
             };
-            let categories = runtime
+            // Session et contenu lus ensemble : l’accord porte sur ce coffre ouvert.
+            let opened = runtime
                 .store
                 .lock()
                 .ok()
                 .filter(|store| store.lock_epoch() == epoch)
-                .and_then(|store| store.load_for_autofill().ok())
-                .map(crate::vault_view::Scoped);
-            let Some(categories) = categories else {
+                .and_then(|store| {
+                    let session = store.autofill_session()?.to_owned();
+                    let categories = store.load_for_autofill().ok()?;
+                    Some((session, crate::vault_view::Scoped(categories)))
+                });
+            let Some((session, categories)) = opened else {
                 respond_error(
                     request,
                     423,
@@ -1231,6 +1332,16 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                 );
                 return;
             };
+            if !runtime.verified(&session) {
+                respond_error(
+                    request,
+                    403,
+                    "verification_required",
+                    "Confirmez votre identité dans Clave.",
+                    &origin,
+                );
+                return;
+            }
             let result = credential_for(
                 &categories,
                 &payload.origin,
@@ -1297,6 +1408,17 @@ fn handle_request(mut request: Request, runtime: &AutofillRuntime, app: &AppHand
                     423,
                     "locked",
                     "Actualisez l’extension Clave.",
+                    &origin,
+                );
+                return;
+            }
+            // save_candidate refuse ensuite toute session qui n’est plus la session courante.
+            if !runtime.verified(&payload.session) {
+                respond_error(
+                    request,
+                    403,
+                    "verification_required",
+                    "Confirmez votre identité dans Clave.",
                     &origin,
                 );
                 return;
@@ -1893,6 +2015,19 @@ mod handshake_tests {
     }
 
     #[test]
+    fn the_connection_is_forgotten_with_its_code_but_not_when_enabled_again() {
+        use std::sync::atomic::Ordering;
+        let (_dir, runtime) = runtime();
+        runtime.set_enabled(true).unwrap();
+        runtime.connected.store(true, Ordering::Relaxed);
+        assert!(runtime.set_enabled(true).unwrap().extension_connected);
+        assert!(!runtime.rotate_token().unwrap().extension_connected);
+        runtime.connected.store(true, Ordering::Relaxed);
+        assert!(!runtime.set_enabled(false).unwrap().extension_connected);
+        assert!(!runtime.set_enabled(true).unwrap().extension_connected);
+    }
+
+    #[test]
     fn pairing_changes_invalidate_outstanding_proposals() {
         let (_dir, runtime) = runtime();
         runtime
@@ -1920,6 +2055,37 @@ mod handshake_tests {
         assert_ne!(next, session());
         runtime.store.lock().unwrap().lock();
         assert!(runtime.store.lock().unwrap().autofill_session().is_none());
+    }
+
+    #[test]
+    fn an_identity_check_is_revoked_with_its_session() {
+        let (_dir, runtime) = runtime();
+        let unlock = |first: bool| {
+            let mut store = runtime.store.lock().unwrap();
+            if first {
+                store.setup_master_password("test-session".into()).unwrap();
+            } else {
+                store.unlock("test-session".into()).unwrap();
+            }
+        };
+        unlock(true);
+        runtime.set_enabled(true).unwrap();
+        let verified = || runtime.verified(&runtime.session().unwrap());
+        let confirm = || {
+            let session = runtime.session().unwrap();
+            let id = runtime.verification.lock().unwrap().begin(&session);
+            assert!(runtime.finish_verification(id.unwrap(), true));
+        };
+        assert!(!verified());
+        confirm();
+        assert!(verified());
+        runtime.rotate_token().unwrap();
+        assert!(!verified());
+        confirm();
+        runtime.store.lock().unwrap().lock();
+        assert!(runtime.session().is_none());
+        unlock(false);
+        assert!(!verified());
     }
 
     #[test]

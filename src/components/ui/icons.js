@@ -37,8 +37,10 @@ import {
   Link2 as RLink2,
   Lock as RLock,
   LockKeyhole as RLockKeyhole,
+  Laptop as RLaptop,
   Minus as RMinus,
   Monitor as RMonitor,
+  Moon as RMoon,
   MoreH as RMoreH,
   NoteText as RNoteText,
   Pen as RPen,
@@ -54,6 +56,7 @@ import {
   Sliders as RSliders,
   Sparkles as RSparkles,
   Star as RStar,
+  Sun as RSun,
   Tag as RTag,
   TickCircle as RTickCircle,
   Trash as RTrash,
@@ -102,11 +105,13 @@ export const Info = bold(RInfoCircle, 'Info')
 export const KeyRound = bold(RKey, 'KeyRound')
 export const Keyboard = bold(RKeyboard, 'Keyboard')
 export const LifeBuoy = bold(RLifebuoy, 'LifeBuoy')
+export const Laptop = bold(RLaptop, 'Laptop')
 export const Link2 = bold(RLink2, 'Link2')
 export const Lock = bold(RLock, 'Lock')
 export const LockKeyhole = bold(RLockKeyhole, 'LockKeyhole')
 export const Minus = bold(RMinus, 'Minus')
 export const MonitorCog = bold(RMonitor, 'MonitorCog')
+export const Moon = bold(RMoon, 'Moon')
 export const NotebookText = bold(RNoteText, 'NotebookText')
 export const Pencil = bold(RPen, 'Pencil')
 export const Plus = bold(RPlus, 'Plus')
@@ -123,6 +128,7 @@ export const ShieldQuestion = bold(RShield, 'ShieldQuestion')
 export const SlidersHorizontal = bold(RSliders, 'SlidersHorizontal')
 export const Sparkles = bold(RSparkles, 'Sparkles')
 export const Star = bold(RStar, 'Star')
+export const Sun = bold(RSun, 'Sun')
 export const Trash2 = bold(RTrash, 'Trash2')
 export const Upload = bold(RUpload, 'Upload')
 export const UserRound = bold(RUser, 'UserRound')

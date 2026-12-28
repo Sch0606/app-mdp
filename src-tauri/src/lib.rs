@@ -6,6 +6,8 @@ mod biometry_errors;
 mod breach;
 mod cloud;
 mod desktop_autofill;
+mod extension_check;
+mod extension_files;
 mod health;
 mod importers;
 #[cfg(all(test, windows, debug_assertions))]
@@ -36,6 +38,9 @@ use screen_protection::{ScreenProtectionRuntime, ScreenProtectionStatus};
 use system_lock::{SystemLockConfig, SystemLockRuntime, SystemLockStatus};
 
 const BROWSER_EXTENSION_ENABLED: bool = true;
+#[cfg(not(target_os = "macos"))]
+// Le « * » reprend aussi les macros que Tauri associe à chaque commande.
+use extension_check::*;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use store::{AuthStatus, PasswordEntry, PasswordStore, TagColor};
@@ -44,7 +49,6 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State, WindowEvent,
 };
-#[cfg(not(target_os = "macos"))]
 use tauri_plugin_biometry::{
     BiometryExt, DataOptions, GetDataOptions, SetDataOptions, Status as BiometryStatus,
 };
@@ -196,16 +200,27 @@ impl AppState {
             .start(self, &action)
     }
 
-    async fn authenticate<T: Send + 'static>(
+    async fn open_with_password<T: Send + 'static>(
         &self,
-        requires_open: bool,
-        action: impl FnOnce(&mut PasswordStore) -> Result<T, store::StoreError> + Send + 'static,
+        app: AppHandle,
+        password: String,
+        open: impl FnOnce(&mut PasswordStore, String) -> Result<T, store::StoreError> + Send + 'static,
     ) -> Result<T, String> {
         let epoch = self.epoch()?;
         let state = self.clone();
-        tauri::async_runtime::spawn_blocking(move || state.verify(epoch, requires_open, action))
-            .await
-            .map_err(|_| "L’authentification a été interrompue.".to_string())?
+        let password = zeroize::Zeroizing::new(password);
+        tauri::async_runtime::spawn_blocking(move || {
+            let owner = cloud::Control::enrollment_owner(&app);
+            state.verify(epoch, false, |store| {
+                let result = open(store, password.to_string())?;
+                // Uniquement après authentification locale. La clé reste en mémoire
+                // le temps de l'association et ne conditionne jamais l'accès local.
+                store.cache_enrollment_key(owner, &password);
+                Ok(result)
+            })
+        })
+        .await
+        .map_err(|_| "L’authentification a été interrompue.".to_string())?
     }
 }
 
@@ -377,6 +392,15 @@ struct BiometryUiStatus {
     is_enabled: bool,
     biometry_type: String,
     error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BiometryReply {
+    #[serde(flatten)]
+    status: BiometryUiStatus,
+    // Seuls les coffres d’un ancien format demandent encore la clé du kit à l’activation.
+    needs_kit: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -661,39 +685,47 @@ async fn deconnecter_cloud(
     state.execute(window.label(), cloud::Action::SignOut).await
 }
 
+fn biometry_state(app: &AppHandle, enrolled: Option<bool>) -> BiometryUiStatus {
+    #[cfg(target_os = "macos")]
+    let mut status = {
+        let _ = app;
+        macos_biometry::status()
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut status = map_biometry_status(app).unwrap_or(BiometryUiStatus {
+        is_available: false,
+        is_enabled: false,
+        biometry_type: "None".into(),
+        error: Some("Déverrouillage rapide indisponible sur cet appareil.".into()),
+    });
+    if let Some(enabled) = enrolled {
+        if enabled && !status.is_enabled {
+            status.is_available = false;
+            status.error =
+                Some("Enrôlement introuvable. Désactivez-le avant de le recréer.".into());
+        }
+        status.is_enabled = enabled;
+    }
+    status
+}
+
 #[tauri::command]
 async fn biometrie_status(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<BiometryUiStatus, String> {
+) -> Result<BiometryReply, String> {
     let store = state.store.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let enrolled = store
-            .lock()
-            .map_err(|_| "Coffre indisponible.")?
-            .biometric_enrollment()
-            .map_err(|e| e.to_string())?;
-        #[cfg(target_os = "macos")]
-        let mut status = {
-            let _ = app;
-            macos_biometry::status()
+        let (enrolled, needs_kit) = {
+            let store = store.lock().map_err(|_| "Coffre indisponible.")?;
+            let enrolled = store.biometric_enrollment().map_err(|e| e.to_string())?;
+            (
+                enrolled,
+                store.enrollment_needs_kit().map_err(|e| e.to_string())?,
+            )
         };
-        #[cfg(not(target_os = "macos"))]
-        let mut status = map_biometry_status(&app).unwrap_or(BiometryUiStatus {
-            is_available: false,
-            is_enabled: false,
-            biometry_type: "None".into(),
-            error: Some("Déverrouillage rapide indisponible sur cet appareil.".into()),
-        });
-        if let Some(enabled) = enrolled {
-            if enabled && !status.is_enabled {
-                status.is_available = false;
-                status.error =
-                    Some("Enrôlement introuvable. Désactivez-le avant de le recréer.".into());
-            }
-            status.is_enabled = enabled;
-        }
-        Ok(status)
+        let status = biometry_state(&app, enrolled);
+        Ok(BiometryReply { status, needs_kit })
     })
     .await
     .map_err(|_| "Vérification biométrique interrompue.".to_string())?
@@ -816,6 +848,25 @@ async fn desactiver_biometrie(
     .await
 }
 
+/// Affiche l’invite du système et renvoie le secret du déverrouillage rapide.
+fn biometric_secret(app: &AppHandle) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        macos_biometry::load_password()
+    }
+    #[cfg(not(target_os = "macos"))]
+    app.biometry()
+        .get_data(GetDataOptions {
+            domain: BIOMETRY_DOMAIN.to_string(),
+            name: BIOMETRY_MASTER_PASSWORD_NAME.to_string(),
+            reason: "Déverrouiller Clave".to_string(),
+            cancel_title: Some("Annuler".to_string()),
+        })
+        .map(|data| data.data)
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 async fn deverrouiller_biometrie(
     window: tauri::WebviewWindow,
@@ -829,20 +880,7 @@ async fn deverrouiller_biometrie(
             if !window.is_visible().unwrap_or(false) {
                 return Err("Ouvrez Clave pour déverrouiller le coffre.".into());
             }
-            #[cfg(target_os = "macos")]
-            return macos_biometry::load_password();
-            #[cfg(not(target_os = "macos"))]
-            window
-                .app_handle()
-                .biometry()
-                .get_data(GetDataOptions {
-                    domain: BIOMETRY_DOMAIN.to_string(),
-                    name: BIOMETRY_MASTER_PASSWORD_NAME.to_string(),
-                    reason: "Déverrouiller Clave".to_string(),
-                    cancel_title: Some("Annuler".to_string()),
-                })
-                .map(|data| data.data)
-                .map_err(|error| error.to_string())
+            biometric_secret(window.app_handle())
         })
     })
     .await
@@ -858,11 +896,12 @@ struct SetupResult {
 
 #[tauri::command]
 async fn setup_master_password(
+    app: AppHandle,
     state: State<'_, AppState>,
     password: String,
 ) -> Result<SetupResult, String> {
     state
-        .authenticate(false, move |store| {
+        .open_with_password(app, password, |store, password| {
             let recovery_key = store.setup_master_password(password)?;
             Ok(SetupResult {
                 status: store.prepare_open(),
@@ -1047,6 +1086,57 @@ async fn definir_protection_ecran(
     state.set_enabled(&app, enabled)
 }
 
+// Témoin d’un dossier créé par Clave. Sans lui, ne pas toucher aux Documents : macOS
+// demanderait une autorisation à ceux qui n’utilisent pas l’extension.
+fn extension_marker(app: &AppHandle) -> Option<std::path::PathBuf> {
+    Some(app.path().app_data_dir().ok()?.join("extension-folder"))
+}
+
+/// Après une mise à jour de Clave, le navigateur relira ces fichiers à son redémarrage.
+fn refresh_extension(app: &AppHandle) {
+    let Some(marker) = extension_marker(app).filter(|marker| marker.is_file()) else {
+        return;
+    };
+    let Ok(documents) = app.path().document_dir() else {
+        return;
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let folder = documents.join(extension_files::FOLDER);
+        match extension_files::refresh(&folder) {
+            // Dossier supprimé par l’utilisateur : ne pas le recréer.
+            Ok(false) => drop(std::fs::remove_file(marker)),
+            Ok(true) => {}
+            Err(_) => eprintln!("Mise à jour du dossier de l’extension impossible."),
+        }
+    });
+}
+
+/// Copie l’extension du navigateur dans les Documents, puis montre le dossier.
+#[tauri::command]
+async fn preparer_extension(window: tauri::WebviewWindow) -> Result<String, String> {
+    main_only(window.label())?;
+    let folder = window
+        .path()
+        .document_dir()
+        .map_err(|_| "Le dossier Documents est introuvable.")?
+        .join(extension_files::FOLDER);
+    let marker = extension_marker(window.app_handle());
+    tauri::async_runtime::spawn_blocking(move || {
+        extension_files::write(&folder).map_err(|_| {
+            "Impossible de créer le dossier de l’extension. Vérifiez l’accès à vos Documents."
+                .to_string()
+        })?;
+        if let Some(marker) = marker {
+            let _ = std::fs::write(marker, []);
+        }
+        // Le dossier est prêt même si l’explorateur de fichiers ne s’ouvre pas.
+        let _ = tauri_plugin_opener::reveal_item_in_dir(&folder);
+        Ok(extension_files::FOLDER.to_string())
+    })
+    .await
+    .map_err(|_| "La préparation de l’extension a été interrompue.".to_string())?
+}
+
 /// Adresse de la page de changement de mot de passe d'un site (W3C
 /// `/.well-known/change-password`), ou sa page d'accueil si le site ne la propose pas.
 #[tauri::command]
@@ -1130,9 +1220,13 @@ async fn definir_verrouillage_systeme(
 }
 
 #[tauri::command]
-async fn unlock(state: State<'_, AppState>, password: String) -> Result<AuthStatus, String> {
+async fn unlock(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    password: String,
+) -> Result<AuthStatus, String> {
     state
-        .authenticate(false, move |store| {
+        .open_with_password(app, password, |store, password| {
             store.unlock(password)?;
             Ok(store.prepare_open())
         })
@@ -2812,6 +2906,7 @@ pub fn run() {
                 .map_err(|error| format!("Dossier de donnees introuvable: {error}"))?;
             std::fs::create_dir_all(&app_dir)
                 .map_err(|error| format!("Creation du dossier impossible: {error}"))?;
+            refresh_extension(app.handle());
             // Ancien cache d’icônes sur disque : il révélait la liste des sites.
             let _ = std::fs::remove_dir_all(app_dir.join("favicon-cache"));
 
@@ -2914,6 +3009,7 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    extension_check::window_closed(window.app_handle());
                 }
             }
         })
@@ -2998,7 +3094,10 @@ pub fn run() {
             definir_verrouillage_systeme,
             protection_ecran_status,
             definir_protection_ecran,
-            url_changement_mot_de_passe
+            url_changement_mot_de_passe,
+            preparer_extension,
+            verifier_extension,
+            annuler_verification_extension
         ])
         .build(tauri::generate_context!())
         .expect("erreur pendant l'execution de Clave")

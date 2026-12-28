@@ -35,6 +35,8 @@ globalThis.chrome = {
 }
 
 let apiFailure = null
+// Réponses successives de Clave à la vérification d’identité.
+let identity = []
 const apiCalls = []
 const TOKEN = 'paired-token'
 
@@ -86,6 +88,7 @@ function fakeClave(handler, { secret = TOKEN } = {}) {
 globalThis.fetch = fakeClave(async (url, init) => {
   apiCalls.push({ url, body: JSON.parse(init.body) })
   if (url.endsWith('/status')) return { ok: true, async json() { return status } }
+  if (/\/verif(y|ication)$/.test(url)) return { ok: true, async json() { return { state: identity.shift() || 'verified' } } }
   if (apiFailure) return { ok: false, async json() { return apiFailure } }
   return {
     ok: true,
@@ -348,9 +351,88 @@ test('aucune proposition sans appairage, après verrouillage, changement de sess
   }
 })
 
+test('un compte n’est servi qu’après la vérification d’identité dans Clave', async () => {
+  const previousFetch = globalThis.fetch
+  const routes = []
+  let states = ['pending', 'pending', 'verified']
+  let verified = false
+  globalThis.fetch = fakeClave(async (url, init) => {
+    const route = url.split('/').at(-1)
+    routes.push(route)
+    if (route === 'credential') {
+      return verified
+        ? { ok: true, async json() { return { username: 'lea', password: 'Test-seulement' } } }
+        : { ok: false, async json() { return { code: 'verification_required' } } }
+    }
+    if (route === 'verify') assert.deepEqual(JSON.parse(init.body), { origin: 'https://example.com' })
+    const state = states.shift()
+    verified = state === 'verified'
+    return { ok: true, async json() { return { state } } }
+  })
+  try {
+    const request = { type: 'credential', payload: { category: 'Perso', index: 0 } }
+    assert.equal((await send(request)).data.password, 'Test-seulement')
+    assert.deepEqual(routes, ['credential', 'verify', 'verification', 'verification', 'credential'])
+
+    routes.length = 0
+    assert.equal((await send(request)).ok, true)
+    assert.deepEqual(routes, ['credential'])
+
+    routes.length = 0
+    verified = false
+    states = ['pending', 'refused']
+    const refused = await send(request)
+    assert.equal(refused.error.code, 'verification_refused')
+    assert.equal(refused.data, undefined)
+    assert.deepEqual(routes, ['credential', 'verify', 'verification'])
+  } finally {
+    globalThis.fetch = previousFetch
+  }
+})
+
+test('un refus n’enregistre rien et laisse la proposition disponible', async () => {
+  apiAction = 'save'
+  await stage('A')
+  const { id } = (await send({ type: 'pending-candidate' })).data
+  apiCalls.length = 0
+  identity = ['refused']
+  assert.equal((await send({ type: 'save-pending-candidate', id })).error.code, 'verification_refused')
+  assert.equal(apiCalls.some(call => call.url.endsWith('/save-candidate')), false)
+  assert.equal((await send({ type: 'save-pending-candidate', id })).ok, true)
+  assert.equal(apiCalls.filter(call => call.url.endsWith('/save-candidate')).length, 1)
+})
+
 test('expiration active même sans consultation de la proposition', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   await stage('A')
   t.mock.timers.tick(120001)
   assert.equal((await send({ type: 'pending-candidate' })).data.pending, false)
+})
+
+test('un script resté en cache après une mise à jour se recharge une seule fois', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const manifest = JSON.parse(await readFile(new URL('../../browser-extension/manifest.json', import.meta.url), 'utf8'))
+  const { reloadIfStale } = await import('../../browser-extension/service-worker.js')
+  const local = chrome.storage.local
+  const { get, set } = local
+  const stored = { pairingToken: 'conservé' }
+  let reloads = 0
+  let version = manifest.version
+  local.get = async () => ({ ...stored })
+  local.set = async values => { Object.assign(stored, values) }
+  chrome.runtime.getManifest = () => ({ version })
+  chrome.runtime.reload = () => { reloads += 1 }
+  try {
+    // Les deux numéros de version doivent être modifiés ensemble.
+    assert.equal(await reloadIfStale(), false)
+    version = '99.0.0'
+    assert.equal(await reloadIfStale(), true)
+    assert.equal(await reloadIfStale(), false)
+    assert.equal(reloads, 1)
+    assert.equal(stored.pairingToken, 'conservé')
+  } finally {
+    Object.assign(local, { get, set })
+    delete chrome.runtime.getManifest
+    delete chrome.runtime.reload
+  }
 })

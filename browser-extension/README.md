@@ -4,7 +4,7 @@ Cette extension propose les comptes du coffre Clave sur le site enregistré et s
 
 ## Installation locale
 
-La version 0.6.1 utilise le protocole local v2. Mettez à jour Clave et rechargez l’extension ensemble. Le code d’appairage existant reste utilisable. L’extension refuse les réponses de l’ancien protocole.
+La version 0.6.3 utilise le protocole local v2. Mettez à jour Clave et rechargez l’extension ensemble. Le code d’appairage existant reste utilisable. L’extension refuse les réponses de l’ancien protocole.
 
 L’application et l’extension s’authentifient avec HMAC-SHA-256. Pour chaque défi à usage unique, HKDF-SHA-256 dérive deux clés distinctes. AES-256-GCM protège le contenu des requêtes et des réponses réussies. Les routes et les codes d’erreur restent visibles sur la boucle locale.
 
@@ -12,9 +12,12 @@ L’application et l’extension s’authentifient avec HMAC-SHA-256. Pour chaqu
 2. Activez **Autoriser l’extension Clave** et copiez le code d’appairage.
 3. Ouvrez `chrome://extensions` ou `edge://extensions`.
 4. Activez le mode développeur, choisissez **Charger l’extension non empaquetée** et sélectionnez ce dossier `browser-extension`.
+   Laissez le mode développeur activé : sans lui, le navigateur désactive l’extension.
 5. Ouvrez les détails de l’extension, puis **Options de l’extension**. Collez le code et testez la connexion.
 
 Sur un formulaire de connexion, cliquez sur le champ e-mail, identifiant ou mot de passe. Une suggestion Clave compacte apparaît sous le champ uniquement si au moins un compte enregistré correspond au site. Un simple focus clavier, la saisie dans le champ, un coffre verrouillé ou l’absence de compte correspondant n’affichent rien. Choisissez le compte à utiliser ; sur une connexion en plusieurs étapes, Clave peut d’abord remplir l’e-mail seul.
+
+Avant de remplir ou d’enregistrer un compte, Clave vérifie votre identité : par déverrouillage rapide (Windows Hello, Touch ID ou mot de passe du Mac) s’il est activé, sinon avec le mot de passe maître, saisi uniquement dans la fenêtre de Clave. Si le déverrouillage rapide échoue ou est annulé, Clave propose le mot de passe maître. La vérification reste valable cinq minutes. Le verrouillage, la désactivation de l’extension ou le changement de code l’annulent. La liste des comptes du site s’affiche sans vérification, comme le contrôle d’un compte déjà enregistré.
 
 L’enregistrement exige un appairage vérifié et un coffre ouvert. Chaque proposition est liée à l’onglet, à l’origine HTTPS, à la session et à une confirmation unique. Un compte déjà identique ne déclenche aucune proposition.
 

@@ -113,6 +113,19 @@ impl Header {
         ))
     }
 
+    // La relecture vérifie que le secret système ouvrira bien le coffre.
+    fn set_biometric(&mut self, credential: &[u8; 32], key: &SecretKey) -> Result<(), StoreError> {
+        self.biometric = Some(PasswordStore::encrypt_payload_with_aad(
+            credential,
+            &key[..],
+            &self.biometric_aad(),
+        )?);
+        if !bool::from(self.biometric_key(credential)?.ct_eq(&**key)) {
+            return Err(StoreError::InvalidKey);
+        }
+        Ok(())
+    }
+
     fn master_key(&self, password: &str) -> Result<SecretKey, StoreError> {
         let a = &self.auth;
         let kek = PasswordStore::derive_key(password, false, &a.kdf, a.iterations, &a.salt)?;
@@ -333,6 +346,36 @@ impl PasswordStore {
         }
     }
 
+    /// Vérifie le mot de passe maître du coffre ouvert, sans modifier la session.
+    pub(crate) fn confirm_password(&self, password: &str) -> Result<(), StoreError> {
+        let current = self.require_key()?;
+        let auth = self.read_auth_file()?;
+        let legacy = auth.version < AUTH_VERSION;
+        let kek = Self::derive_key(password, legacy, &auth.kdf, auth.iterations, &auth.salt)?;
+        let key = Self::unwrap_key(&kek, &auth.wrapped_key, legacy, "master", &auth.salt)
+            .map_err(|_| StoreError::InvalidPassword)?;
+        if !bool::from(key.ct_eq(current)) {
+            return Err(StoreError::InvalidPassword);
+        }
+        Ok(())
+    }
+
+    /// Même contrôle avec le secret remis par le déverrouillage rapide.
+    pub(crate) fn confirm_biometric(&self, secret: &str) -> Result<(), StoreError> {
+        let current = self.require_key()?;
+        if let Some(header) = self.bundle_header()?.filter(|h| !h.legacy_access) {
+            let key = header.biometric_key(&*Self::decode_key(secret)?)?;
+            return bool::from(key.ct_eq(current))
+                .then_some(())
+                .ok_or(StoreError::InvalidKey);
+        }
+        // Anciens coffres : la clé elle-même, ou le mot de passe maître.
+        match Self::decode_key(secret) {
+            Ok(key) if bool::from(key.ct_eq(current)) => Ok(()),
+            _ => self.confirm_password(secret),
+        }
+    }
+
     fn recovery_dek(auth: &AuthFile, code: &str) -> Result<SecretKey, StoreError> {
         let slot = auth
             .recovery
@@ -385,14 +428,7 @@ impl PasswordStore {
             legacy_access: false,
         };
         if let Some(credential) = biometric {
-            header.biometric = Some(Self::encrypt_payload_with_aad(
-                credential,
-                &key[..],
-                &header.biometric_aad(),
-            )?);
-            if !bool::from(header.biometric_key(credential)?.ct_eq(&*key)) {
-                return Err(StoreError::InvalidKey);
-            }
+            header.set_biometric(credential, &key)?;
         }
         if !bool::from(header.master_key(password)?.ct_eq(&*key)) {
             return Err(StoreError::InvalidKey);
@@ -487,7 +523,59 @@ impl PasswordStore {
         let password = Zeroizing::new(password);
         self.unlock(password.to_string())?;
         let secret = credential.map(Self::decode_key).transpose()?;
+        if let Some(secret) = secret.as_deref() {
+            if let Some(enrollment) = self.first_enrollment(&password, secret)? {
+                return Ok(enrollment);
+            }
+        }
         self.prepare_rotation(&password, self.existing_kit(kit)?, secret.as_deref())
+    }
+
+    /// Ajoute un accès au coffre sans rien révoquer : la clé et le kit restent les mêmes,
+    /// le mot de passe maître suffit. Remplacer un accès existant ou garder un kit de
+    /// l’ancien format impose en revanche une rotation, donc la clé du kit.
+    fn first_enrollment(
+        &self,
+        password: &str,
+        credential: &[u8; 32],
+    ) -> Result<Option<Rotation>, StoreError> {
+        let key = Zeroizing::new(*self.require_key()?);
+        let bundle = Bundle::parse(&read_bounded(&self.data_file, MAX_VAULT_BYTES)?)?;
+        // L’en-tête repris doit être celui authentifié avec le contenu.
+        bundle.open(&key)?;
+        let mut header = bundle.header;
+        if header.version != VERSION || header.biometric.is_some() {
+            return Ok(None);
+        }
+        // Un coffre jamais modifié depuis sa création porte encore cette compatibilité.
+        // La retirer interdit l’ouverture par un ancien secret du trousseau.
+        if header.legacy_access {
+            header.legacy_access = false;
+            header.generation = STANDARD.encode(*Self::generate_key());
+            if header.validate().is_err() {
+                return Ok(None);
+            }
+        }
+        if !bool::from(header.master_key(password)?.ct_eq(&*key)) {
+            return Err(StoreError::InvalidKey);
+        }
+        header.set_biometric(credential, &key)?;
+        Ok(Some(Rotation {
+            header,
+            key,
+            epoch: self.lock_epoch(),
+        }))
+    }
+
+    /// Vrai si le kit actif vient d’un ancien format, à convertir avec sa clé.
+    pub(crate) fn enrollment_needs_kit(&self) -> Result<bool, StoreError> {
+        let auth = match self.bundle_header()? {
+            Some(header) => Some(header.auth),
+            None => self.read_auth_file().ok(),
+        };
+        Ok(auth
+            .and_then(|auth| auth.recovery)
+            .is_some_and(|slot| slot.kdf == LEGACY_KDF))
     }
 
     pub(crate) fn new_biometric_credential() -> Zeroizing<String> {

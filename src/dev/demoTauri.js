@@ -1,9 +1,9 @@
 import { demoVault } from './demoVault.js'
 // Pont Tauri simulé pour travailler l'interface dans un navigateur (`pnpm web:dev`, puis
-// ouvrir /?demo ou /?demo=locked). Jamais inclus dans un build de production : main.jsx ne
+// ouvrir /?demo, /?demo=locked ou /?demo=nouveau pour le premier lancement). Jamais inclus dans un build de production : main.jsx ne
 // l'importe que sous `import.meta.env.DEV`.
 
-export function installDemoTauri({ locked = false, sync = false, linked = false } = {}) {
+export function installDemoTauri({ fresh = false, locked = false, sync = false, linked = false } = {}) {
   // Le coffre stocke ses dates en secondes.
   const now = Math.floor(Date.now() / 1000)
   const day = 86_400
@@ -28,11 +28,16 @@ export function installDemoTauri({ locked = false, sync = false, linked = false 
     }
     return vault[name]
   }
-  let biometric = true
-  let auth = { configured: true, unlocked: !locked, recovery_configured: true }
+  let biometric = !fresh
+  if (fresh) {
+    for (const name of Object.keys(vault)) delete vault[name]
+    vault.Perso = []
+  }
+  let auth = { configured: !fresh, unlocked: !locked && !fresh, recovery_configured: !fresh }
   let autofill = { enabled: true, running: true, port: 32191, token: 'demo-pairing-token-1234', desktopEnabled: false, desktopSupported: true, desktopNeedsPermission: false, desktopPlatform: 'windows' }
   const listeners = new Map()
   const syncEnabled = sync || linked
+  const admin = linked
   let paused = false
   let lastSync = 0
   let pending
@@ -66,16 +71,13 @@ export function installDemoTauri({ locked = false, sync = false, linked = false 
       paused = true
     }
     if (operation === 'reactiver') paused = false
-    const report = { actif: !paused, admin: true, disponible: true, derniere: lastSync }
+    const report = { actif: linked && !paused, admin, disponible: true, derniere: lastSync }
     if (paused) return { ...report, etat: 'suspendu', suspendu: true }
-    if ((operation === 'connecter' && !linked) || operation.association === 'offrir') {
-      return { ...report, etat: 'association', liaison: { phase: 'suivi' } }
-    }
-    if (operation.association === 'suivre') {
+    if (operation === 'connecter' && !linked) {
       return {
         ...report, etat: 'association',
         liaison: {
-          phase: 'validation', demande: 'demo', plateforme: 'windows',
+          phase: 'validation', demande: 'demo',
           appareils: [{ id: 'demo', name: 'Application de démonstration' }],
         },
       }
@@ -86,7 +88,7 @@ export function installDemoTauri({ locked = false, sync = false, linked = false 
       linked = true
     }
     lastSync = Math.floor(Date.now() / 1000)
-    return { ...report, etat: operation.valider_association ? 'accepte' : 'termine', derniere: lastSync }
+    return { ...report, actif: linked, etat: 'termine', derniere: lastSync }
   }
 
   const invoke = async (command, args = {}) => {
@@ -106,12 +108,21 @@ export function installDemoTauri({ locked = false, sync = false, linked = false 
       case 'changer_mot_de_passe_maitre':
       case 'activer_biometrie':
       case 'desactiver_biometrie':
+        if (fresh) await new Promise(resolve => setTimeout(resolve, 1200))
         biometric = command === 'activer_biometrie'
         auth.unlocked = false
         return true
+      case 'verifier_extension':
+      case 'annuler_verification_extension': return
       case 'biometrie_status': return { isAvailable: true, isEnabled: biometric, biometryType: 'WindowsHello', error: null }
       case 'charger': return structuredClone(vault)
       case 'domaines_2fa': return ['github.com']
+      case 'setup_master_password':
+        auth = { configured: true, unlocked: true, recovery_configured: true }
+        return { ...auth, recoveryKey: 'ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567' }
+      case 'definir_verrouillage_systeme': return { supported: true, onSessionLock: args.onSessionLock, onSleep: args.onSleep }
+      case 'preparer_extension': return 'Clave - Extension navigateur'
+      case 'definir_protection_ecran': return { supported: true, enabled: args.enabled }
       case 'unlock':
       case 'deverrouiller_biometrie':
         await new Promise((resolve) => setTimeout(resolve, 1800))
@@ -120,6 +131,10 @@ export function installDemoTauri({ locked = false, sync = false, linked = false 
       case 'lock': stopSync(); auth = { ...auth, unlocked: false }; return structuredClone(auth)
       case 'verrouillage_systeme_status': return { supported: true, onSessionLock: true, onSleep: true }
       case 'protection_ecran_status': return { supported: true, enabled: true }
+      case 'copier_code_liaison':
+        // Simule le code collé dans l’extension quelques secondes plus tard.
+        setTimeout(() => { autofill = { ...autofill, extensionConnected: true } }, 4000)
+        return
       case 'autofill_status': return structuredClone(autofill)
       case 'set_autofill_enabled': autofill = { ...autofill, enabled: args.enabled }; return structuredClone(autofill)
       case 'set_desktop_autofill_enabled': autofill = { ...autofill, desktopEnabled: args.enabled }; return structuredClone(autofill)

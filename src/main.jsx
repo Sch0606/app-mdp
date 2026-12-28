@@ -14,7 +14,7 @@ async function start() {
     const demo = new URLSearchParams(location.search).get('demo')
     if (demo !== null) {
       const { installDemoTauri } = await import('./dev/demoTauri.js')
-      installDemoTauri({ locked: demo === 'locked', sync: demo === 'sync', linked: demo === 'sync-bouton' })
+      installDemoTauri({ fresh: demo === 'nouveau', locked: demo === 'locked', sync: demo === 'sync', linked: demo === 'sync-bouton' })
     }
   }
   // La fenêtre de suggestions du remplissage des applications partage le même point d’entrée.

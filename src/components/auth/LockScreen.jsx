@@ -26,12 +26,12 @@ function shellMotion(reduced) {
     : { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0, scale: 1.015, transition: { duration: 0.22, ease: [0.4, 0, 1, 1] } }, transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] } }
 }
 
-export function LockScreen({ kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
+export function LockScreen({ startWithCloud = false, kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
   const reduced = useReducedMotion()
   const [password, setPassword] = useState('')
   const [visible, setVisible] = useState(false)
   const [recovering, setRecovering] = useState(false)
-  const [cloud, setCloud] = useState(false)
+  const [cloud, setCloud] = useState(startWithCloud)
   const [cloudReady, setCloudReady] = useState(false)
   const [recovery, setRecovery] = useState({ key: '', next: '', confirm: '' })
   const [recoveryError, setRecoveryError] = useState('')

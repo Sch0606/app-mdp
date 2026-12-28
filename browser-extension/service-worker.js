@@ -3,6 +3,8 @@ import { buildCredentialCandidate, buildPendingCandidateModel, isCandidateFresh 
 import { openResponse, sealRequest } from './channel.js'
 
 const API_BASE = 'http://127.0.0.1:32191/v2'
+// À changer avec « version » dans manifest.json, à chaque modification de l’extension.
+const CODE_VERSION = '0.6.3'
 const PENDING_PREFIX = 'clavePending:'
 const USERNAME_PREFIX = 'claveUsername:'
 
@@ -14,6 +16,22 @@ const storageReady = Promise.all([
   chrome.storage.session.getKeys?.().then(keys =>
     chrome.storage.session.remove(keys.filter(key => key.startsWith(PENDING_PREFIX)))),
 ]).then(() => true, () => false)
+
+// Clave met à jour le dossier de l’extension. Au redémarrage, le navigateur relit le
+// manifeste mais peut garder l’ancien script en cache : un rechargement, une seule fois
+// par version, met les deux d’accord. Le code d’appairage est conservé.
+export async function reloadIfStale() {
+  const version = chrome.runtime.getManifest?.().version
+  if (!version || version === CODE_VERSION || !await storageReady) return false
+  const { reloadedFor } = await chrome.storage.local.get('reloadedFor')
+  if (reloadedFor === version) return false
+  await chrome.storage.local.set({ reloadedFor: version })
+  chrome.runtime.reload()
+  return true
+}
+// L’écoute suffit à réveiller le script au démarrage du navigateur.
+chrome.runtime.onStartup?.addListener(() => {})
+reloadIfStale().catch(() => {})
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearPending(PENDING_PREFIX + tabId)
@@ -80,6 +98,34 @@ async function callApi(route, payload = {}) {
   const signature = await hmacHex(pairingToken, `clave-client-v2|${serverNonce}|${path}|${body}`)
   const envelope = await post(route, body, { 'X-Clave-Nonce': serverNonce, 'X-Clave-Auth': signature })
   return openResponse(pairingToken, serverNonce, path, envelope)
+}
+
+const VERIFICATION_POLL_MS = 700
+// Un peu plus que la durée de l’invite dans Clave (deux minutes).
+const VERIFICATION_LIMIT_MS = 130_000
+
+// Clave demande le déverrouillage rapide ou le mot de passe maître dans ses propres
+// fenêtres. L’extension ne reçoit que le résultat, jamais le secret.
+async function verifyIdentity(origin) {
+  let { state } = await callApi('verify', { origin })
+  const deadline = Date.now() + VERIFICATION_LIMIT_MS
+  while (state === 'pending' && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, VERIFICATION_POLL_MS))
+    state = (await callApi('verification')).state
+  }
+  if (state !== 'verified') {
+    throw { code: 'verification_refused', message: 'Vérification annulée ou expirée. Recommencez.' }
+  }
+}
+
+async function requestCredential(payload) {
+  try {
+    return await callApi('credential', payload)
+  } catch (error) {
+    if (error?.code !== 'verification_required') throw error
+  }
+  await verifyIdentity(payload.origin)
+  return callApi('credential', payload)
 }
 
 function pendingKey(sender) {
@@ -251,6 +297,8 @@ async function handleMessage(message, sender) {
       clearPending(key, item)
       return { dismissed: true }
     }
+    // Avant la consommation : après un refus, la même proposition reste utilisable.
+    if (!preview) await verifyIdentity(origin)
     if (await verifiedSession() !== item.session || !current(key, item)) {
       clearPending(key, item)
       if (preview) return { pending: false }
@@ -282,9 +330,8 @@ async function handleMessage(message, sender) {
     return callApi(message.type, {})
   }
 
-  if (['matches', 'credential'].includes(message.type)) {
-    return callApi(message.type, { ...(message.payload || {}), origin })
-  }
+  if (message.type === 'matches') return callApi('matches', { ...(message.payload || {}), origin })
+  if (message.type === 'credential') return requestCredential({ ...(message.payload || {}), origin })
 
   throw { code: 'unknown_message', message: 'Action Clave inconnue.' }
 }

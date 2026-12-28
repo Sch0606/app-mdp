@@ -56,7 +56,7 @@ async function installTauri(page, options = {}) {
         } }
         case 'signaler_activite': return undefined
         case 'auth_status': return structuredClone(auth)
-        case 'biometrie_status': return { isAvailable: !!options.biometry, isEnabled: !!options.biometry, biometryType: 'None', error: null }
+        case 'biometrie_status': return { isAvailable: !!options.biometry || !!options.biometryReady, isEnabled: !!options.biometry, biometryType: 'None', error: null }
         case 'charger': return structuredClone(vault)
         case 'modifier': {
           const row = vault[args.categorie][args.index]
@@ -103,6 +103,9 @@ async function installTauri(page, options = {}) {
             return { compromised: [], checked: 1, missing: 1, checkedAt, expiresAt: checkedAt + 86400 }
           }
           if (options.failRefresh && args.mode === 'refresh') throw new Error('Connexion interrompue.')
+          return undefined
+        case 'verifier_extension':
+          if (args.password !== 'maître-fictif') throw 'Mot de passe incorrect ou fichier altéré.'
           return undefined
         case 'verrouillage_systeme_status': return structuredClone(systemLock)
         case 'definir_verrouillage_systeme':
@@ -366,6 +369,7 @@ test('mémorise les paires marquées comme différentes', async ({ page }) => {
 
 test('affiche le kit de secours à la création du coffre', async ({ page }) => {
   await installTauri(page, { configured: false, unlocked: false, recovery: false })
+  await page.getByRole('button', { name: 'Configurer plus tard' }).click()
   await page.locator('#master-password').fill('Nouveau-Secret-1')
   await page.getByRole('button', { name: 'Créer le coffre' }).click()
 
@@ -402,6 +406,35 @@ test('masque le lien de récupération sans kit de secours', async ({ page }) =>
   await installTauri(page, { unlocked: false, recovery: false })
   await expect(page.getByRole('heading', { name: 'Déverrouiller Clave' })).toBeVisible()
   await expect(page.locator('#forgot-password')).toHaveCount(0)
+})
+
+test('confirme l’identité pour l’extension avec le mot de passe maître', async ({ page }) => {
+  await installTauri(page)
+  await expect(page.getByTestId('vault-workspace')).toBeVisible()
+  const ask = (payload) => page.evaluate((value) => window.__emit('extension-verification', value), payload)
+  const calls = (name) => page.evaluate((command) => window.__calls.filter((call) => call.command === command).map((call) => call.args), name)
+  const panel = page.getByRole('dialog', { name: 'Confirmer votre identité' })
+
+  await ask({ id: 1, site: 'example.com' })
+  await expect(panel).toContainText('example.com')
+  await panel.getByLabel('Mot de passe maître').fill('faux')
+  await panel.getByRole('button', { name: 'Confirmer' }).click()
+  await expect(panel.getByRole('alert')).toHaveText('Mot de passe incorrect.')
+  await expect(panel.getByLabel('Mot de passe maître')).toHaveValue('')
+  await panel.getByLabel('Mot de passe maître').fill('maître-fictif')
+  await panel.getByLabel('Mot de passe maître').press('Enter')
+  await expect(panel).toHaveCount(0)
+  expect((await calls('verifier_extension')).at(-1)).toEqual({ id: 1, password: 'maître-fictif' })
+
+  await ask({ id: 2, site: 'example.com' })
+  await panel.getByRole('button', { name: 'Annuler' }).click()
+  await expect(panel).toHaveCount(0)
+  expect(await calls('annuler_verification_extension')).toEqual([{ id: 2 }])
+
+  await ask({ id: 3, site: 'example.com' })
+  await expect(panel).toBeVisible()
+  await ask(null)
+  await expect(panel).toHaveCount(0)
 })
 
 test('verrouille l’interface sur un événement système', async ({ page }) => {
@@ -475,7 +508,7 @@ for (const essai of [false, true]) {
     await page.addInitScript(dark => localStorage.setItem('clave-dark-mode', String(dark)), essai)
     await installTauri(page, { essai })
     await page.locator('#settings-button').click()
-    await page.getByRole('button', { name: 'Sauvegarde' }).click()
+    await page.getByRole('button', { name: 'Synchronisation', exact: true }).click()
     await page.getByRole('button', { name: 'Actualiser les ordinateurs' }).click()
     await expect(page.getByRole('button', { name: 'Vérifier la demande' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Refuser', exact: true })).toBeVisible()
@@ -500,7 +533,7 @@ for (const dark of [true, false]) {
     await page.addInitScript(value => localStorage.setItem('clave-dark-mode', String(value)), dark)
     await installTauri(page, { essai: true })
     await page.locator('#settings-button').click()
-    await page.getByRole('button', { name: 'Sauvegarde' }).click()
+    await page.getByRole('button', { name: 'Synchronisation', exact: true }).click()
     const emit = (name, payload) => page.evaluate(([n, p]) => window.__emit(n, p), [name, payload])
     const report = { actif: true, etat: 'termine', derniere: 1800000000 }
     await emit('rapport-cloud', report)
@@ -561,6 +594,15 @@ test('le changement conserve le kit sur présentation de sa clé et verrouille l
   await form.getByRole('button').click()
   await expect(page.locator('#master-password')).toBeVisible()
   expect(await page.evaluate(() => window.__calls.find(c => c.command === 'changer_mot_de_passe_maitre').args.cleRecuperation)).toBe('kit-synthétique')
+})
+
+test('activer la biométrie depuis les paramètres ne demande pas la clé du kit', async ({ page }) => {
+  await installTauri(page, { biometryReady: true })
+  await page.locator('#settings-button').click()
+  await page.locator('#biometry-master').fill('Initial-1')
+  await expect(page.locator('#biometry-kit')).toHaveCount(0)
+  await page.locator('#enable-biometry').click()
+  await expect.poll(() => page.evaluate(() => window.__calls.find(c => c.command === 'activer_biometrie')?.args.password)).toBe('Initial-1')
 })
 
 test('la révocation verrouille le coffre même si le trousseau ne répond pas', async ({ page }) => {

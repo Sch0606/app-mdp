@@ -491,6 +491,9 @@ pub struct PasswordStore {
     key_file: PathBuf,
     auth_file: PathBuf,
     vault_key: Option<SecretKey>,
+    // Dérivée à l'ouverture, effacée à la publication ou à la réception.
+    enrollment_key: Option<(String, Instant, SecretKey)>,
+    pub(crate) enrollment_checked: Option<String>,
     pending_kit: Option<rotation::PendingKit>,
     lock_epoch: u64,
     idle_deadline: Option<Instant>,
@@ -512,6 +515,8 @@ impl PasswordStore {
             key_file,
             auth_file,
             vault_key: None,
+            enrollment_key: None,
+            enrollment_checked: None,
             pending_kit: None,
             lock_epoch: 0,
             idle_deadline: None,
@@ -671,6 +676,13 @@ impl PasswordStore {
     }
 
     pub fn lock_if_idle(&mut self) -> bool {
+        if self
+            .enrollment_key
+            .as_ref()
+            .is_some_and(|(_, at, _)| at.elapsed() >= Duration::from_secs(300))
+        {
+            self.enrollment_key = None;
+        }
         if self.pending_kit.as_ref().is_some_and(|kit| kit.expired()) {
             self.pending_kit = None;
         }
@@ -777,6 +789,8 @@ impl PasswordStore {
         }
         self.pending_kit = None;
         self.pending_backup = None;
+        self.enrollment_key = None;
+        self.enrollment_checked = None;
         self.opening = None;
         self.import_batch = None;
         self.view_key = Self::generate_key();
@@ -1932,6 +1946,43 @@ impl PasswordStore {
         let mut key = SecretKey::default();
         pbkdf2_hmac::<Sha256>(password.as_bytes(), &salt, iterations, &mut *key);
         Ok(key)
+    }
+
+    pub(crate) fn cache_enrollment_key(&mut self, owner: Option<String>, password: &str) {
+        self.enrollment_checked = None;
+        self.enrollment_key = owner.and_then(|owner| {
+            let key = Self::derive_enrollment_key(&owner, password).ok()?;
+            Some((owner, Instant::now(), key))
+        });
+    }
+
+    pub(crate) fn enrollment_key(&self, owner: &str) -> Option<SecretKey> {
+        self.enrollment_key
+            .as_ref()
+            .filter(|(id, at, _)| id == owner && at.elapsed() < Duration::from_secs(300))
+            .map(|(_, _, key)| key.clone())
+    }
+
+    pub(crate) fn finish_enrollment(&mut self, owner: Option<String>) {
+        self.enrollment_key = None;
+        self.enrollment_checked = owner;
+    }
+
+    // Le sel public change avec le mot de passe maître. Le trousseau ne
+    // conserve ainsi aucun vérificateur de mot de passe supplémentaire.
+    pub(crate) fn enrollment_version(&self) -> Result<String, StoreError> {
+        self.require_unlocked()?;
+        Ok(self.read_auth_file()?.salt)
+    }
+
+    pub(crate) fn derive_enrollment_key(
+        account: &str,
+        password: &str,
+    ) -> Result<SecretKey, StoreError> {
+        Self::argon_key(
+            password,
+            format!("clave/enrollment/v1/{account}").as_bytes(),
+        )
     }
 
     fn argon_key(secret: &str, salt: &[u8]) -> Result<SecretKey, StoreError> {

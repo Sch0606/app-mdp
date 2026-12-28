@@ -3,6 +3,7 @@ import { useVaultHealth } from './hooks/useVaultHealth.js'
 import { useCloudSync } from './hooks/useCloudSync.js'
 import { useAppUpdates } from './hooks/useAppUpdates.js'
 import { useUpdatePreview } from './dev/useUpdatePreview.js'
+import { useWelcome } from './hooks/useWelcome.js'
 import { TagColorsContext } from './hooks/useTagColor.js'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
@@ -12,6 +13,8 @@ import { Toast } from './components/overlays/Toast.jsx'
 import { UpdateNotice } from './components/overlays/UpdateNotice.jsx'
 import { tauri, errorMessage, unlockErrorMessage } from './lib/tauri.js'
 import { refreshVaultFromExternalChange } from './lib/externalVaultSync.js'
+import { readChoices, totalSteps } from './lib/welcome.js'
+import { biometryMethodTitle } from './lib/biometry.js'
 import { displayHotkey, hotkeyFromEvent, isModifierOnly, isReservedHotkey, isValidLockHotkey } from './lib/hotkeys.js'
 import { motionProps } from './motion/presets.js'
 import { initialVaultState, loadSnapshot, vaultReducer } from './state/vaultReducer.js'
@@ -20,6 +23,7 @@ import { allEntries, generateSecurePassword, MAX_TAGS, normalizeSiteUrl, normali
 
 const useUpdateNotice = import.meta.env.DEV ? useUpdatePreview : (updates) => updates
 const CloudPairing = lazy(() => import('./components/cloud/CloudPairing.jsx').then((module) => ({ default: module.CloudPairing })))
+const ExtensionCheckDialog = lazy(() => import('./components/overlays/ExtensionCheckDialog.jsx').then((module) => ({ default: module.ExtensionCheckDialog })))
 const BackupDialog = lazy(() => import('./components/overlays/BackupDialog.jsx').then((module) => ({ default: module.BackupDialog })))
 const CategoryContextMenu = lazy(() => import('./components/overlays/CategoryContextMenu.jsx').then((module) => ({ default: module.CategoryContextMenu })))
 const CommandPalette = lazy(() => import('./components/overlays/CommandPalette.jsx').then((module) => ({ default: module.CommandPalette })))
@@ -30,6 +34,11 @@ const RecoveryKitDialog = lazy(() => import('./components/overlays/RecoveryKitDi
 const ImportPreviewDialog = lazy(() => import('./components/overlays/ImportPreviewDialog.jsx').then((module) => ({ default: module.ImportPreviewDialog })))
 const EntryDrawer = lazy(() => import('./components/vault/EntryDrawer.jsx').then((module) => ({ default: module.EntryDrawer })))
 const EntryDetail = lazy(() => import('./components/vault/EntryDetail.jsx').then((module) => ({ default: module.EntryDetail })))
+const WelcomeIntro = lazy(() => import('./components/welcome/WelcomeIntro.jsx').then((module) => ({ default: module.WelcomeIntro })))
+const WelcomeSteps = lazy(() => import('./components/welcome/WelcomeSteps.jsx').then((module) => ({ default: module.WelcomeSteps })))
+const WelcomePassword = lazy(() => import('./components/welcome/WelcomePassword.jsx').then((module) => ({ default: module.WelcomePassword })))
+const WelcomeKit = lazy(() => import('./components/welcome/WelcomeKit.jsx').then((module) => ({ default: module.WelcomeKit })))
+const WelcomeRecap = lazy(() => import('./components/welcome/WelcomeRecap.jsx').then((module) => ({ default: module.WelcomeRecap })))
 const SettingsView = lazy(() => import('./components/settings/SettingsView.jsx').then((module) => ({ default: module.SettingsView })))
 const VaultWorkspace = lazy(() => import('./components/vault/VaultWorkspace.jsx').then((module) => ({ default: module.VaultWorkspace })))
 
@@ -75,7 +84,14 @@ export function App() {
   const kitRequest = useRef(0)
   const stopHotkeyCapture = useRef(null)
   const [recoveryKit, setRecoveryKit] = useState(null)
-  const cloudSync = useCloudSync(phase, Boolean(recoveryKit))
+  const welcome = useWelcome()
+  // Mot de passe maître, gardé entre la création du coffre et la réponse
+  // sur la biométrie, pour ne pas le redemander. Effacé aussitôt après, ou au verrouillage.
+  const creationSecrets = useRef(null)
+  const [hasCreationSecrets, setHasCreationSecrets] = useState(false)
+  const [welcomeBiometry, setWelcomeBiometry] = useState({ busy: false, error: '' })
+  // La synchronisation attend la fin des premiers pas : ses demandes s’affichent dans le coffre.
+  const cloudSync = useCloudSync(phase, Boolean(recoveryKit) || welcome.active)
   const { setRefreshError } = cloudSync
   const [systemLock, setSystemLock] = useState(defaultSystemLock)
   const [screenProtection, setScreenProtection] = useState(defaultScreenProtection)
@@ -90,6 +106,7 @@ export function App() {
   const [categoryMenu, setCategoryMenu] = useState(null)
   const [categoryDialog, setCategoryDialog] = useState(null)
   const [backupDialog, setBackupDialog] = useState(null)
+  const [extensionCheck, setExtensionCheck] = useState(null)
   const importRequest = useRef(0)
   const [importPreview, setImportPreview] = useState(null)
   const [commandOpen, setCommandOpen] = useState(false)
@@ -171,14 +188,14 @@ export function App() {
 
   useEffect(() => {
     function onCommandShortcut(event) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && phase === 'unlocked') {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && phase === 'unlocked' && !welcome.active) {
         event.preventDefault()
         setCommandOpen(true)
       }
     }
     document.addEventListener('keydown', onCommandShortcut)
     return () => document.removeEventListener('keydown', onCommandShortcut)
-  }, [phase])
+  }, [phase, welcome.active])
 
   const refreshOpenActivity = useEventCallback(async () => {
     if (vault.view === 'trash' || vault.view === 'history') await loadActivity(vault.view, true)
@@ -267,6 +284,25 @@ export function App() {
   useEffect(() => {
     if (screen !== 'settings') stopHotkeyCapture.current?.()
   }, [screen])
+
+  useEffect(() => {
+    if (phase !== 'unlocked') return undefined
+    let active = true
+    let stopListening = () => {}
+    // L’extension attend une preuve d’identité ; « null » annule la demande.
+    tauri.listen('extension-verification', ({ payload }) => {
+      if (active) setExtensionCheck(payload || null)
+    }).then((unlisten) => {
+      if (active) stopListening = unlisten
+      else unlisten()
+    }).catch(() => {})
+
+    return () => {
+      active = false
+      stopListening()
+      setExtensionCheck(null)
+    }
+  }, [phase])
 
   useEffect(() => () => {
     stopHotkeyCapture.current?.()
@@ -392,6 +428,7 @@ export function App() {
       setRecoveryKit({ key: status.recoveryKey, mode: 'setup' })
     }
     dispatch(load)
+    welcome.opened()
     setScreen('vault')
     setBusy(false)
     setPhase('unlocked')
@@ -411,15 +448,90 @@ export function App() {
         const result = await tauri.invoke('setup_master_password', { password })
         if (!isCurrentSession(session)) return
         setConfigured(true)
+        if (welcome.stage === 'steps' && canOfferBiometry) {
+          creationSecrets.current = { password }
+          setHasCreationSecrets(true)
+        }
+        welcome.created(canOfferBiometry)
         if (!await openVault(session, result)) return
       }
     } catch (cause) {
       await closeNativeSession(session)
       if (!isCurrentSession(session)) return
+      forgetCreationSecrets()
       setError(configured ? unlockErrorMessage(cause) : errorMessage(cause, 'Création du coffre impossible.'))
     } finally {
       if (isCurrentSession(session)) setBusy(false)
     }
+  }
+
+  function forgetCreationSecrets() {
+    creationSecrets.current = null
+    setHasCreationSecrets(false)
+    setWelcomeBiometry({ busy: false, error: '' })
+  }
+
+  function leaveBiometry() {
+    forgetCreationSecrets()
+    welcome.setStep('fill')
+  }
+
+  // Rust referme le coffre après l’activation. Clave le rouvre avec le
+  // mot de passe reçu : l’étape suivante s’affiche sans nouvelle saisie.
+  async function enableWelcomeBiometry(typed) {
+    const secrets = typed || creationSecrets.current
+    let session = sessionGeneration.current
+    if (!secrets || welcomeBiometry.busy) return
+    setWelcomeBiometry({ busy: true, error: '' })
+    try {
+      await tauri.invoke('activer_biometrie', secrets)
+    } catch (cause) {
+      if (!isCurrentSession(session)) return
+      const auth = await tauri.invoke('auth_status').catch(() => null)
+      if (!isCurrentSession(session)) return
+      // Fermé malgré l’erreur : seule une nouvelle ouverture donne un état sûr.
+      if (!auth?.unlocked) return finishRotation(session, true, 'Activation à vérifier. Déverrouillez le coffre pour continuer.')
+      setWelcomeBiometry({ busy: false, error: errorMessage(cause, 'Activation impossible. Réessayez ou continuez avec le mot de passe maître.') })
+      return
+    }
+    if (!isCurrentSession(session)) return
+    session = ++sessionGeneration.current
+    // Relance les minuteries et les écoutes de session, sans quitter l’écran.
+    setPhase('reopening')
+    try {
+      const status = await tauri.invoke('biometrie_status').catch(() => biometry)
+      if (!isCurrentSession(session)) return
+      setBiometry(status)
+      if (!await openVault(session, await tauri.invoke('unlock', { password: secrets.password }))) return
+      leaveBiometry()
+    } catch (_) {
+      if (!isCurrentSession(session)) return
+      await lockVault()
+      showToast('Déverrouillage rapide activé. Rouvrez le coffre pour continuer.')
+    }
+  }
+
+  function skipWelcome() {
+    forgetCreationSecrets()
+    welcome.leave()
+  }
+
+  async function resumeWelcome() {
+    const session = sessionGeneration.current
+    const [current, status] = await Promise.all([
+      readChoices(), tauri.invoke('biometrie_status').catch(() => biometry),
+    ])
+    if (!isCurrentSession(session)) return
+    setBiometry(status)
+    welcome.resume(Boolean(status?.isAvailable && !status.isEnabled), current)
+    setScreen('vault')
+  }
+
+  async function completeWelcome(account) {
+    welcome.complete(account)
+    // La connexion au compte se fait coffre fermé. Le rouvrir avec le mot de passe
+    // maître fournit la clé dont la synchronisation a besoin.
+    if (account === 'cloud') await lockVault()
   }
 
   async function recoverWithKey(recoveryKey, newPassword) {
@@ -665,6 +777,7 @@ export function App() {
 
   async function lockVault() {
     invalidateSecrets()
+    forgetCreationSecrets()
     sessionGeneration.current += 1
     const lockSession = sessionGeneration.current
     clearTimeout(toastTimer.current)
@@ -732,11 +845,17 @@ export function App() {
     localStorage.setItem(storageKeys[name], String(value))
   }
 
+  function chooseTheme(value) {
+    updatePreference('autoTheme', value === 'auto')
+    if (value !== 'auto') updatePreference('darkMode', value === 'dark')
+  }
+
   async function openSettings(section = 'security') {
     const session = sessionGeneration.current
     setSettingsSection(section)
     setDrawer(null)
     setShareTarget(null)
+    skipWelcome()
     setScreen('settings')
     try {
       const status = await tauri.invoke('autofill_status')
@@ -867,6 +986,9 @@ export function App() {
           window.addEventListener('keydown', capture, true)
           break
         }
+        case 'resume-setup': await resumeWelcome(); break
+        case 'prepare-extension': return await tauri.invoke('preparer_extension')
+        case 'copy-text': await copySecure(payload.value, payload.message); break
         case 'export': setBackupDialog({ mode: 'export' }); break
         case 'import':
         case 'browser-import': await chooseImport(type === 'import'); break
@@ -1283,20 +1405,40 @@ export function App() {
       : null
   const menuTarget = entryMenu?.target
   const commandEntries = useMemo(() => allEntries(vault.categories), [vault.categories])
-  const canShowUpdate = phase === 'unlocked' && screen === 'vault' && !drawer && !commandOpen
+  const opened = phase === 'unlocked' || phase === 'reopening'
+  // Dans le cadre du parcours aussi quand il est passé : le coffre n’apparaît qu’ensuite.
+  const showKit = opened && recoveryKit?.mode === 'setup'
+  const showPassword = phase === 'locked' && !configured && welcome.stage === 'steps'
+  const canOfferBiometry = Boolean(biometry.isAvailable && !biometry.isEnabled)
+  const showIntro = phase === 'locked' && !configured && welcome.stage === 'intro'
+  const showSteps = opened && welcome.stage === 'steps' && !recoveryKit
+  const showRecap = opened && welcome.stage === 'recap' && !recoveryKit
+  const inWelcome = showKit || showSteps || showRecap
+  const canShowUpdate = phase === 'unlocked' && screen === 'vault' && !inWelcome && !drawer && !commandOpen
     && !recoveryKit && !categoryDialog && !backupDialog && !shareTarget && !importPreview && !cloudSync.link
 
   return (
     <div className="clave-app" data-testid="clave-app" data-theme={darkMode ? 'dark' : 'light'}>
       <AnimatePresence key={phase === 'locked' ? 'locked' : 'active'} mode="wait">
         {phase === 'loading' && <LaunchScreen key="launch" />}
-        {phase === 'locked' && (
+        {showIntro && (
+          <Suspense key="welcome" fallback={null}>
+            <WelcomeIntro onStart={welcome.start} onSkip={welcome.leave} />
+          </Suspense>
+        )}
+        {showPassword && (
+          <Suspense key="welcome-password" fallback={null}>
+            <WelcomePassword total={totalSteps(canOfferBiometry)} busy={busy} error={error} onPassword={authenticateWithPassword} onSkip={welcome.leave} />
+          </Suspense>
+        )}
+        {phase === 'locked' && !showIntro && !showPassword && (
           <LockScreen
             key="lock"
+            startWithCloud={welcome.cloud}
             configured={configured}
             kitStatus={kitStatus}
             recoveryAvailable={recoveryAvailable}
-            biometry={biometry}
+            biometry={welcome.cloud ? emptyBiometry : biometry}
             biometricState={biometricState}
             busy={busy}
             error={error}
@@ -1305,8 +1447,40 @@ export function App() {
             onRecover={recoverWithKey}
           />
         )}
-        {phase === 'unlocked' && (
+        {opened && (
           <motion.div key="workspace" {...motionProps(reduced)}>
+            {/* Hors d’AnimatePresence : ces écrans remplacent le coffre sans attendre sa sortie. */}
+            {showKit ? (
+              <Suspense fallback={null}>
+                <WelcomeKit recoveryKey={recoveryKit.key} total={welcome.stage === 'steps' ? totalSteps(welcome.offersBiometry) : null} onCopy={(key) => copySecure(key, 'Clé de récupération copiée.')} onFeedback={showToast} onContinue={cancelKit} />
+              </Suspense>
+            ) : showSteps ? (
+              <Suspense fallback={null}>
+                <WelcomeSteps
+                  offset={welcome.baseline ? 0 : 2}
+                  needsSecrets={!hasCreationSecrets}
+                  needsKit={Boolean(biometry.needsKit)}
+                  step={welcome.step}
+                  offersBiometry={welcome.offersBiometry}
+                  biometry={biometry}
+                  biometryState={welcomeBiometry}
+                  choices={welcome.choices}
+                  theme={preferences.autoTheme ? 'auto' : darkMode ? 'dark' : 'light'}
+                  onStep={welcome.setStep}
+                  onBiometry={enableWelcomeBiometry}
+                  onDeclineBiometry={leaveBiometry}
+                  onAction={handleSettingsAction}
+                  onChoose={welcome.choose}
+                  onTheme={chooseTheme}
+                  onSkip={skipWelcome}
+                  onComplete={completeWelcome}
+                />
+              </Suspense>
+            ) : showRecap ? (
+              <Suspense fallback={null}>
+                <WelcomeRecap biometryLabel={biometry.isEnabled ? biometryMethodTitle(biometry.biometryType) : ''} choices={welcome.choices} baseline={welcome.baseline} onApplied={welcome.applied} onOpenSettings={openSettings} onFinish={() => { setCommandOpen(false); welcome.leave() }} />
+              </Suspense>
+            ) : (
             <AnimatePresence mode="wait" initial={false}>
               {screen === 'vault' ? (
                 <motion.div key="vault-screen" {...motionProps(reduced)}>
@@ -1319,6 +1493,7 @@ export function App() {
               ) : (
                 <Suspense key="settings-screen" fallback={null}>
                   <SettingsView
+                    setupPending={welcome.pending}
                     cloudSync={cloudSync}
                     initialSection={settingsSection}
                     preferences={preferences}
@@ -1346,6 +1521,7 @@ export function App() {
                 </Suspense>
               )}
             </AnimatePresence>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
@@ -1396,6 +1572,19 @@ export function App() {
         onClose={() => setCategoryDialog(null)}
         actions={<><button className="secondary-button" id="cancel-delete" type="button" onClick={() => setCategoryDialog(null)}>Annuler</button><button className="danger-button" id="confirm-delete" type="button" onClick={deleteCategory}>Supprimer</button></>}
       />
+      <ExtensionCheckDialog
+        key={extensionCheck?.id}
+        request={extensionCheck}
+        onConfirm={async (password) => {
+          await tauri.invoke('verifier_extension', { id: extensionCheck.id, password })
+          setExtensionCheck(null)
+          showToast('Identité confirmée. Retournez dans le navigateur.')
+        }}
+        onClose={() => {
+          tauri.invoke('annuler_verification_extension', { id: extensionCheck.id }).catch(() => {})
+          setExtensionCheck(null)
+        }}
+      />
       <BackupDialog state={backupDialog} onClose={() => { cancelImport(backupDialog?.lot); setBackupDialog(null) }} onConfirm={confirmBackup} />
       <ImportPreviewDialog key={importPreview?.lot} entries={importPreview?.entries} ignored={importPreview?.ignored} onClose={() => {
         cancelImport(importPreview?.lot)
@@ -1412,11 +1601,11 @@ export function App() {
         onClose={() => setShareTarget(null)}
       />
       {phase === 'unlocked' && cloudSync.link && !recoveryKit && !categoryDialog && !backupDialog && !shareTarget && !importPreview && <CloudPairing {...cloudSync} />}
-      <RecoveryKitDialog kit={recoveryKit} onCopy={(key) => copySecure(key, 'Clé de récupération copiée.')} onFeedback={showToast} onClose={cancelKit} onActivate={() => handleSettingsAction('confirm-recovery-kit')} />
+      <RecoveryKitDialog kit={recoveryKit?.mode === 'pending' ? recoveryKit : null} onClose={cancelKit} onActivate={() => handleSettingsAction('confirm-recovery-kit')} />
       </Suspense>
       <Suspense fallback={null}>
       <CommandPalette
-        open={commandOpen}
+        open={commandOpen && !inWelcome}
         entries={commandEntries}
         onClose={() => setCommandOpen(false)}
         onAction={handleCommandAction}
