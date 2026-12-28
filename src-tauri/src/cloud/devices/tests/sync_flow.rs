@@ -15,15 +15,20 @@ mod hosted;
 mod latency;
 
 fn local(machine: &Machine) -> AppState {
+    local_with_kit(machine).0
+}
+
+fn local_with_kit(machine: &Machine) -> (AppState, String) {
     let mut store = machine.vault();
-    store
+    let kit = store
         .setup_master_password("mot de passe synthétique 35".into())
         .unwrap();
-    AppState {
+    let state = AppState {
         store: Arc::new(Mutex::new(store)),
         unlock_guard: Default::default(),
         gate: Default::default(),
-    }
+    };
+    (state, kit)
 }
 
 fn entry() -> PasswordEntry {
@@ -349,8 +354,9 @@ fn sql_profiles(engine: &str, measure: bool) {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    let (a, b) = (Machine::new(), Machine::new());
-    let (la, lb) = (local(&a), local(&b));
+    let (a, mut b) = (Machine::new(), Machine::new());
+    let (la, kit) = local_with_kit(&a);
+    let lb = local(&b);
     let email = "synthetique@example.invalid";
     let account = "11111111-1111-4111-8111-111111111111";
     let sa = "33333333-3333-4333-8333-333333333333";
@@ -415,15 +421,6 @@ fn sql_profiles(engine: &str, measure: bool) {
     let ea = la.epoch().unwrap();
     let eb = lb.epoch().unwrap();
     let mut initial = |raw| exchange.borrow_mut()(1, raw);
-    let mut gb = Gateway {
-        device: &b.device,
-        pins: &b.storage,
-        scope,
-        session: sb,
-        send: RefCell::new(&mut initial),
-        journal: RefCell::new(journal),
-        challenge: None,
-    };
     la.active_session(ea)
         .unwrap()
         .add_password("A".into(), entry())
@@ -447,111 +444,135 @@ fn sql_profiles(engine: &str, measure: bool) {
     let mut qa = Queue::load(&ga).unwrap().unwrap();
     assert!(qa.paused);
     qa.pause(&ga, false).unwrap();
-    sync::run(&ga, &root, &la, ea, qa, None, |_| {}).unwrap();
-    assert_eq!(before, la.active_session(ea).unwrap().sync_stamp().unwrap());
     if pairing {
-        use super::super::desktop::pairing::{advance, Outcome, Pairing, Step};
+        use super::super::desktop::pairing::{self, Pairing, Step};
         lb.active_session(eb)
             .unwrap()
             .add_password("B".into(), entry())
             .unwrap();
         let mut ra = |raw| exchange.borrow_mut()(0, raw);
         let mut rb = |raw| exchange.borrow_mut()(1, raw);
-        let mut pa = None;
         assert!(matches!(
-            Pairing::find(&mut rb, account, sb, eb, now()),
+            Pairing::find(&mut rb, account, b.id(), sb, eb, now()),
             Err(Error::Expired)
         ));
-        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
-        assert!(matches!(
-            advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea + 1, now()),
-            Err(Error::Expired)
-        ));
-        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
-        assert!(matches!(
-            advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now() + 300),
-            Err(Error::Expired)
-        ));
-        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
-        assert!(matches!(
-            advance(&mut pa, Step::Annuler, &mut ga, &mut ra, ea, now()),
-            Ok(Outcome::Cancelled)
-        ));
-        assert!(matches!(
-            Pairing::find(&mut rb, account, sb, eb, now()),
-            Err(Error::Expired)
-        ));
-        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
-        let mut interrupted = Some(Pairing::find(&mut rb, account, sb, eb, now()).unwrap());
-        advance(
-            &mut interrupted,
-            Step::Chercher,
-            &mut gb,
-            &mut rb,
-            eb,
-            now(),
+        let owner = bootstrap::uuid(account);
+        assert_eq!(
+            enrollment_owner(a.dir.path(), &a.storage, None),
+            Some(owner.clone())
+        );
+        assert_eq!(
+            enrollment_owner(a.dir.path(), &a.storage, Some(sb.into())),
+            None
+        );
+        let opened = |app: &AppState, epoch| {
+            app.active_session(epoch)
+                .unwrap()
+                .cache_enrollment_key(Some(owner.clone()), "mot de passe synthétique 35");
+        };
+        opened(&la, ea);
+        let mut report = desktop::Report::default();
+        report.origine = true;
+        // Simuler l'indisponibilité du relais lors de la première publication,
+        // puis la reprise automatique d'un coffre déjà à jour.
+        desktop::synchronize(
+            &mut ga,
+            &mut |_| Err(Error::Network),
+            &root,
+            &la,
+            ea,
+            qa,
+            None,
+            |_| {},
+            &mut report,
         )
         .unwrap();
-        advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
-        let mut tampered = |raw| {
-            let mut reply: serde_json::Value = serde_json::from_slice(&rb(raw)?).unwrap();
-            reply["paquet"]["challenge"]["signature"] = serde_json::json!([0]);
-            Ok(Secret::new(serde_json::to_vec(&reply).unwrap()))
-        };
-        assert!(matches!(
-            advance(
-                &mut interrupted,
-                Step::Suivre,
-                &mut gb,
-                &mut tampered,
-                eb,
-                now()
-            ),
-            Err(Error::Invalid)
-        ));
-        assert!(gb.client().pin().unwrap().is_none());
-        assert!(gb.client().current_key(now()).is_err());
-        advance(&mut pa, Step::Annuler, &mut ga, &mut ra, ea, now()).unwrap();
-        advance(&mut pa, Step::Offrir, &mut ga, &mut ra, ea, now()).unwrap();
-        let mut pb = Some(Pairing::find(&mut rb, account, sb, eb, now()).unwrap());
-        advance(&mut pb, Step::Chercher, &mut gb, &mut rb, eb, now()).unwrap();
-        assert!(matches!(
-            advance(
-                &mut pb,
-                Step::Suivre,
-                &mut gb,
-                &mut |_| Err(Error::Network),
-                eb,
-                now()
-            ),
-            Err(Error::Network)
-        ));
-        assert!(pb.is_some());
-        advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
-        assert!(matches!(
-            advance(&mut pb, Step::Suivre, &mut gb, &mut rb, eb, now()),
-            Ok(Outcome::Requested)
-        ));
-        assert!(gb.client().current_key(now()).is_err());
-        advance(&mut pa, Step::Suivre, &mut ga, &mut ra, ea, now()).unwrap();
-        let approval = crate::cloud::tests::approve_pairing(&mut pa, ea);
-        assert!(gb.client().current_key(now()).is_err());
-        assert!(matches!(
-            advance(
-                &mut pa,
+        assert_eq!(report.etat, "association_indisponible");
+        assert_eq!(report.revision, Some(1));
+        let qa = Queue::load(&ga).unwrap().unwrap();
+        desktop::synchronize(
+            &mut ga,
+            &mut ra,
+            &root,
+            &la,
+            ea,
+            qa,
+            None,
+            |_| {},
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.etat, "termine");
+        assert!(la
+            .active_session(ea)
+            .unwrap()
+            .enrollment_key(&owner)
+            .is_none());
+        assert_eq!(before, la.active_session(ea).unwrap().sync_stamp().unwrap());
+        // Une autre ouverture conserve le même membre réservé.
+        let ready = ga.refresh(now()).unwrap();
+        opened(&la, ea);
+        let qa = Queue::load(&ga).unwrap().unwrap();
+        desktop::synchronize(
+            &mut ga,
+            &mut ra,
+            &ready,
+            &la,
+            ea,
+            qa,
+            None,
+            |_| {},
+            &mut report,
+        )
+        .unwrap();
+        assert_eq!(report.etat, "termine");
+        assert!(ga.refresh(now()).unwrap().head == ready.head);
+        // Plus aucun appel depuis A jusqu'à la fin de la première synchronisation de B.
+        la.store.lock().unwrap().lock();
+        let mut request = Some(Pairing::find(&mut rb, account, b.id(), sb, eb, now()).unwrap());
+        let approval = crate::cloud::tests::approve_pairing(&mut request, eb);
+        let mut request = request.take().unwrap();
+        opened(&lb, eb);
+        let member = request
+            .receive(
                 Step::Autoriser(approval),
-                &mut ga,
-                &mut ra,
-                ea,
-                now()
-            ),
-            Ok(Outcome::Approved)
-        ));
+                &mut rb,
+                &b.device,
+                &b.storage,
+                sb,
+                &lb,
+                eb,
+                now(),
+                &mut initial,
+            )
+            .unwrap()
+            .unwrap();
+        assert_ne!(member.public.id, b.id());
+        assert!(ready.active(&member.public.id).unwrap().identity == member.public);
         assert!(matches!(
-            advance(&mut pb, Step::Suivre, &mut gb, &mut rb, eb, now()),
-            Ok(Outcome::Receive)
+            Pairing::find(&mut rb, account, b.id(), sb, eb, now()),
+            Err(Error::Expired)
         ));
+        b.device = pairing::load(&b.device.public, &b.storage)
+            .unwrap()
+            .unwrap()
+            .0;
+        assert!(member.public == b.device.public);
+        assert!(enrollment_owner(b.dir.path(), &b.storage, Some(owner)).is_none());
     } else {
+        sync::run(&ga, &root, &la, ea, qa, None, |_| {}).unwrap();
+        assert_eq!(before, la.active_session(ea).unwrap().sync_stamp().unwrap());
+    }
+    let gb = Gateway {
+        device: &b.device,
+        pins: &b.storage,
+        scope,
+        session: sb,
+        send: RefCell::new(&mut initial),
+        journal: RefCell::new(journal),
+        challenge: None,
+    };
+    if !pairing {
         gb.client().remember(root.head).unwrap();
         let request = gb
             .client()
@@ -568,17 +589,37 @@ fn sql_profiles(engine: &str, measure: bool) {
             .unwrap();
     }
     ga.challenge = None;
-    let (aa, bb) = (ga.refresh(now()).unwrap(), gb.refresh(now()).unwrap());
+    let bb = gb.refresh(now()).unwrap();
     assert!(matches!(
         Queue::publish_local(&gb, &bb, &lb, eb),
         Err(Error::Denied)
     ));
     let qb = Queue::activate(&gb, &bb, &lb, eb).unwrap();
+    if pairing {
+        assert_eq!(
+            sync_status(b.dir.path(), &b.storage, &bootstrap::uuid(account)),
+            crate::cloud::Status::Actif
+        );
+        assert_eq!(
+            sync_status(b.dir.path(), &b.storage, sa),
+            crate::cloud::Status::Indisponible
+        );
+    }
     sync::run(&gb, &bb, &lb, eb, qb, None, |_| {}).unwrap();
     assert_eq!(
         lb.active_session(eb).unwrap().load().unwrap()["A"][0].mdp,
         entry().mdp
     );
+    if pairing {
+        assert!(la.active_session(ea).is_err());
+        la.store
+            .lock()
+            .unwrap()
+            .unlock("mot de passe synthétique 35".into())
+            .unwrap();
+    }
+    let ea = la.epoch().unwrap();
+    let aa = ga.refresh(now()).unwrap();
     // Rattrapage à révision identique. Le serveur ne renvoie pas CLS6 et
     // le moteur ne doit ni écraser le fichier ni republier.
     let before = lb.active_session(eb).unwrap().sync_stamp().unwrap();
@@ -710,6 +751,54 @@ fn sql_profiles(engine: &str, measure: bool) {
         |_| {},
     )
     .unwrap();
+    if pairing {
+        // Après consommation, une ouverture normale renouvelle l'accès.
+        // Un changement de maître révoque uniquement la place encore libre.
+        let mut ra = |raw| exchange.borrow_mut()(0, raw);
+        let owner = bootstrap::uuid(account);
+        let mut report = desktop::Report::default();
+        report.origine = true;
+        let mut resume = |g: &mut Gateway<'_>, password: &str| {
+            let epoch = la.epoch().unwrap();
+            la.active_session(epoch)
+                .unwrap()
+                .cache_enrollment_key(Some(owner.clone()), password);
+            let q = Queue::load(g).unwrap().unwrap();
+            let state = g.refresh(now()).unwrap();
+            desktop::synchronize(g, &mut ra, &state, &la, epoch, q, None, |_| {}, &mut report)
+                .unwrap();
+            assert_eq!(report.etat, "termine");
+            g.refresh(now()).unwrap()
+        };
+        let previous = "mot de passe synthétique 35";
+        let next = "autre mot de passe synthétique 36";
+        let ready = resume(&mut ga, previous);
+        let reserved = ready
+            .members
+            .keys()
+            .find(|id| ready.active(id).is_ok() && **id != a.id())
+            .unwrap();
+        assert_eq!(ready.epoch, 2);
+        {
+            let mut store = la.store.lock().unwrap();
+            store
+                .change_master_password(previous.into(), next.into(), &kit)
+                .unwrap();
+            store.unlock(next.into()).unwrap();
+        }
+        let renewed = resume(&mut ga, next);
+        assert_eq!(renewed.epoch, 3);
+        assert!(renewed.active(reserved).is_err());
+        assert!(renewed.active(&b.id()).is_err());
+        assert_eq!(
+            renewed
+                .members
+                .keys()
+                .filter(|id| renewed.active(id).is_ok())
+                .count(),
+            2
+        );
+    }
     writeln!(input, "fin").unwrap();
     assert!(child.wait().unwrap().success());
 }

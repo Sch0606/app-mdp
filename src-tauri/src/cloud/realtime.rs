@@ -119,6 +119,15 @@ impl Control {
         control
     }
 
+    // Consultation locale hors du verrou. Le poste d’origine publie aussi
+    // l’accès lorsqu’il reprend la synchronisation après une mise à jour.
+    pub(crate) fn enrollment_owner(app: &AppHandle) -> Option<String> {
+        let control = app.try_state::<Self>()?;
+        let owner = control.0.borrow().login.as_ref().map(|l| l.owner.clone());
+        let dir = app.path().app_local_data_dir().ok()?;
+        super::devices::enrollment_owner(&dir, &super::Native, owner)
+    }
+
     pub(crate) fn open(&self, lock: u64) {
         self.0.send_modify(|s| {
             s.lock = Some(lock);
@@ -321,7 +330,11 @@ impl Control {
                         report.actif
                             && matches!(
                                 report.etat,
-                                "hors_ligne" | "incertain" | "expire" | "attente"
+                                "hors_ligne"
+                                    | "incertain"
+                                    | "expire"
+                                    | "attente"
+                                    | "association_indisponible"
                             ),
                         matches!(report.etat, "hors_ligne" | "incertain"),
                     )

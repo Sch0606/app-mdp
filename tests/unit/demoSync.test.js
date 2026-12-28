@@ -15,7 +15,10 @@ test('la démo du bouton démarre associée, regroupe les écritures et respecte
   }
   assert.equal((await invoke('auth_status')).unlocked, true)
   assert.equal(await invoke('statut_cloud', { synchronisation: true }), 'pret')
-  assert.equal((await sync('connecter')).etat, 'termine')
+  const connected = await sync('connecter')
+  assert.equal(connected.etat, 'termine')
+  assert.equal(connected.invitation, undefined)
+  assert.equal(connected.liaison, undefined)
   const favorite = value => invoke('definir_favori', { categorie: 'Perso', index: 0, favorite: value })
   await favorite(false)
   await favorite(true)
@@ -32,4 +35,22 @@ test('la démo du bouton démarre associée, regroupe les écritures et respecte
   await invoke('lock')
   t.mock.timers.tick(1000)
   assert.deepEqual(changes, [true, false, true, false])
+})
+
+test('la démo du nouvel ordinateur demande le code localement, sans autre coffre ouvert', async t => {
+  globalThis.window = {}
+  t.after(() => { delete globalThis.window })
+  installDemoTauri({ sync: true })
+  const { invoke } = window.__TAURI__.core
+  const sync = async operation => (await invoke('gerer_ordinateurs_cloud', { operation })).coffre
+  const before = await sync('connecter')
+  assert.equal(before.liaison.phase, 'validation')
+  assert.equal(before.actif, false)
+  assert.equal(before.admin, false)
+  await assert.rejects(sync({ valider_association: { code: '000000' } }), /incorrect/)
+  const done = await sync({ valider_association: { code: '000042' } })
+  assert.equal(done.etat, 'termine')
+  assert.equal(done.actif, true)
+  assert.equal(done.admin, false)
+  assert.equal((await sync('connecter')).liaison, undefined)
 })

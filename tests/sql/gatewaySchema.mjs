@@ -19,7 +19,7 @@ export async function installGateway(db, connect) {
     alter table realtime.messages owner to deployer;
     grant create on database "${(await rows('select current_database() as name'))[0].name}" to deployer;
     ${connect ? 'set session authorization deployer' : 'set role deployer'};`)
-  for (const name of [migrations.vault, migrations.devices, migrations.transactions, migrations.gateway, migrations.sync, migrations.realtime, migrations.pairing]) {
+  for (const name of [migrations.vault, migrations.devices, migrations.transactions, migrations.gateway, migrations.sync, migrations.realtime, migrations.pairing, migrations.enrollment]) {
     await db.exec('begin; set local role deployer;\n' + await migrations.sql(name) + '\ncommit;')
   }
   await db.exec(connect ? 'reset session authorization' : 'reset role')

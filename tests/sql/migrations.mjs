@@ -16,13 +16,15 @@ export const previous = 'archives/20261226144308_clave_device_transactions.sql'
 export const sync = 'migrations/20261226222648_clave_vault_sync.sql'
 export const realtime = 'migrations/20261226233330_clave_private_realtime.sql'
 export const pairing = 'migrations/20261227124056_clave_device_pairing.sql'
-const active = [vault, devices, transactions, gateway, sync, realtime, pairing]
+export const enrollment = 'migrations/20261227190000_clave_enrollment.sql'
+const active = [vault, devices, transactions, gateway, sync, realtime, pairing, enrollment]
 const files = (await readdir(new URL('migrations/', root))).filter(f => f.endsWith('.sql')).sort()
 assert.deepEqual(files.map(f => 'migrations/' + f), active, 'Ordre ou contenu inattendu du dossier des migrations')
 assert.equal(new Set(files.map(f => f.slice(0, 14))).size, files.length)
 
 // Empreintes du SQL de référence en LF. Accepter les fins de ligne de checkout Windows.
 const hashes = new Map([
+  [enrollment, '0bfc3b2080e1c9074722ee0e6d4aa83a9e0f5f1fdb2e0af38aff96e56a9b0cd1'],
   [pairing, 'a60e6a4401f273cf5071c84175ea0c2b26bf9597b21d28fe160b78a5754a8dec'],
   [realtime, 'af16de06da2ba1ececab0863867d72212df5d7920a5c5cc3f6e83f3630d87c7e'],
   [sync, '46ca74a3ea33814fbf233e3141e94f73e0f42b269bbc2e10301474965c552917'],

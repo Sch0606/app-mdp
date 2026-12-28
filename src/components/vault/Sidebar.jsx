@@ -46,7 +46,7 @@ export const Sidebar = memo(function Sidebar({ syncIndicator, categories, active
       </button>
 
       <div className="sidebar-footer">
-        {syncIndicator && <CloudSyncIndicator status={syncIndicator} onOpen={() => onSettings('backup')} />}
+        {syncIndicator && <CloudSyncIndicator status={syncIndicator} onOpen={() => onSettings('sync')} />}
         <button id="settings-button" type="button" onClick={() => onSettings()} aria-label="Paramètres" title="Paramètres">
           <Settings size={18} />
           <span>Paramètres</span>

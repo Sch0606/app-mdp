@@ -3,7 +3,10 @@ import { cloudAccountNotices } from '../../lib/cloudSyncStatus.js'
 export const messages = {
   suspendu: 'Synchronisation en pause sur cet ordinateur.',
   inactif: 'Synchronisation désactivée.',
-  inconnu: 'Compte connecté. Ouvrez le coffre sur le premier ordinateur, puis choisissez « Synchroniser ce coffre » ici.',
+  inconnu: 'Compte connecté. Choisissez « Synchroniser ce coffre » pour reprendre la connexion.',
+  indisponible: 'Ce compte ne dispose pas encore des données chiffrées nécessaires. Si votre coffre utilisait une ancienne version de Clave, il doit se synchroniser une fois après la mise à jour.',
+  association_indisponible: 'Votre coffre est à jour. La connexion d’un nouvel ordinateur est temporairement indisponible. Clave réessaiera automatiquement.',
+  ouverture_requise: 'Votre coffre est à jour. Pour permettre la connexion d’un nouvel ordinateur, déverrouillez le coffre avec votre mot de passe maître à la prochaine ouverture.',
   demande: 'Demande envoyée. Faites-la vérifier sur le premier ordinateur dans les cinq minutes.',
   invitation: 'Invitation enregistrée. Ouvrez-la directement sur le deuxième ordinateur.',
   verification: 'Ouvrez la vérification sur le deuxième ordinateur et rapportez sa réponse.',
@@ -45,10 +48,11 @@ export function CloudSync({ report, busy, error, run, link }) {
         {report?.disponible && !report.actif && !macKeychain && (report.suspendu
           ? action('Reprendre la synchronisation', 'reactiver')
           : action('Synchroniser ce coffre', 'connecter'))}
-        {report?.actif && report.admin && action('Ajouter un ordinateur', { association: 'offrir' })}
         {report?.actif && action('Synchroniser maintenant', 'reprendre')}
         {report?.actif && action('Mettre en pause', 'suspendre')}
       </div>
+      {report?.actif && report.admin && report.etat === 'termine' &&
+        <p className="settings-copy">Sur un nouvel ordinateur, connectez-vous au même compte, ouvrez le coffre avec le même mot de passe maître et saisissez le code à 6 chiffres. Le premier ordinateur peut rester éteint.</p>}
       {report?.demandes?.map(([id, name]) => (
         <div className="settings-actions" key={id}>
           <strong>{name} · Membre</strong>

@@ -1,5 +1,5 @@
-//! Les participants ne partagent que le registre public. La confirmation
-//! vient du fichier transféré directement ou du défi MFA de l’administrateur.
+//! Le registre public vérifie les demandes et les autorisations signées.
+//! Une identité de membre peut être préparée avant son retrait par le destinataire.
 use super::registry::*;
 use super::*;
 use sha2::{Digest, Sha256};
@@ -30,11 +30,6 @@ pub(super) struct Verification {
 }
 
 impl Verification {
-    // Empreinte du défi créé localement, jamais celle d’une réponse relayée.
-    pub(super) fn fingerprint(&self) -> Hash {
-        self.challenge
-    }
-
     pub(super) fn verify_receipt<'a>(
         &self,
         proof: &Receipt,

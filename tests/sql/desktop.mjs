@@ -49,10 +49,19 @@ let revision = 1
 let interfaceTest
 // L’association en ligne réunit deux coffres remplis et publie leur union.
 const pairing = process.env.CLAVE_TEST_PAIRING === '1'
+let installation
 let lines
 try {
   await installGateway(db, connect)
   assert.deepEqual(await rows(check), [])
+  if (pairing) {
+    for (const role of ['anon', 'authenticated', 'service_role', 'clave_registry_writer', 'clave_verifier']) {
+      assert.deepEqual(await rows(`select has_table_privilege($1,'clave_internal.enrollments',
+        'SELECT,INSERT,UPDATE,DELETE') as direct, has_function_privilege($1,
+        'public.clave_enrollment(text,uuid,jsonb)','execute') as rpc`, [role]),
+      [{ direct: false, rpc: role === 'authenticated' }])
+    }
+  }
   let first
   lines = createInterface({ input: process.stdin })
   for await (const body of lines) {
@@ -84,13 +93,70 @@ try {
       }
       if (raw !== 'signal' && JSON.parse(raw).p_action) {
         const { p_action, p_id, p_packet } = JSON.parse(raw)
+        if (p_action === 'chercher') installation = p_id
         const claims = { sub: account, session_id: session, aal: 'aal2', is_anonymous: false, exp: 4102444800,
-          role: 'authenticated', aud: 'authenticated', amr: [{ method: 'password' }, { method: 'totp' }] }
+          role: 'authenticated', aud: 'authenticated', amr: [{ method: 'password' },
+            { method: 'totp', timestamp: Math.floor(Date.now() / 1000) - (p_action === 'recevoir' ? 0 : 90) }] }
+        if (p_action === 'recevoir') {
+          // La révocation ciblée efface le paquet même si le poste demandeur
+          // est hors ligne. Annuler ensuite la transaction de contrôle.
+          await db.exec('begin')
+          await db.exec(`update clave_internal.devices set device_role = null, revoked_at = clock_timestamp()
+            where device_id = (select member_id from clave_internal.enrollments)`)
+          assert.deepEqual(await rows('select 1 from clave_internal.enrollments'), [])
+          await db.exec('rollback')
+          // Même demande, session différente, ancien TOTP ou délai dépassé.
+          // Les refus doivent rester sans effet sur la vraie transaction.
+          const other = '55555555-5555-4555-8555-555555555555'
+          const foreign = '66666666-6666-4666-8666-666666666666'
+          for (const [changes, expired] of [
+            [{ session_id: sessions[0] }],
+            [{ sub: other, session_id: foreign }],
+            [{ amr: [{ method: 'password' }, { method: 'totp', timestamp: 1 }] }],
+            [{}, 'demande'],
+          ]) {
+            await db.exec('begin')
+            if (expired === 'demande') await db.exec('update clave_internal.enrollments set requested_at = requested_at - 300')
+            if (changes.sub) {
+              await rows('insert into auth.users(id) values ($1)', [other])
+              await rows("insert into auth.sessions values ($1,$2,'aal2',null)", [foreign, other])
+            }
+            await rows("select set_config('request.jwt.claims',$1,true)", [JSON.stringify({ ...claims, ...changes })])
+            await db.exec('set local role authenticated')
+            const [rejected] = await rows("select public.clave_enrollment('recevoir',$1,'{}') as reply", [p_id])
+            assert.deepEqual(rejected.reply, { etape: 'absent' })
+            await db.exec('rollback')
+          }
+        }
         await db.exec('begin')
         await rows("select set_config('request.jwt.claims',$1,true)", [JSON.stringify(claims)])
         await db.exec('set local role authenticated')
-        const [result] = await rows('select public.clave_pairing($1,$2,$3) as reply', [p_action, p_id, JSON.stringify(p_packet)])
+        const [result] = await rows('select public.clave_enrollment($1,$2,$3) as reply', [p_action, p_id, JSON.stringify(p_packet)])
+        if (p_action === 'recevoir') {
+          const [again] = await rows("select public.clave_enrollment('recevoir',$1,'{}') as reply", [p_id])
+          assert.deepEqual(again.reply, { etape: 'absent' })
+          const [other] = await rows("select public.clave_enrollment('chercher',gen_random_uuid(),'{}') as reply")
+          assert.deepEqual(other.reply, { etape: 'absent' })
+          const [cancel] = await rows("select public.clave_enrollment('retirer',$1,'{}') as reply",
+            [Buffer.from(result.reply.paquet.identity.id).toString('hex')])
+          assert.deepEqual(cancel.reply, { etape: 'absent' })
+          // Après une coupure, la même installation peut ouvrir une nouvelle
+          // demande. Le jeton utilisé avant la coupure ne suffit pas.
+          await db.exec('savepoint reprise')
+          await rows("select set_config('request.jwt.claims',$1,true)",
+            [JSON.stringify({ ...claims, session_id: sessions[0] })])
+          const [retry] = await rows("select public.clave_enrollment('chercher',$1,'{}') as reply", [installation])
+          assert.equal(retry.reply.etape, 'validation')
+          assert.notEqual(retry.reply.id, p_id)
+          const [stale] = await rows("select public.clave_enrollment('recevoir',$1,'{}') as reply", [retry.reply.id])
+          assert.deepEqual(stale.reply, { etape: 'absent' })
+          await db.exec('rollback to savepoint reprise')
+        }
         await db.exec('commit')
+        if (p_action === 'confirmer') {
+          assert.equal(result.reply.etape, 'confirme')
+          assert.deepEqual(await rows('select 1 from clave_internal.enrollments'), [])
+        }
         process.stdout.write(JSON.stringify(result.reply) + '\n')
         continue
       }
@@ -103,9 +169,7 @@ try {
           await db.exec('set local role authenticated')
           const hints = await rows("select * from realtime.messages where event = 'vault_changed' order by (payload->>'revision')::bigint")
           const calls = await rows("select * from realtime.messages where event = 'device_pair_requested'")
-          if (pairing) assert.deepEqual(calls, [
-            { extension: 'broadcast', event: 'device_pair_requested', private: true, payload: {}, topic: 'clave:' + account },
-          ])
+          assert.deepEqual(calls, [])
           const expected = latency ? ++revision : pairing ? 4 : 3
           assert.deepEqual(hints.map(h => h.payload), Array.from({ length: expected }, (_, i) => ({ revision: String(i + 1) })))
           const { extension, topic, private: restricted, event, payload } = hints.at(-1)
@@ -159,9 +223,10 @@ try {
   if (sync) {
     assert.ok(unchanged > 0)
     const [v] = await rows('select revision::text from public.clave_vaults')
-    assert.equal(v.revision, latency ? String(revision) : pairing ? '5' : '4')
-    assert.equal((await rows("select count(*)::text n from clave_internal.devices where revoked_at is not null"))[0].n, latency ? '0' : '1')
-    assert.equal((await rows("select epoch::text from clave_internal.device_heads"))[0].epoch, latency ? '1' : '2')
+    assert.equal(v.revision, latency ? String(revision) : pairing ? '6' : '4')
+    assert.equal((await rows("select count(*)::text n from clave_internal.devices where revoked_at is not null"))[0].n, latency ? '0' : pairing ? '2' : '1')
+    assert.equal((await rows("select epoch::text from clave_internal.device_heads"))[0].epoch, latency ? '1' : pairing ? '3' : '2')
+    if (pairing) assert.deepEqual(await rows("select claimed_by from clave_internal.enrollments"), [{ claimed_by: null }])
     // Changement de tête, puis révocation. Seul le dernier défi du poste
     // révoqué doit subsister, sa transaction a été annulée.
     assert.deepEqual(refused.map(r => r.op), latency ? [] : ['pull', 'pull', 'history'])

@@ -57,10 +57,46 @@ pub(crate) fn prepare(dir: &Path, unlocked: impl Fn() -> bool) {
     }
 }
 
+// Une session peut encore être en cours de renouvellement au déverrouillage.
+// Dans ce cas, seule une file locale déjà associée donne le compte à utiliser.
+pub(super) fn enrollment_owner(
+    dir: &Path,
+    backend: &dyn Backend,
+    login: Option<String>,
+) -> Option<String> {
+    let Some((device, pins)) = Identity::read(dir, backend).ok()? else {
+        return login;
+    };
+    if desktop::pairing::member(&device, pins).ok()?.is_some() {
+        return None;
+    }
+    match sync::Queue::read(&device, pins).ok()? {
+        Some(queue) => {
+            let account = queue.account();
+            if login.as_ref().is_some_and(|id| id != &account) {
+                return None;
+            }
+            Some(account)
+        }
+        None => login,
+    }
+}
+
 pub(super) fn sync_status(dir: &Path, backend: &dyn Backend, account: &str) -> super::Status {
     let read = || -> Result<super::Status> {
         if let Some((device, backend)) = Identity::read(dir, backend)? {
-            if let Some(queue) = sync::Queue::read(&device, backend)? {
+            let member = desktop::pairing::member(&device, backend)?;
+            let identity = if let Some((identity, scope)) = &member {
+                if scope.account != bootstrap::parse_id(account)?
+                    || scope.project != bootstrap::parse_id(bootstrap::PROJECT)?
+                {
+                    return Err(Error::Denied);
+                }
+                identity
+            } else {
+                &device
+            };
+            if let Some(queue) = sync::Queue::read(identity, backend)? {
                 return queue.status(account);
             }
         }

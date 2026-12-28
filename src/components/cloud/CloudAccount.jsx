@@ -19,7 +19,7 @@ const sessions = {
 }
 const connected = (status) => Object.hasOwn(sessions, status)
 const syncNotices = {
-  suspendu: 'Synchronisation en pause. Vous pouvez la reprendre dans Paramètres › Sauvegarde.',
+  suspendu: 'Synchronisation en pause. Vous pouvez la reprendre dans Paramètres › Synchronisation.',
   reconnexion_requise: cloudAccountNotices.reconnexion_requise,
   facteur_requis: 'Une application d’authentification est requise pour récupérer votre compte et synchroniser le coffre. Ajoutez-la dans Sécurité du compte.',
   indisponible: cloudAccountNotices.indisponible,

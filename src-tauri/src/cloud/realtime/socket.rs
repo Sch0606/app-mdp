@@ -45,7 +45,6 @@ pub(super) async fn connect(key: &str) -> Result<WebSocketStream<MaybeTlsStream<
 #[derive(PartialEq, Debug)]
 pub(super) enum Signal {
     Joined,
-    Pair,
     Revision(u64),
     Probe,
 }
@@ -61,9 +60,6 @@ pub(super) fn notification(data: &Value) -> Option<Signal> {
             .is_some_and(|id| !id.as_str().is_some_and(valid_id))
     {
         return None;
-    }
-    if data["event"] == "device_pair_requested" {
-        return (!obj.contains_key("revision")).then_some(Signal::Pair);
     }
     if data["event"] != "vault_changed" {
         return None;
@@ -177,11 +173,7 @@ pub(super) async fn listen(control: &Control, app: &AppHandle, key: &str) {
             false
         },
         |status| {
-            if status == "association" {
-                let _ = app.emit_to("main", "demande-association", ());
-            } else {
-                let _ = app.emit_to("main", "realtime-cloud", status);
-            }
+            let _ = app.emit_to("main", "realtime-cloud", status);
         },
         backoff,
     )
@@ -277,12 +269,9 @@ fn record(
                 true
             }
             Signal::Revision(n) => s.queue.hint(n),
-            Signal::Pair => true,
         }
     });
-    changed.then_some(if signal == Signal::Pair {
-        "association"
-    } else if signal == Signal::Joined {
+    changed.then_some(if signal == Signal::Joined {
         "abonne"
     } else {
         "distant"

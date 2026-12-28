@@ -55,7 +55,7 @@ pub(in crate::cloud) fn approve_pairing(
     pair: &mut Option<devices::desktop::Pairing>,
     lock: u64,
 ) -> mfa::PairingApproval {
-    let mut verified = exchange(claims(C), &[B]);
+    let mut verified = exchange(claims(D), &[B]);
     let session = Session::parse(&serde_json::to_vec(&verified).unwrap()).unwrap();
     let view = serde_json::to_value(pair.as_ref().unwrap().view(&session.tokens.user)).unwrap();
     assert_eq!(view["phase"], "validation");

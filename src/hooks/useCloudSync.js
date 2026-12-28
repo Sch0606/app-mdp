@@ -34,11 +34,10 @@ export function useCloudSync(phase, blocked) {
     const validating = Boolean(operation?.valider_association)
     const connecting = operation === 'connecter' || operation === 'connecter_avec_trousseau'
     const onboarding = connecting || association !== undefined || validating
-    if (connecting || association === 'offrir' || (association === 'chercher' && !started.current)) {
+    if (connecting) {
       started.current = Date.now()
-      // Une offre démarre forcément une association. Pour « connecter »,
-      // attendre de savoir si ce coffre a réellement besoin d’un autre appareil.
-      setLink(association === 'offrir' ? { phase: 'suivi' } : null)
+      setLink(null)
+      setReport(previous => previous?.actif ? previous : { etat: 'connexion', disponible: true })
     }
     clearTimeout(timer.current)
     active.current = true
@@ -81,9 +80,13 @@ export function useCloudSync(phase, blocked) {
       const next = result.coffre
       // Une panne avant la création de la liaison exige de reprendre la
       // première connexion. « reprendre » ne traite que les coffres déjà liés.
-      const reconnect = (connecting || association === 'chercher') && !next.actif && next.etat === 'hors_ligne'
+      const reconnect = (connecting || validating || Boolean(association?.ouvrir)) && !next.actif && next.etat === 'hors_ligne'
       if (onboarding) {
-        const silent = ['termine', 'accepte', 'suspendu', 'hors_ligne', 'attente', 'expire', 'annule', 'conflit']
+        const silent = ['termine', 'accepte', 'association_indisponible', 'ouverture_requise', 'suspendu', 'hors_ligne', 'attente', 'annule', 'conflit']
+        if (next.etat === 'mot_de_passe_incorrect') {
+          setCodeError('Impossible d’ouvrir le coffre synchronisé. Vérifiez le mot de passe maître du premier ordinateur.')
+          return
+        }
         if (association === 'annuler') setLink(null)
         else if (next.liaison) setLink(next.liaison)
         else if (silent.includes(next.etat)) setLink(null)
@@ -92,7 +95,7 @@ export function useCloudSync(phase, blocked) {
       setReport(next)
       resume.current = reconnect ? 'connecter' : canResume(next) ? 'reprendre' : null
       if (!resume.current) queued.current = false
-      retry = reconnect || (!association && next.actif && ['hors_ligne', 'incertain', 'expire', 'attente'].includes(next.etat))
+      retry = reconnect || (!association && next.actif && ['hors_ligne', 'incertain', 'expire', 'attente', 'association_indisponible'].includes(next.etat))
     } catch (cause) {
       if (session.current !== current) return
       if (validating) {
@@ -128,38 +131,19 @@ export function useCloudSync(phase, blocked) {
   }, [])
 
   useEffect(() => {
-    if (phase !== 'unlocked' || !report?.actif || !report.admin || link || busy) return
-    let alive = true
-    const stop = tauri.listen('demande-association', () => {
-      if (alive && opened.current && resume.current === 'reprendre') run({ association: 'offrir' })
-    })
-    return () => {
-      alive = false
-      stop.then(unlisten => unlisten()).catch(() => {})
-    }
-  }, [phase, report?.actif, report?.admin, link, busy, run])
-
-  useEffect(() => {
-    if (busy || phase !== 'unlocked' || !link || !started.current) return
-    const search = link.phase === 'recherche'
-    const poll = search || link.phase === 'suivi'
-    if (!poll && link.phase !== 'validation') return
-    const remaining = started.current + 300000 - Date.now()
+    if (busy || phase !== 'unlocked' || !started.current || !['validation', 'mot_de_passe'].includes(link?.phase)) return
     const timeout = setTimeout(() => {
-      if (Date.now() >= started.current + 300000) {
-        setLink(null)
-        setReport(previous => ({ ...previous, etat: 'expire' }))
-      } else if (poll) run({ association: search ? 'chercher' : 'suivre' })
-    }, poll ? Math.min(remaining, search ? 3500 : 1800) : remaining)
+      setLink(null)
+      setReport(previous => ({ ...previous, etat: 'expire' }))
+    }, Math.max(0, started.current + 300000 - Date.now()))
     return () => clearTimeout(timeout)
-  }, [busy, link, phase, run])
+  }, [busy, link, phase])
 
   function closeLink() {
     if (busy) return
-    if (link?.phase === 'validation' || link?.phase === 'suivi') {
-      run({ association: 'annuler' })
-    }
+    if (['validation', 'mot_de_passe'].includes(link?.phase)) run({ association: 'annuler' })
     started.current = 0
+    setCodeError('')
     setLink(null)
   }
 
@@ -235,8 +219,7 @@ export function useCloudSync(phase, blocked) {
     run('statut')
   }, [phase, blocked, run])
 
-  // Le premier rapport peut précéder le montage de la vue. Sans lui,
-  // le premier ordinateur ne reçoit pas les demandes d’association.
+  // Le premier rapport peut précéder le montage de la vue.
   useEffect(() => {
     if (phase !== 'unlocked' || blocked || report?.etat !== 'initialisation' || busy || automatic || error) return
     const timeout = setTimeout(() => run('reprendre'), 15000)

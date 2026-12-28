@@ -52,6 +52,10 @@ impl Queue {
         Ok(queue)
     }
 
+    pub(super) fn account(&self) -> String {
+        bootstrap::uuid(self.scope.account)
+    }
+
     pub(super) fn status(&self, account: &str) -> Result<crate::cloud::Status> {
         if self.scope.account != bootstrap::parse_id(account)?
             || self.scope.project != bootstrap::parse_id(bootstrap::PROJECT)?

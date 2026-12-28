@@ -1,4 +1,5 @@
-//! Les paquets publics circulent par le relais ou le sélecteur natif.
+//! La synchronisation publie aussi l'accès chiffré du prochain ordinateur.
+//! Les preuves publiques peuvent toujours passer par le sélecteur natif.
 //! Les empreintes et les preuves signées restent dans le processus natif.
 pub(in crate::cloud::devices) mod pairing;
 use super::{
@@ -72,7 +73,7 @@ pub(crate) struct Report {
     attente: bool,
     disponible: bool,
     suspendu: bool,
-    origine: bool,
+    pub(in crate::cloud::devices) origine: bool,
     liaison: Option<pairing::View>,
     admin: bool,
     demandes: Vec<(String, String)>,
@@ -146,6 +147,40 @@ fn accepted(g: &Gateway<'_>, transfer: Transfer, now: u64) -> Result<()> {
     Ok(())
 }
 
+// Le document doit avoir été publié avant la réservation. Une panne du
+// relais ne remet pas en cause l'accusé durable de la synchronisation.
+pub(in crate::cloud::devices) fn synchronize(
+    g: &mut Gateway<'_>,
+    relay: &mut pairing::Relay<'_>,
+    state: &registry::State,
+    local: &crate::AppState,
+    lock: u64,
+    queue: Queue,
+    first: Option<sync::InitialPull>,
+    notify: impl Fn(&str),
+    report: &mut Report,
+) -> Result<()> {
+    let previous = queue.revision;
+    let result = sync::run(g, state, local, lock, queue, first, notify);
+    if matches!(result, Err(Error::Pending)) {
+        report.revision = Some(previous);
+    }
+    let (last, revision) = result?;
+    report.derniere = last;
+    report.revision = Some(revision);
+    report.etat = "termine";
+    report.attente = false;
+    if report.origine && state.admin(&g.device.public.id).is_ok() {
+        let now = UNIX_EPOCH.elapsed().map_err(|_| Error::Invalid)?.as_secs();
+        report.etat = match pairing::ensure_enrollment(g, relay, local, lock, now) {
+            Ok(()) => "termine",
+            Err(Error::Expired) => "ouverture_requise",
+            Err(_) => "association_indisponible",
+        };
+    }
+    Ok(())
+}
+
 fn run(
     task: Task,
     tokens: &Tokens,
@@ -174,20 +209,31 @@ fn run(
         ConnecterAvecTrousseau => return Err(Error::Denied),
         other => (other, false),
     };
-    let (device, pins) = Device::open(&dir, &Native, open, allow_login)?;
+    let (installation, pins) = Device::open(&dir, &Native, open, allow_login)?;
     let account = parse_id(&tokens.user.id)?;
     let project = parse_id(PROJECT)?;
+    let (mut device, linked) = match pairing::load(&installation.public, pins)? {
+        Some((device, scope)) if scope.account == account && scope.project == project => {
+            (device, Some(scope.vault))
+        }
+        Some(_) => return Err(Error::Denied),
+        None => (installation, None),
+    };
     let slot = format!(
         "device.join.v1.{}",
         HEXLOWER.encode(&digest("join", &(project, account, &device.public))?)
     );
     let original = original_vault(account, &device, pins)?;
     report.origine = original.is_some();
-    let joined = pins
+    let mut joined = pins
         .read(&slot)
         .map_err(|_| Error::Keychain)?
         .map(|r| Id::try_from(r.as_slice()).map_err(|_| Error::Storage))
-        .transpose()?;
+        .transpose()?
+        .or(linked);
+    if linked.is_some() && (joined != linked || matches!(operation, Demander | Repondre)) {
+        return Err(Error::Denied);
+    }
     let transfer: Option<Transfer> = if matches!(operation, Demander | Repondre) {
         Some(read_file()?)
     } else {
@@ -222,37 +268,78 @@ fn run(
         return Err(Error::Denied);
     }
     let connecting = matches!(operation, Connecter);
-    let operation = if connecting && original.is_none() && joined.is_none() {
-        Association(pairing::Step::Chercher)
+    if matches!(operation, Association(Step::Annuler)) {
+        *pairing = None;
+        local
+            .active_session(lock)
+            .map_err(|_| Error::Denied)?
+            .finish_enrollment(None);
+        report.etat = "annule";
+        return Ok(());
+    }
+    let candidate = device.public.id;
+    let previous = joined;
+    let find = |report: &mut Report,
+                pairing: &mut Option<Pairing>,
+                relay: &mut pairing::Relay<'_>|
+     -> Result<()> {
+        *pairing = None;
+        match Pairing::find(relay, account, candidate, session, lock, now()?) {
+            Ok(link) if previous.is_none_or(|v| link.scope.vault == v) => {
+                report.etat = "association";
+                report.liaison = Some(link.view(&tokens.user));
+                *pairing = Some(link);
+            }
+            Ok(_) => return Err(Error::Denied),
+            Err(Error::Expired) => report.etat = "indisponible",
+            Err(e) => return Err(e),
+        }
+        Ok(())
+    };
+    if connecting && original.is_none() && joined.is_none() {
+        return find(report, pairing, &mut relay);
+    }
+    let operation = if let Association(step @ (Step::Autoriser(_) | Step::Ouvrir(_))) = operation {
+        let mut link = pairing.take().ok_or(Error::Expired)?;
+        if original.is_some()
+            || linked.is_some()
+            || link.scope.account != account
+            || joined.is_some_and(|id| id != link.scope.vault)
+            || Queue::read(&device.public, pins)?.is_some()
+        {
+            return Err(Error::Denied);
+        }
+        let manual = matches!(step, Step::Ouvrir(_));
+        let Some(member) = link.receive(
+            step,
+            &mut relay,
+            &device,
+            pins,
+            session,
+            &local,
+            lock,
+            now()?,
+            &mut send,
+        )?
+        else {
+            report.liaison = Some(link.view(&tokens.user));
+            report.etat = if manual {
+                "mot_de_passe_incorrect"
+            } else {
+                "association"
+            };
+            *pairing = Some(link);
+            return Ok(());
+        };
+        joined = Some(link.scope.vault);
+        device = member;
+        Activer
     } else {
         operation
     };
-    if matches!(operation, Association(pairing::Step::Chercher)) {
-        if original.is_some() {
-            return Err(Error::Format);
-        }
-        let link = match Pairing::find(&mut relay, account, session, lock, now()?) {
-            Err(Error::Expired) => {
-                report.etat = "recherche";
-                return Ok(());
-            }
-            other => other?,
-        };
-        if joined.is_some_and(|vault| vault != link.vault()) {
-            return Err(Error::Denied);
-        }
-        *pairing = Some(link);
-    }
     let Some(vault) = original
         .or(joined)
         .or_else(|| transfer.as_ref().map(|t| t.scope.vault))
-        .or_else(|| {
-            if matches!(operation, Association(_)) {
-                pairing.as_ref().map(Pairing::vault)
-            } else {
-                None
-            }
-        })
     else {
         report.etat = "inconnu";
         return Ok(());
@@ -299,54 +386,6 @@ fn run(
             Some(_) => Reprendre,
             None if report.origine => PublierCoffre,
             None => Activer,
-        }
-    } else {
-        operation
-    };
-    let operation = if let Association(step) = operation {
-        use pairing::Outcome;
-        report.admin = report.origine && report.actif;
-        if matches!(step, Step::Chercher) && (original.is_some() || queue.is_some()) {
-            return Err(Error::Format);
-        }
-        if matches!(step, Step::Offrir | Step::Autoriser(_))
-            && (!report.actif || queue.as_ref().is_none_or(|q| q.revision == 0))
-        {
-            return Err(Error::Denied);
-        }
-        let result = pairing::advance(pairing, step, &mut g, &mut relay, lock, now()?);
-        report.liaison = pairing.as_ref().map(|p| p.view(&tokens.user));
-        match result? {
-            outcome @ (Outcome::Progress | Outcome::Requested) => {
-                if matches!(outcome, Outcome::Requested) {
-                    if !open() {
-                        return Err(Error::Denied);
-                    }
-                    pins.write(&slot, &vault).map_err(|_| Error::Keychain)?;
-                    if pins
-                        .read(&slot)
-                        .map_err(|_| Error::Keychain)?
-                        .as_deref()
-                        .map(Vec::as_slice)
-                        != Some(&vault)
-                    {
-                        return Err(Error::Keychain);
-                    }
-                }
-                report.etat = "association";
-                return Ok(());
-            }
-            Outcome::Cancelled => {
-                report.etat = "annule";
-                return Ok(());
-            }
-            Outcome::Approved => {
-                remember_registry(&g);
-                report.etat = "accepte";
-                report.admin = true;
-                return Ok(());
-            }
-            Outcome::Receive => Activer,
         }
     } else {
         operation
@@ -431,16 +470,15 @@ fn run(
         None
     };
     let refreshed = sync::prepare(&g, &local, lock, queue.as_ref(), cached, now()?);
-    // Une demande peut être interrompue avant l’accord du premier ordinateur.
-    // Rechercher une nouvelle offre du même coffre.
+    // Reprendre une demande interrompue sur une ancienne version.
     if connecting
         && joined.is_some()
+        && linked.is_none()
         && original.is_none()
         && queue.is_none()
         && matches!(refreshed, Err(Error::Signature))
     {
-        report.etat = "recherche";
-        return Ok(());
+        return find(report, pairing, &mut relay);
     }
     let (state, first) = refreshed.map_err(|e| match e {
         Error::Signature if queue.is_some() || original.is_some() => Error::Revoked,
@@ -553,18 +591,12 @@ fn run(
                 }
             };
             let queue = queue.ok_or(Error::Denied)?;
-            let previous = queue.revision;
-            let result = sync::run(&g, &state, &local, lock, queue, first, notify);
-            // Un membre autorisé peut attendre la toute première publication.
-            if matches!(result, Err(Error::Pending)) {
-                report.revision = Some(previous);
+            synchronize(
+                &mut g, &mut relay, &state, &local, lock, queue, first, notify, report,
+            )?;
+            if report.etat == "termine" {
+                remember_registry(&g);
             }
-            let (last, revision) = result?;
-            remember_registry(&g);
-            report.derniere = last;
-            report.revision = Some(revision);
-            report.etat = "termine";
-            report.attente = false;
         }
         #[cfg(target_os = "macos")]
         ConnecterAvecTrousseau => return Err(Error::Denied),

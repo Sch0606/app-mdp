@@ -44,8 +44,8 @@ fn metadata_only_canonical_bigint_and_legacy_signal() {
     let request = |body: Value| {
         notification(&json!({"event":"device_pair_requested","type":"broadcast","payload":body}))
     };
-    assert_eq!(request(json!({})), Some(Signal::Pair));
-    assert_eq!(request(json!({"id":SID})), Some(Signal::Pair));
+    assert_eq!(request(json!({})), None);
+    assert_eq!(request(json!({"id":SID})), None);
     assert_eq!(request(json!({"revision":"1"})), None);
     assert_eq!(request(json!({"code":"interdit"})), None);
     let hint = |body: Value| {

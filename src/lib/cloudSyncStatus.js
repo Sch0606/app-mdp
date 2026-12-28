@@ -32,6 +32,10 @@ export function cloudSyncStatus({ report, busy, channel, offline, error, link })
     return { kind: 'error', label: 'À vérifier' }
   }
   if (state === 'trousseau_mac') return { kind: 'pending', label: 'À configurer' }
+  if (['indisponible', 'association_indisponible', 'ouverture_requise'].includes(state)) return { kind: 'pending', label: 'À vérifier' }
+  if (state === 'connexion') return { kind: 'busy', label: 'Connexion…' }
+  if (!report?.actif && link?.phase === 'validation') return { kind: 'pending', label: 'Code requis' }
+  if (!report?.actif && ['association', 'expire', 'annule', 'mot_de_passe_incorrect'].includes(state)) return { kind: 'pending', label: 'À associer' }
   if (report?.suspendu || state === 'suspendu') return { kind: 'paused', label: 'En pause' }
   if (!report?.actif && state !== 'hors_ligne' && !blocked.has(state)) return null
   if (error) return { kind: 'error', label: 'À vérifier' }

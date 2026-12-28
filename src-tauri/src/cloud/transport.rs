@@ -180,7 +180,7 @@ impl Endpoint {
     fn path(&self) -> String {
         match self {
             Self::Gateway => "/functions/v1/clave-gateway",
-            Self::Pairing => "/rest/v1/rpc/clave_pairing",
+            Self::Pairing => "/rest/v1/rpc/clave_enrollment",
             Self::SignUp => "/signup",
             Self::SignIn => "/token?grant_type=password",
             Self::Verify => "/verify",
@@ -508,7 +508,7 @@ mod tests {
         assert_eq!(Endpoint::Gateway.method(), reqwest::Method::POST);
         assert_eq!(
             Endpoint::Pairing.url().unwrap().as_str(),
-            "https://bpedafhgfqaqunldmoxi.supabase.co/rest/v1/rpc/clave_pairing"
+            "https://bpedafhgfqaqunldmoxi.supabase.co/rest/v1/rpc/clave_enrollment"
         );
         assert_eq!(Endpoint::Pairing.method(), reqwest::Method::POST);
         assert_eq!(
