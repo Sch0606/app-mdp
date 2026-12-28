@@ -38,7 +38,6 @@ use screen_protection::{ScreenProtectionRuntime, ScreenProtectionStatus};
 use system_lock::{SystemLockConfig, SystemLockRuntime, SystemLockStatus};
 
 const BROWSER_EXTENSION_ENABLED: bool = true;
-#[cfg(not(target_os = "macos"))]
 // Le « * » reprend aussi les macros que Tauri associe à chaque commande.
 use extension_check::*;
 use hmac::{Hmac, Mac};
@@ -49,6 +48,7 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager, State, WindowEvent,
 };
+#[cfg(not(target_os = "macos"))]
 use tauri_plugin_biometry::{
     BiometryExt, DataOptions, GetDataOptions, SetDataOptions, Status as BiometryStatus,
 };
