@@ -175,3 +175,40 @@ test('reste silencieux hors ligne et propose les notes officielles après une mi
   await page.getByRole('button', { name: 'Voir les notes sur GitHub' }).click()
   expect(await page.evaluate(() => window.openedUrl)).toBe('https://github.com/Sch0606/app-mdp/releases/tag/v0.5.1')
 })
+
+test('annonce une version publiée pendant que Clave est ouvert, même après un manifeste absent', async ({ page }) => {
+  await page.clock.install()
+  await openApp(page, { initialVersion: '0.4.5' })
+  await page.evaluate(() => {
+    const invoke = window.__TAURI_INTERNALS__.invoke
+    window.checks = 0
+    window.published = 'none'
+    window.__TAURI_INTERNALS__.invoke = async (command, args) => {
+      if (command !== 'plugin:updater|check') return invoke(command, args)
+      window.checks++
+      if (window.published === 'none') return null
+      if (window.published === 'building') throw new Error('Could not fetch a valid release JSON from the remote')
+      return { rid: 43, currentVersion: '0.4.5', version: '0.4.6', body: '' }
+    }
+  })
+  await page.getByRole('button', { name: 'Fermer les nouveautés' }).click()
+  const offer = page.getByRole('region', { name: 'Mise à jour disponible' })
+  const checks = () => page.evaluate(() => window.checks)
+  // Un saut d’horloge passe pour une mise en veille : Clave verrouille le coffre.
+  const advance = async (duration) => {
+    await page.clock.fastForward(duration)
+    await page.getByLabel('Mot de passe maître').fill('Exemple-123!')
+    await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()
+    await expect(page.getByTestId('vault-workspace')).toBeVisible()
+  }
+  // La recherche d’ouverture a échoué : nouvel essai au bout de 5 minutes.
+  await advance('05:01')
+  await expect.poll(checks).toBe(1)
+  await page.evaluate(() => { window.published = 'building' })
+  await advance('30:01')
+  await expect.poll(checks).toBe(2)
+  await expect(offer).toBeHidden()
+  await page.evaluate(() => { window.published = 'ready' })
+  await advance('05:01')
+  await expect(offer).toContainText('Clave 0.4.6')
+})

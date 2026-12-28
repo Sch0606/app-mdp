@@ -16,7 +16,25 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
+  # Tant que latest.json n’est pas prêt, la version ne doit pas devenir « latest » :
+  # les applications installées recevraient une erreur 404 et n’annonceraient rien.
+  hold:
+    name: Hold release until updater is ready
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Mark release as prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --prerelease
+
   build:
+    needs: hold
+    # « hold » est ignoré lors d’un lancement manuel.
+    if: ${{ !cancelled() && !failure() }}
     permissions:
       contents: write
     name: Build ${{ matrix.name }}
@@ -82,26 +100,34 @@ jobs:
           releaseName: Clave v__VERSION__
           releaseBody: ${{ github.event.release.body || inputs.notes }}
           releaseDraft: false
-          prerelease: false
+          prerelease: true
           args: ${{ matrix.args }}
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
 
   verify-updater:
-    name: Verify updater manifest
+    name: Verify updater manifest and release
     runs-on: ubuntu-latest
     needs: build
+    # Sans cette condition, le saut de « hold » ferait aussi sauter ce travail.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    permissions:
+      contents: write
     steps:
-      - name: Check latest.json is published
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Find release tag
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = "release" ]; then
-            url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/latest.json"
-          else
-            url="https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json"
-          fi
+          version=$(jq -er .version src-tauri/tauri.conf.json)
+          echo "RELEASE_TAG=${RELEASE_TAG:-v$version}" >> "$GITHUB_ENV"
+      - name: Check latest.json is published
+        run: |
+          set -euo pipefail
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG/latest.json"
           for attempt in 1 2 3 4 5; do
             if curl --fail --silent --show-error --location "$url" -o latest.json; then
               break
@@ -118,3 +144,7 @@ jobs:
               exit 1
             fi
           done
+      - name: Offer release to installed apps
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest

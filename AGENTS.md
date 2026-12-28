@@ -18,7 +18,8 @@ fichier de verrouillage.
 |--------|----------|
 | Installer | `pnpm install` |
 | Application de bureau (dev) | `pnpm dev` |
-| Interface seule dans un navigateur, avec données de démo | `pnpm web:dev` puis ouvrir `/?demo` (ou `/?demo=locked`) |
+| Interface seule dans un navigateur, avec données de démo | `pnpm web:dev` puis ouvrir `/?demo` (ou `/?demo=locked`, `/?demo=nouveau` pour le premier lancement) |
+| Parcours du premier lancement, dans le navigateur | `pnpm demo:nouveau` |
 | Tests unitaires JS | `pnpm test:unit` |
 | Tests de bout en bout (Playwright) | `pnpm test:e2e` |
 | Tests Rust | `pnpm check` |
@@ -153,6 +154,9 @@ une version maison : adaptez-le.
   pour l’afficher au premier déverrouillage après la mise à jour et dans Paramètres › À propos.
 - Vérifier que les notes correspondent à la version publiée et que `latest.json`
   contient les mises à jour signées de Windows et macOS.
+- Pendant la compilation, `release.yml` passe la version en préversion, puis la rend
+  « latest » une fois `latest.json` contrôlé. Si le workflow échoue, elle reste en
+  préversion : corriger et relancer, ne pas la promouvoir à la main.
 
 ## Git
 

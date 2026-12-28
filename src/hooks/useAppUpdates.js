@@ -2,7 +2,9 @@ import { useEffect, useEffectEvent, useState } from 'react'
 import { tauri } from '../lib/tauri.js'
 import { installedRelease, markReleaseSeen, rememberUpdate, updateErrorMessage } from '../lib/updates.js'
 
-const CHECK_INTERVAL = 6 * 60 * 60 * 1000
+const CHECK_INTERVAL = 30 * 60 * 1000
+// Réseau absent au réveil ou version en cours de publication : réessayer vite.
+const RETRY_INTERVAL = 5 * 60 * 1000
 const files = import.meta.glob('../../docs/releases/*.md', { eager: true, query: '?raw', import: 'default' })
 const archive = Object.fromEntries(Object.entries(files).map(([path, notes]) => [
   path.split('/').pop().replace(/\.md$/, ''), notes,
@@ -48,6 +50,7 @@ export function useAppUpdates(phase, configured) {
   async function check(automatic = false) {
     if (operation || restartRequired) return
     setOperation('check')
+    let delay = CHECK_INTERVAL
     if (!automatic) setStatus('Recherche en cours…')
     try {
       const update = await tauri.updater.check({ timeout: 15_000 })
@@ -56,9 +59,10 @@ export function useAppUpdates(phase, configured) {
       if (update) setStatus(`Version ${update.version} disponible.`)
       else setStatus(automatic ? 'Version installée.' : 'Clave est à jour.')
     } catch (cause) {
+      delay = RETRY_INTERVAL
       if (!automatic) setStatus(updateErrorMessage(cause))
     } finally {
-      setNextCheck(Date.now() + CHECK_INTERVAL)
+      setNextCheck(Date.now() + delay)
       setOperation('')
     }
   }
