@@ -47,7 +47,7 @@ jobs:
             os: windows-latest
             args: --bundles nsis
           - name: macOS
-            os: macos-latest
+            os: macos-26-intel
             # « app » produit l'archive .app.tar.gz signée qu'utilise la mise à jour
             # automatique ; le .dmg ne sert qu'à la première installation.
             args: --bundles app,dmg --target universal-apple-darwin
