@@ -796,8 +796,8 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visib
   gap: 8px;
   padding: 0 10px 0 8px;
 }
-.totp-actions button { padding: 0 8px; font-size: 12px; font-weight: 500; white-space: nowrap; }
-.totp-actions button:first-child { color: var(--accent-text); }
+.totp-actions > * { padding: 0 8px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.totp-actions > span { align-self: center; color: var(--text-3); }
 .totp-actions::before { content: ''; width: 1px; align-self: center; height: 16px; background: var(--border); order: 1; }
 .totp-actions button:last-child { order: 2; }
 .entry-totp-shield { color: var(--accent-text); }

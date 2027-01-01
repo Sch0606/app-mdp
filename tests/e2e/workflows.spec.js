@@ -83,7 +83,7 @@ test.beforeEach(async ({ page }) => {
         return undefined
       }
       if (command === 'restaurer_historique' || command === 'restaurer_corbeille') return structuredClone(vault)
-      if (command === 'generer_totp' && window.__manualCode && !args.demande) throw new Error('Sur demande')
+      if (command === 'generer_totp' && window.__codeUnavailable) throw new Error('Lecture indisponible')
       if (command === 'generer_totp' && window.__manyCodes) {
         return { code: String(100000 + args.cible.index), expires_at: Math.floor(Date.now() / 1000) + 30 }
       }
@@ -850,38 +850,55 @@ test('une lecture tardive du mot de passe ne remplace pas la saisie en cours', a
   await expect(field).toHaveValue('Nouvelle valeur')
 })
 
-test('un aperçu 2FA refusé attend une demande explicite sans relancer de dialogue', async ({ page }) => {
-  await page.addInitScript(() => { window.__manualCode = true })
+test('si la lecture groupée échoue, le code 2FA apparaît sans clic et reste copiable', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.addEventListener('DOMContentLoaded', () => {
+      const core = window.__TAURI__.core
+      const invoke = core.invoke
+      core.invoke = (command, args) => command === 'generer_codes_totp'
+        ? Promise.reject(new Error('Lecture groupée indisponible'))
+        : invoke(command, args)
+    })
+  })
   await page.reload()
-  const show = page.getByRole('button', { name: 'Afficher le code temporaire de Google' })
-  await expect(show).toBeVisible()
-  const requests = () => page.evaluate(() => window.__calls.filter(c => c.command === 'generer_totp' && c.args.demande))
-  expect(await requests()).toHaveLength(0)
-  await show.click()
-  await expect(page.locator('.entry-totp-pill').filter({ hasText: '123 456' })).toBeVisible()
-  expect(await requests()).toHaveLength(1)
+  await expect(page.locator('.entry-totp-pill')).toHaveText('123 456')
+  expect(await page.evaluate(() => window.__calls.some(c => c.args.demande))).toBe(false)
+  await page.getByRole('button', { name: 'Copier le code temporaire de Google' }).click()
+  await expect.poll(() => page.evaluate(() => window.__copied)).toBe('123456')
 })
 
-test('un échec de Voir 2FA permet de réessayer depuis la fiche ou la liste', async ({ page }) => {
-  await page.addInitScript(() => { window.__manualCode = true })
+test('la liste et la fiche reprennent automatiquement la lecture 2FA après une interruption', async ({ page }) => {
+  await page.clock.install()
   await page.reload()
+  const codes = page.locator('.entry-totp-pill')
+  await expect(codes).toHaveText('123 456')
   await page.getByRole('button', { name: 'Afficher Google', exact: true }).press('Enter')
-  const show = page.getByRole('button', { name: 'Afficher le code temporaire de Google' })
-  await expect(show).toHaveCount(2)
-  await page.evaluate(() => {
-    const core = window.__TAURI__.core
-    const invoke = core.invoke
-    core.invoke = async (command, args) => {
-      if (command === 'generer_totp' && args.demande) {
-        core.invoke = invoke
-        throw 'Lecture impossible.'
-      }
-      return invoke(command, args)
-    }
-  })
-  await show.last().click()
-  await page.getByRole('button', { name: 'Réessayer d’afficher le code temporaire de Google' }).first().click()
-  await expect(page.locator('.entry-totp-pill')).toHaveText(['123 456', '123 456'])
+  await expect(codes).toHaveText(['123 456', '123 456'])
+  await page.evaluate(() => { window.__codeUnavailable = true })
+  await page.clock.runFor(24_000)
+  await expect(codes).toHaveCount(0)
+  await expect(page.getByText('Voir 2FA')).toHaveCount(0)
+  const reads = () => page.evaluate(() => window.__calls.filter(c => c.command === 'generer_totp').length)
+  const before = await reads()
+  await page.evaluate(() => { window.__codeUnavailable = false })
+  await page.clock.runFor(4_000)
+  await expect(codes).toHaveText(['123 456', '123 456'])
+  expect(await reads()).toBe(before + 1)
+})
+
+test('le verrouillage arrête les tentatives automatiques de lecture 2FA', async ({ page }) => {
+  await page.clock.install()
+  await page.addInitScript(() => { window.__codeUnavailable = true })
+  await page.reload()
+  const reads = () => page.evaluate(() => window.__calls.filter(c => c.command === 'generer_totp').length)
+  await expect.poll(reads).toBeGreaterThan(0)
+  await page.clock.runFor(10_000)
+  const attempts = await reads()
+  expect(attempts).toBeLessThanOrEqual(6)
+  await page.evaluate(() => window.__systemLock())
+  await expect(page.getByTestId('vault-workspace')).toHaveCount(0)
+  await page.clock.fastForward(31_000)
+  expect(await reads()).toBe(attempts)
 })
 
 test('la perte de focus annule aussi une révélation en cours', async ({ page }) => {
@@ -1060,7 +1077,8 @@ test('la réponse 2FA expirée ne réaffiche pas le code', async ({ page }) => {
     })
   })
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Afficher le code temporaire de Google' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Copier le code temporaire de Google' })).toBeVisible()
+  await expect(page.getByText('Voir 2FA')).toHaveCount(0)
   await expect(page.locator('.entry-totp-pill')).toHaveCount(0)
 })
 

@@ -18,10 +18,8 @@ async function readInSession(command, args) {
   return result
 }
 
-export function readField(command, entry, explicitCode = false) {
-  const args = { cible: targetOf(entry) }
-  if (command === 'generer_totp' && explicitCode) args.demande = true
-  return readInSession(command, args)
+export function readField(command, entry) {
+  return readInSession(command, { cible: targetOf(entry) })
 }
 
 export function readTotpPreviews(entries) {
