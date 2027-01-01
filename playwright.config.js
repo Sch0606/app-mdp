@@ -8,6 +8,8 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   use: { baseURL: 'http://127.0.0.1:4173' },
   webServer: {
+    // Les parcours directs interceptent toutes les requêtes vers Auth dans Playwright.
+    env: { CLAVE_SUPABASE_PUBLISHABLE_KEY: process.env.CLAVE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_test_local_uniquement' },
     command: 'pnpm run web:build && pnpm run web:preview',
     url: 'http://127.0.0.1:4173',
     reuseExistingServer: true,

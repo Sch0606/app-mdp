@@ -25,7 +25,7 @@ function DetailPlaceholder({ count }) {
   )
 }
 
-export const VaultWorkspace = memo(function VaultWorkspace({ report, syncIndicator, state, activityItems, showToolbarLock, detail, editing, onAction }) {
+export const VaultWorkspace = memo(function VaultWorkspace({ account, report, syncIndicator, state, activityItems, showToolbarLock, detail, editing, onAction }) {
   const [totpDisplays] = useState(createTotpDisplays)
   const isFavorites = state.view === 'favorites'
   const isTags = state.view === 'tags'
@@ -49,6 +49,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, syncIndicat
     onAction(directRename ? 'rename-category' : 'category-menu', { event, category })
   }, [onAction])
   const addCategory = useCallback(() => onAction('add-category'), [onAction])
+  const openProfile = useCallback(() => onAction('open-profile'), [onAction])
   const openSettings = useCallback(section => onAction('open-settings', section), [onAction])
   const lock = useCallback(() => onAction('lock'), [onAction])
   const openHealth = useCallback(() => onAction('view', 'health'), [onAction])
@@ -63,6 +64,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, syncIndicat
   const workspace = (
     <div className="vault-shell" data-testid="vault-workspace">
       <Sidebar
+        account={account}
         syncIndicator={syncIndicator}
         categories={state.categories}
         activeCategory={state.activeCategory}
@@ -72,6 +74,7 @@ export const VaultWorkspace = memo(function VaultWorkspace({ report, syncIndicat
         onSelect={selectCategory}
         onCategoryMenu={openCategoryMenu}
         onAdd={addCategory}
+        onProfile={openProfile}
         onSettings={openSettings}
         onLock={lock}
       />

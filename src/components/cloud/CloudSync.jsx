@@ -1,3 +1,4 @@
+import { ExternalLink } from '../ui/icons.js'
 import { cloudAccountNotices } from '../../lib/cloudSyncStatus.js'
 
 export const messages = {
@@ -29,7 +30,7 @@ export const messages = {
   erreur: 'Opération interrompue. Vérifiez les fichiers et les autorisations.',
 }
 
-export function CloudSync({ report, busy, error, run, link }) {
+export function CloudSync({ account: portal, report, busy, error, run, link }) {
   const macKeychain = report?.etat === 'trousseau_mac'
   const account = report?.compte
   const notice = error || (account ? cloudAccountNotices[account] || cloudAccountNotices.indisponible : messages[report?.etat])
@@ -43,7 +44,11 @@ export function CloudSync({ report, busy, error, run, link }) {
       {report?.derniere > 0 && <p className="settings-copy">Dernière synchronisation réussie le {new Date(report.derniere * 1000).toLocaleString('fr-FR')}.</p>}
       {report?.etat === 'autorise' && !report.actif && !report.suspendu && <p className="settings-copy">Synchronisation désactivée. Les modifications restent locales.</p>}
       <div className="settings-actions">
+        <button className="secondary-button" disabled={portal.opening || Boolean(link)} type="button" onClick={portal.open}>
+          {portal.manage ? 'Gérer mon compte' : 'Se connecter'} <ExternalLink size={15} />
+        </button>
         {action('Actualiser les ordinateurs', account ? 'statut' : 'actualiser')}
+        {account === 'facteur_requis' && action('Synchroniser ce coffre', 'code_email')}
         {report?.disponible && macKeychain && !link && action('Utiliser le trousseau de session', 'connecter_avec_trousseau')}
         {report?.disponible && !report.actif && !macKeychain && (report.suspendu
           ? action('Reprendre la synchronisation', 'reactiver')

@@ -131,7 +131,7 @@ export function WelcomeSteps({ offset, needsSecrets, needsKit, step, offersBiome
           {id === 'account' && (
             <div className="welcome-choices" role="radiogroup" aria-label={title}>
               <ChoiceCard type="radio" name="welcome-account" icon={LockKeyhole} title="Sur cet ordinateur" text="Sans compte ni connexion." checked={account === 'local'} onChange={() => setAccount('local')} />
-              <ChoiceCard type="radio" name="welcome-account" icon={UserRound} title="Avec un compte Clave" text="Pour synchroniser vos ordinateurs. Le coffre se ferme pendant la connexion, puis se rouvre avec votre mot de passe maître." checked={account === 'cloud'} onChange={() => setAccount('cloud')} />
+              <ChoiceCard type="radio" name="welcome-account" icon={UserRound} title="Avec un compte Clave" text="Connectez-vous dans votre navigateur pour synchroniser vos ordinateurs. Rouvrez ensuite Clave avec votre mot de passe maître." checked={account === 'cloud'} onChange={() => setAccount('cloud')} />
             </div>
           )}
         </div>

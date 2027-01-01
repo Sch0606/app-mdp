@@ -1,16 +1,21 @@
 import { motion } from 'motion/react'
-import { FolderKey, LockKeyhole, Plus, Settings, Star, Tag } from '../ui/icons.js'
+import { ChevronRight, FolderKey, LockKeyhole, Plus, Settings, Star, Tag, UserRound } from '../ui/icons.js'
 import { memo } from 'react'
 import { spring } from '../../motion/presets.js'
 import { CloudSyncIndicator } from '../cloud/CloudSyncIndicator.jsx'
 
-export const Sidebar = memo(function Sidebar({ syncIndicator, categories, activeCategory, view, favoritesCount, onView, onSelect, onCategoryMenu, onAdd, onSettings, onLock }) {
+export const Sidebar = memo(function Sidebar({ account, syncIndicator, categories, activeCategory, view, favoritesCount, onView, onSelect, onCategoryMenu, onAdd, onProfile, onSettings, onLock }) {
+  const subtitle = account.connected ? 'Compte connecté' : account.manage ? 'Compte à vérifier' : 'Mode local'
   return (
     <aside className="sidebar">
-      <div className="sidebar-brand">
-        <img className="sidebar-brand-mark" src="/clave.svg" alt="" />
-        <span><strong>Clave</strong><small>Vos mots de passe</small></span>
-      </div>
+      <button id="cloud-account" className="sidebar-account" type="button" onClick={onProfile} aria-haspopup="dialog"
+        aria-label={`Mon profil, ${subtitle}`} title="Mon profil">
+        <span className="account-avatar" data-connected={account.connected}>
+          {account.profile?.photo ? <img src={account.profile.photo} alt="" /> : <UserRound size={19} />}
+        </span>
+        <span className="account-copy"><strong>Mon profil</strong><small>{subtitle}</small></span>
+        <ChevronRight size={16} />
+      </button>
 
       <nav className="sidebar-shortcuts" aria-label="Coffre">
         <button id="all-favorites" type="button" aria-label={`Favoris, ${favoritesCount} accès`} title="Favoris" aria-current={view === 'favorites' ? 'page' : undefined} onClick={() => onView('favorites')}>

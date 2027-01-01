@@ -9,16 +9,29 @@ function updatePreview() {
     apply: 'serve',
     configureServer(server) {
       const windows = new WeakSet()
+      const desktops = new WeakSet()
+      let signup = process.env.CLAVE_DEMO_CONNEXION === '1'
+      server.ws.on('clave:connexion-ready', (_, client) => {
+        desktops.add(client.socket)
+        if (signup) {
+          signup = false
+          client.send('clave:connexion', {})
+        }
+      })
       server.ws.on('clave:preview-ready', (_, client) => windows.add(client.socket))
       server.middlewares.use('/__clave/preview', (request, response) => {
         const mode = request.headers['x-clave-preview']
         if (request.method !== 'POST' || request.headers.origin || request.socket.remoteAddress !== '127.0.0.1'
-          || !['maj', 'nouveautes'].includes(mode)) {
+          || !['maj', 'nouveautes', 'connexion'].includes(mode)) {
           response.writeHead(403).end()
           return
         }
-        const clients = [...server.ws.clients].filter(client => windows.has(client.socket))
-        for (const client of clients) client.send('clave:preview', mode)
+        const recipients = mode === 'connexion' ? desktops : windows
+        const clients = [...server.ws.clients].filter(client => recipients.has(client.socket))
+        for (const client of clients) {
+          if (mode === 'connexion') client.send('clave:connexion', {})
+          else client.send('clave:preview', mode)
+        }
         response.writeHead(clients.length ? 204 : 404, { 'X-Clave-Preview': mode }).end()
       })
     },

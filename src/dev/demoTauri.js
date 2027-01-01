@@ -36,8 +36,15 @@ export function installDemoTauri({ fresh = false, locked = false, sync = false, 
   let auth = { configured: !fresh, unlocked: !locked && !fresh, recovery_configured: !fresh }
   let autofill = { enabled: true, running: true, port: 32191, token: 'demo-pairing-token-1234', desktopEnabled: false, desktopSupported: true, desktopNeedsPermission: false, desktopPlatform: 'windows' }
   const listeners = new Map()
-  const syncEnabled = sync || linked
+  let syncEnabled = sync || linked
+  let portalChannel
   const admin = linked
+  const portalId = crypto.randomUUID()
+  const snapshots = [1, 2].map(age => {
+    const entries = structuredClone(Object.values(vault).flat())
+    if (entries.length) entries[0].notes = 'Note de démonstration du jour J − ' + age
+    return { day_utc: new Date((now - day * age) * 1000).toISOString().slice(0, 10), entries }
+  })
   let paused = false
   let lastSync = 0
   let pending
@@ -73,6 +80,25 @@ export function installDemoTauri({ fresh = false, locked = false, sync = false, 
     if (operation === 'reactiver') paused = false
     const report = { actif: linked && !paused, admin, disponible: true, derniere: lastSync }
     if (paused) return { ...report, etat: 'suspendu', suspendu: true }
+    if (operation === 'sauvegardes' && linked && admin) {
+      return { ...report, etat: 'sauvegardes', points: snapshots.map(({ day_utc }) => ({ day_utc })) }
+    }
+    if (operation.restaurer_point && linked && admin) {
+      const copy = snapshots.find(item => item.day_utc === operation.restaurer_point.day_utc)
+      if (!copy) return { ...report, etat: 'ancienne' }
+      let changed = false
+      for (const current of Object.values(vault).flat()) {
+        const previous = copy.entries.find(item => item.identity === current.identity)
+        if (!previous || ['email', 'plateforme', 'site'].some(field => current[field] !== previous[field])) continue
+        for (const field of ['mdp', 'notes', 'totp_secret']) {
+          if (current[field] === previous[field]) continue
+          current[field] = previous[field]
+          changed = true
+        }
+      }
+      if (changed) emit('vault-changed', 'cloud')
+      return { ...report, etat: changed ? 'restaure' : 'identique' }
+    }
     if (operation === 'connecter' && !linked) {
       return {
         ...report, etat: 'association',
@@ -95,9 +121,34 @@ export function installDemoTauri({ fresh = false, locked = false, sync = false, 
     switch (command) {
       case 'signaler_activite': return undefined
       case 'auth_status': return structuredClone(auth)
+      case 'ouvrir_portail_cloud': {
+        const id = portalId
+        portalChannel?.close()
+        portalChannel = new BroadcastChannel('clave-demo-' + id)
+        portalChannel.onmessage = ({ data }) => {
+          syncEnabled = data === 'connecte_persistant'
+          linked = syncEnabled
+          emit('compte-cloud', data)
+        }
+        const params = new URLSearchParams({ demo: id, theme: args.sombre ? 'dark' : 'light' })
+        if (syncEnabled) params.set('connected', '1')
+        window.open('/portail/#' + params, '_blank', 'noopener,noreferrer')
+        return
+      }
+      case 'supprimer_compte_cloud':
+        if (!auth.unlocked || !syncEnabled || args.motDePasseCloud !== 'demo-clave') throw 'Mot de passe de démonstration attendu : demo-clave.'
+        syncEnabled = false
+        linked = false
+        emit('compte-cloud', 'deconnecte')
+        return 'deconnecte'
       case 'statut_cloud':
-        if (!syncEnabled || !args.synchronisation) return 'non_configure'
+        if (!syncEnabled) return 'deconnecte'
+        if (!args.synchronisation) return 'connecte_persistant'
         return paused ? 'suspendu' : 'pret'
+      case 'actualiser_photo_cloud': return { profil: { photo: args.photo } }
+      case 'profil_local_cloud':
+        if (!auth.unlocked) throw new Error('Déverrouillez le coffre.')
+        return syncEnabled ? { profil_local: { email: 'demo@example.invalid', reference: 'demo' } } : 'deconnecte'
       case 'gerer_ordinateurs_cloud': return syncEnabled ? { coffre: syncReport(args.operation) } : undefined
       case 'creer_cle_recuperation': return 'A1234567890123456789'
       case 'annuler_cle_recuperation': return

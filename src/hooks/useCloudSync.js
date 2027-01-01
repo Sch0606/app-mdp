@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { canResume, cloudSyncStatus } from '../lib/cloudSyncStatus.js'
 import { tauri, errorMessage } from '../lib/tauri.js'
 
-export function useCloudSync(phase, blocked) {
+export function useCloudSync(phase, blocked, accountRevision) {
   const checked = useRef(false)
   const [link, setLink] = useState(null)
   const started = useRef(0)
@@ -69,8 +69,21 @@ export function useCloudSync(phase, blocked) {
         } else if (status) accountStatus(status)
         return
       }
-      const result = await tauri.invoke('gerer_ordinateurs_cloud', { operation })
+      let result = await tauri.invoke('gerer_ordinateurs_cloud', { operation })
       if (session.current !== current) return
+      if (result === 'code_envoye') {
+        started.current = Date.now()
+        setCodeError('')
+        setLink({ phase: 'validation', demande: 'email', appareils: [] })
+        return
+      }
+      const challenge = result?.coffre?.liaison
+      if (challenge?.phase === 'validation' && challenge.appareils?.length === 0) {
+        result = await tauri.invoke('gerer_ordinateurs_cloud', {
+          operation: { valider_association: { demande: challenge.demande, facteur: 'email', code: '' } },
+        })
+        if (session.current !== current) return
+      }
       // Une reprise ou une déconnexion peut intervenir entre le statut et
       // l’opération. Ne jamais rejouer un code ou une autorisation.
       if (!result?.coffre) {
@@ -78,6 +91,15 @@ export function useCloudSync(phase, blocked) {
         return
       }
       const next = result.coffre
+      if (operation === 'sauvegardes' || operation?.restaurer_point) {
+        if (next.etat === 'restaure_local') {
+          setReport(next)
+          queued.current = true
+        } else if (next.etat === 'restaure') {
+          setReport({ ...next, etat: 'termine' })
+        }
+        return next
+      }
       // Une panne avant la création de la liaison exige de reprendre la
       // première connexion. « reprendre » ne traite que les coffres déjà liés.
       const reconnect = (connecting || validating || Boolean(association?.ouvrir)) && !next.actif && next.etat === 'hors_ligne'
@@ -141,7 +163,7 @@ export function useCloudSync(phase, blocked) {
 
   function closeLink() {
     if (busy) return
-    if (['validation', 'mot_de_passe'].includes(link?.phase)) run({ association: 'annuler' })
+    if (link?.demande !== 'email' && ['validation', 'mot_de_passe'].includes(link?.phase)) run({ association: 'annuler' })
     started.current = 0
     setCodeError('')
     setLink(null)
@@ -191,7 +213,9 @@ export function useCloudSync(phase, blocked) {
 
   useEffect(() => {
     opened.current = phase === 'unlocked'
-    if (!opened.current) {
+    // Changer de compte dans le navigateur invalide aussi les travaux du
+    // compte précédent, même si le coffre est resté ouvert.
+    if (!opened.current || accountRevision > 0) {
       checked.current = false
       session.current++
       started.current = 0
@@ -209,7 +233,7 @@ export function useCloudSync(phase, blocked) {
       setRefreshError('')
       setError('')
     }
-  }, [phase])
+  }, [phase, accountRevision])
 
   // Rust reprend les liaisons actives à l’ouverture. Ici, amorcer seulement
   // celles qui manquent, une fois le kit local sauvegardé.
@@ -217,7 +241,7 @@ export function useCloudSync(phase, blocked) {
     if (phase !== 'unlocked' || blocked || checked.current) return
     checked.current = true
     run('statut')
-  }, [phase, blocked, run])
+  }, [phase, blocked, run, accountRevision])
 
   // Le premier rapport peut précéder le montage de la vue.
   useEffect(() => {

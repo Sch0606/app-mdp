@@ -1,5 +1,6 @@
 import { targetOf, invalidateSecrets } from './lib/vaultSecrets.js'
 import { useVaultHealth } from './hooks/useVaultHealth.js'
+import { useCloudAccount } from './hooks/useCloudAccount.js'
 import { useCloudSync } from './hooks/useCloudSync.js'
 import { useAppUpdates } from './hooks/useAppUpdates.js'
 import { useUpdatePreview } from './dev/useUpdatePreview.js'
@@ -40,6 +41,7 @@ const WelcomePassword = lazy(() => import('./components/welcome/WelcomePassword.
 const WelcomeKit = lazy(() => import('./components/welcome/WelcomeKit.jsx').then((module) => ({ default: module.WelcomeKit })))
 const WelcomeRecap = lazy(() => import('./components/welcome/WelcomeRecap.jsx').then((module) => ({ default: module.WelcomeRecap })))
 const SettingsView = lazy(() => import('./components/settings/SettingsView.jsx').then((module) => ({ default: module.SettingsView })))
+const ProfileView = lazy(() => import('./components/settings/ProfileView.jsx').then((module) => ({ default: module.ProfileView })))
 const VaultWorkspace = lazy(() => import('./components/vault/VaultWorkspace.jsx').then((module) => ({ default: module.VaultWorkspace })))
 
 // Site officiel de Clave (adresse temporaire Cloudflare) : remplacez par le nom de domaine une fois acheté.
@@ -91,7 +93,8 @@ export function App() {
   const [hasCreationSecrets, setHasCreationSecrets] = useState(false)
   const [welcomeBiometry, setWelcomeBiometry] = useState({ busy: false, error: '' })
   // La synchronisation attend la fin des premiers pas : ses demandes s’affichent dans le coffre.
-  const cloudSync = useCloudSync(phase, Boolean(recoveryKit) || welcome.active)
+  const account = useCloudAccount(phase, showToast)
+  const cloudSync = useCloudSync(phase, Boolean(recoveryKit) || welcome.active, account.revision)
   const { setRefreshError } = cloudSync
   const [systemLock, setSystemLock] = useState(defaultSystemLock)
   const [screenProtection, setScreenProtection] = useState(defaultScreenProtection)
@@ -110,6 +113,7 @@ export function App() {
   const importRequest = useRef(0)
   const [importPreview, setImportPreview] = useState(null)
   const [commandOpen, setCommandOpen] = useState(false)
+  const [profileTab, setProfileTab] = useState(null)
   const [activityItems, setActivityItems] = useState({ history: [], trash: [] })
   const [toast, setToast] = useState('')
   const updates = useAppUpdates(phase, configured)
@@ -190,12 +194,12 @@ export function App() {
     function onCommandShortcut(event) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k' && phase === 'unlocked' && !welcome.active) {
         event.preventDefault()
-        setCommandOpen(true)
+        if (!profileTab) setCommandOpen(true)
       }
     }
     document.addEventListener('keydown', onCommandShortcut)
     return () => document.removeEventListener('keydown', onCommandShortcut)
-  }, [phase, welcome.active])
+  }, [phase, welcome.active, profileTab])
 
   const refreshOpenActivity = useEventCallback(async () => {
     if (vault.view === 'trash' || vault.view === 'history') await loadActivity(vault.view, true)
@@ -210,6 +214,11 @@ export function App() {
     const session = sessionGeneration.current
     tauri.listen('vault-changed', async (event) => {
       const cloud = event?.payload === 'cloud'
+      const accountChanged = event?.payload === 'acces-clave'
+      if (event?.payload === 'acces-clave-indisponible') {
+        if (active && isCurrentSession(session)) showToast('Compte modifié. Vérifiez la fiche Clave, elle n’a pas pu être mise à jour.')
+        return
+      }
       try {
         const refreshed = await refreshVaultFromExternalChange({
           phase,
@@ -218,10 +227,11 @@ export function App() {
           dispatch,
         })
         if (!active || !refreshed) return
-        if (cloud) await refreshOpenActivity()
+        if (cloud || accountChanged) await refreshOpenActivity()
         if (!active || !isCurrentSession(session)) return
         setRefreshError('')
-        if (!cloud) showToast('Accès enregistré depuis le navigateur.')
+        if (accountChanged) showToast('Fiche Clave mise à jour.')
+        else if (!cloud) showToast('Accès enregistré depuis le navigateur.')
       } catch (cause) {
         if (!active || !isCurrentSession(session)) return
         if (cloud) setRefreshError('L’affichage du coffre n’a pas pu être actualisé. Verrouillez puis rouvrez le coffre.')
@@ -267,7 +277,10 @@ export function App() {
     tauri.listen('menu-action', ({ payload }) => {
       if (!active) return
       if (payload === 'settings') openSettings()
-      else if (payload === 'search') setCommandOpen(true)
+      else if (payload === 'search') {
+        setProfileTab(null)
+        setCommandOpen(true)
+      }
       else if (payload === 'lock') lockVault()
     }).then((unlisten) => {
       if (active) stopListening = unlisten
@@ -527,11 +540,14 @@ export function App() {
     setScreen('vault')
   }
 
-  async function completeWelcome(account) {
-    welcome.complete(account)
+  async function completeWelcome(choice) {
+    welcome.complete(choice)
     // La connexion au compte se fait coffre fermé. Le rouvrir avec le mot de passe
     // maître fournit la clé dont la synchronisation a besoin.
-    if (account === 'cloud') await lockVault()
+    if (choice === 'cloud') {
+      await lockVault()
+      await account.open()
+    }
   }
 
   async function recoverWithKey(recoveryKey, newPassword) {
@@ -793,6 +809,7 @@ export function App() {
     setRecoveryKit(null)
     setAutofill((current) => ({ ...current, tokenPreview: '' }))
     setCommandOpen(false)
+    setProfileTab(null)
     stopHotkeyCapture.current?.()
     activityRequestGeneration.current.history += 1
     activityRequestGeneration.current.trash += 1
@@ -852,6 +869,7 @@ export function App() {
 
   async function openSettings(section = 'security') {
     const session = sessionGeneration.current
+    setProfileTab(null)
     setSettingsSection(section)
     setDrawer(null)
     setShareTarget(null)
@@ -1330,6 +1348,7 @@ export function App() {
         break
       }
       case 'add-category': setCategoryDialog({ type: 'create', value: '' }); break
+      case 'open-profile': setProfileTab('profile'); break
       case 'open-settings': await openSettings(payload); break
       case 'lock': await lockVault(); break
       default: break
@@ -1414,7 +1433,7 @@ export function App() {
   const showSteps = opened && welcome.stage === 'steps' && !recoveryKit
   const showRecap = opened && welcome.stage === 'recap' && !recoveryKit
   const inWelcome = showKit || showSteps || showRecap
-  const canShowUpdate = phase === 'unlocked' && screen === 'vault' && !inWelcome && !drawer && !commandOpen
+  const canShowUpdate = phase === 'unlocked' && screen === 'vault' && !inWelcome && !drawer && !commandOpen && !profileTab
     && !recoveryKit && !categoryDialog && !backupDialog && !shareTarget && !importPreview && !cloudSync.link
 
   return (
@@ -1434,7 +1453,7 @@ export function App() {
         {phase === 'locked' && !showIntro && !showPassword && (
           <LockScreen
             key="lock"
-            startWithCloud={welcome.cloud}
+            account={account}
             configured={configured}
             kitStatus={kitStatus}
             recoveryAvailable={recoveryAvailable}
@@ -1486,7 +1505,7 @@ export function App() {
                 <motion.div key="vault-screen" {...motionProps(reduced)}>
                   <Suspense fallback={null}>
                     <TagColorsContext.Provider value={vault.tagColors}>
-                      <VaultWorkspace report={report} syncIndicator={cloudSync.indicator} state={vault} activityItems={activityItems[vault.view]} showToolbarLock={preferences.showToolbarLock} detail={detailPane} editing={Boolean(drawer)} onAction={stableVaultAction} />
+                      <VaultWorkspace account={account} report={report} syncIndicator={cloudSync.indicator} state={vault} activityItems={activityItems[vault.view]} showToolbarLock={preferences.showToolbarLock} detail={detailPane} editing={Boolean(drawer)} onAction={stableVaultAction} />
                     </TagColorsContext.Provider>
                   </Suspense>
                 </motion.div>
@@ -1494,7 +1513,7 @@ export function App() {
                 <Suspense key="settings-screen" fallback={null}>
                   <SettingsView
                     setupPending={welcome.pending}
-                    cloudSync={cloudSync}
+                    cloudSync={{ ...cloudSync, account }}
                     initialSection={settingsSection}
                     preferences={preferences}
                     darkMode={darkMode}
@@ -1602,6 +1621,11 @@ export function App() {
       />
       {phase === 'unlocked' && cloudSync.link && !recoveryKit && !categoryDialog && !backupDialog && !shareTarget && !importPreview && <CloudPairing {...cloudSync} />}
       <RecoveryKitDialog kit={recoveryKit?.mode === 'pending' ? recoveryKit : null} onClose={cancelKit} onActivate={() => handleSettingsAction('confirm-recovery-kit')} />
+      </Suspense>
+      <Suspense fallback={null}>
+        {phase === 'unlocked' && screen === 'vault' && !inWelcome && (
+          <ProfileView tab={profileTab} onTab={setProfileTab} account={account} cloudSync={cloudSync} onLock={lockVault} />
+        )}
       </Suspense>
       <Suspense fallback={null}>
       <CommandPalette

@@ -1,7 +1,6 @@
 import { MIN_NEW_PASSWORD_LENGTH, validNewPassword } from '../../lib/security.js'
 import { motion, useReducedMotion } from 'motion/react'
 import { ArrowLeft, Eye, EyeOff, KeyRound, LifeBuoy, UserRound } from '../ui/icons.js'
-import { CloudAccount } from '../cloud/CloudAccount.jsx'
 import { useState } from 'react'
 import { BiometricScanner } from './BiometricScanner.jsx'
 import { AuroraBackdrop, Beam } from '../ui/index.js'
@@ -26,13 +25,11 @@ function shellMotion(reduced) {
     : { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0, scale: 1.015, transition: { duration: 0.22, ease: [0.4, 0, 1, 1] } }, transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] } }
 }
 
-export function LockScreen({ startWithCloud = false, kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
+export function LockScreen({ account, kitStatus, configured, recoveryAvailable, biometry, biometricState, busy, error, onPassword, onBiometry, onRecover }) {
   const reduced = useReducedMotion()
   const [password, setPassword] = useState('')
   const [visible, setVisible] = useState(false)
   const [recovering, setRecovering] = useState(false)
-  const [cloud, setCloud] = useState(startWithCloud)
-  const [cloudReady, setCloudReady] = useState(false)
   const [recovery, setRecovery] = useState({ key: '', next: '', confirm: '' })
   const [recoveryError, setRecoveryError] = useState('')
   const canUseBiometry = biometry?.isAvailable && biometry?.isEnabled
@@ -59,18 +56,6 @@ export function LockScreen({ startWithCloud = false, kitStatus, configured, reco
     setRecoveryError('')
     setRecovery({ key: '', next: '', confirm: '' })
     onRecover(recovery.key, recovery.next)
-  }
-
-  if (cloud) {
-    return (
-      <motion.main className="auth-shell" {...shellMotion(reduced)}>
-        <AuroraBackdrop />
-        <Beam active className="auth-beam">
-          <CloudAccount onBack={ready => { setCloudReady(ready); setCloud(false) }} />
-        </Beam>
-        <p className="auth-footnote">Le coffre local reste accessible hors ligne.</p>
-      </motion.main>
-    )
   }
 
   if (recovering) {
@@ -116,14 +101,19 @@ export function LockScreen({ startWithCloud = false, kitStatus, configured, reco
     <motion.main className="auth-shell" {...shellMotion(reduced)}>
         <AuroraBackdrop />
       <Beam active busy={verifying} className="auth-beam"><motion.section className="auth-panel" {...motionProps(reduced)}>
-        <AuthBrand>
-          <button type="button" className="text-button cloud-entry" disabled={verifying}
-            onClick={() => { setPassword(''); setVisible(false); setCloud(true) }}>
-            <UserRound size={15} aria-hidden="true" /> Compte Cloud
-          </button>
-        </AuthBrand>
+        {!configured && (
+          <AuthBrand>
+            {account.canSignIn && (
+              <button type="button" className="text-button cloud-entry" disabled={verifying || account.opening}
+                title="Se connecter dans le navigateur"
+                onClick={() => { setPassword(''); setVisible(false); account.open() }}>
+                <UserRound size={15} aria-hidden="true" /> Compte Cloud
+              </button>
+            )}
+          </AuthBrand>
+        )}
         <div className="auth-heading">
-          <h1>{configured ? 'Déverrouiller Clave' : cloudReady ? 'Protéger cet ordinateur' : 'Créer votre coffre'}</h1>
+          <h1>{configured ? 'Déverrouiller Clave' : account.connected ? 'Protéger cet ordinateur' : 'Créer votre coffre'}</h1>
           <span>{configured ? 'Saisissez votre mot de passe maître pour retrouver vos accès.' : `Choisissez un mot de passe maître unique d’au moins ${MIN_NEW_PASSWORD_LENGTH} caractères.`}</span>
         </div>
 

@@ -1,0 +1,10 @@
+{
+  "name": "clave-portail",
+  "main": "sessionWorker.js",
+  "keep_vars": true,
+  "compatibility_date": "2025-11-01",
+  "workers_dev": false,
+  "routes": [{ "pattern": "portail.clave.fr", "custom_domain": true }],
+  "assets": { "directory": "../../dist/portail", "run_worker_first": ["/session"] },
+  "observability": { "enabled": false }
+}

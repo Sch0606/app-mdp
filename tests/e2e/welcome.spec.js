@@ -44,6 +44,10 @@ async function start(page, { configured = false, biometry = true, refusals = 0, 
           if (!unlocked) throw 'Coffre fermé.'
           return { supported: true }
         case 'statut_cloud': return args?.synchronisation ? 'non_configure' : 'deconnecte'
+        case 'ouvrir_portail_cloud':
+          if (unlocked) throw 'Le coffre aurait dû se fermer.'
+          window.portalOpened = true
+          return
         case 'verrouillage_systeme_status': return { supported: true, onSessionLock: true, onSleep: true }
         case 'protection_ecran_status': return { supported: true, enabled: false }
         case 'preparer_extension':
@@ -304,8 +308,9 @@ test('le compte Clave se connecte coffre fermé, puis le mot de passe maître te
   for (let step = 0; step < 2; step++) await next(page)
   await page.getByRole('radio', { name: 'Avec un compte Clave' }).check()
   await next(page)
-  await expect(title(page, 'Se connecter')).toBeVisible()
-  await page.getByRole('button', { name: 'Retour au coffre local' }).click()
+  await expect.poll(() => page.evaluate(() => window.portalOpened)).toBe(true)
+  await expect(title(page, 'Se connecter')).toHaveCount(0)
+  await expect(page.locator('#master-password')).toBeVisible()
   await expect(page.getByTestId('biometric-scanner')).toHaveCount(0)
   await page.locator('#master-password').fill(PASSWORD)
   await page.getByRole('button', { name: 'Déverrouiller', exact: true }).click()

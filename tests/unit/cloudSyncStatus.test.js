@@ -1,8 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canResume, cloudSyncStatus } from '../../src/lib/cloudSyncStatus.js'
+import { canResume, cloudSyncStatus, profileCloudStatus } from '../../src/lib/cloudSyncStatus.js'
 
 const report = { actif: true, etat: 'termine', derniere: new Date(2026, 11, 27, 8, 3).getTime() / 1000 }
+
+test('le profil distingue la connexion au compte de la synchronisation du coffre', () => {
+  const account = { connected: true, status: 'connecte_persistant' }
+  const state = report => profileCloudStatus(account, { report, indicator: cloudSyncStatus({ report }) })
+  assert.equal(state(null).label, 'Vérification en cours…')
+  assert.equal(state({ compte: 'facteur_requis' }).label, 'Cloud inactif')
+  assert.equal(state({ ...report, suspendu: true }).label, 'Cloud en pause')
+  assert.equal(state({ ...report, etat: 'acces' }).label, 'Cloud à vérifier')
+  assert.equal(state(report).label, 'Cloud actif')
+  assert.equal(state(report).notice, 'À jour · 08:03')
+  assert.equal(profileCloudStatus({ status: 'deconnecte' }, { report }).label, 'Cloud inactif')
+  assert.equal(profileCloudStatus({ status: 'expire' }, { report }).label, 'Cloud inactif')
+})
 
 test('seul un coffre lié affiche la dernière synchronisation confirmée', () => {
   assert.equal(cloudSyncStatus({}), null)
@@ -13,6 +26,18 @@ test('seul un coffre lié affiche la dernière synchronisation confirmée', () =
   assert.equal(cloudSyncStatus({ report, offline: true }).label, 'Hors ligne')
   assert.equal(cloudSyncStatus({ report, channel: 'indisponible' }).label, 'Reconnexion…')
   assert.equal(cloudSyncStatus({ report, error: 'Lecture impossible' }).kind, 'error')
+})
+
+test('les avertissements pour un nouvel ordinateur ne masquent pas la synchronisation du coffre', () => {
+  for (const etat of ['association_indisponible', 'ouverture_requise']) {
+    const synced = { ...report, etat }
+    assert.deepEqual(cloudSyncStatus({ report: synced }), { kind: 'ready', label: 'À jour · 08:03' })
+    assert.equal(cloudSyncStatus({ report: { actif: true, etat } }).label, 'À jour')
+    assert.equal(cloudSyncStatus({ report: synced, offline: true }).label, 'Hors ligne')
+    assert.equal(cloudSyncStatus({ report: { ...synced, attente: true } }).label, 'En attente')
+    assert.equal(cloudSyncStatus({ report: synced, error: 'Lecture impossible' }).kind, 'error')
+  }
+  assert.equal(cloudSyncStatus({ report: { actif: false, etat: 'indisponible' } }).label, 'À vérifier')
 })
 
 test('la barre latérale distingue le compte, le trousseau du Mac et la liaison du coffre', () => {

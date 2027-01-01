@@ -1,0 +1,8 @@
+/*
+  Cache-Control: no-store
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src data:; connect-src https://portail.clave.fr/session http://127.0.0.1:* https://bpedafhgfqaqunldmoxi.supabase.co/auth/v1/; frame-src http://localhost:* https://verification.clave.fr/turnstile; frame-ancestors 'none'; base-uri 'none'; form-action 'none'
+  Referrer-Policy: no-referrer
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Cross-Origin-Opener-Policy: same-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()

@@ -7,6 +7,7 @@ import { DelaySelector } from './DelaySelector.jsx'
 import { DesktopAutofillSettings } from './DesktopAutofillSettings.jsx'
 import { ExtensionGuide } from './ExtensionGuide.jsx'
 import { CloudSync } from '../cloud/CloudSync.jsx'
+import { CloudBackups } from '../cloud/CloudBackups.jsx'
 import { ReleaseNotes } from '../overlays/ReleaseNotes.jsx'
 import { Switch } from '../ui/index.js'
 import { displayHotkey, isMac } from '../../lib/hotkeys.js'
@@ -267,6 +268,7 @@ export function SettingsView({ setupPending = false, cloudSync, initialSection =
                     <button className="secondary-button" id="settings-import-vault" type="button" onClick={() => onAction('import')}><Upload size={16} /> Importer une sauvegarde</button>
                     <button className="secondary-button" id="settings-import-browser" type="button" onClick={() => onAction('browser-import')}><Upload size={16} /> Depuis un navigateur ou une application</button>
                   </div>
+                  {cloudSync?.report?.actif && <CloudBackups {...cloudSync} />}
                   <div className="import-tutorial" aria-labelledby="import-tutorial-title">
                     <div className="import-tutorial-header">
                       <span className="settings-icon"><BookOpen size={19} /></span>

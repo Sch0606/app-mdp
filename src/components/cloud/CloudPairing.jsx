@@ -20,6 +20,7 @@ export function CloudPairing({ link, busy, closeLink, run, error, codeError }) {
   }, [])
   if (!link || !slot?.isConnected || slot !== taskSlot()) return null
   const { phase, demande, appareils } = link
+  const email = demande === 'email'
   const validation = phase === 'validation'
   if (phase === 'mot_de_passe' || validation) {
     function submit(event) {
@@ -47,7 +48,7 @@ export function CloudPairing({ link, busy, closeLink, run, error, codeError }) {
       const value = code.value
       code.value = ''
       setInvalid('')
-      run({ valider_association: { demande, facteur: facteur?.value ?? appareils[0].id, code: value } })
+      run({ valider_association: { demande, facteur: email ? 'email' : facteur?.value ?? appareils[0].id, code: value } })
     }
 
     return (
@@ -58,8 +59,8 @@ export function CloudPairing({ link, busy, closeLink, run, error, codeError }) {
           </span>
           Synchronisation
         </>}
-        description={validation
-          ? 'Pour synchroniser ce coffre sur cet ordinateur, saisissez un nouveau code de votre application. Le premier ordinateur peut rester éteint.'
+        description={email ? 'Saisissez le code à 6 chiffres envoyé à l’adresse e-mail de votre compte Cloud.' : validation
+          ? 'Pour synchroniser ce coffre, saisissez le code à 6 chiffres de votre application d’authentification. Le premier ordinateur peut rester éteint.'
           : 'Code validé. Pour déchiffrer le coffre synchronisé, saisissez son mot de passe maître ici. Vous n’avez pas besoin de rallumer le premier ordinateur.'}
         dismissible={!busy} onClose={closeLink}
         actions={<>
@@ -69,7 +70,7 @@ export function CloudPairing({ link, busy, closeLink, run, error, codeError }) {
           </button>
         </>}>
         <form key={phase} id="cloud-pairing-form" className="auth-form" onSubmit={submit} autoComplete="off" noValidate onChange={() => setInvalid('')}>
-          {validation ? <CloudCode devices={appareils.length > 1 ? appareils : []} label="Code de l’application d’authentification (6 chiffres)" busy={busy} />
+          {validation ? <CloudCode devices={appareils.length > 1 ? appareils : []} label={email ? 'Code reçu par e-mail (6 chiffres)' : 'Code de l’application d’authentification (6 chiffres)'} busy={busy} />
             : <CloudPasswordField name="pairingPassword" label="Mot de passe maître du premier ordinateur"
                 busy={busy} focus onError={() => setInvalid('Le mot de passe collé contient un saut de ligne.')} />}
           {(invalid || codeError) && <p className="auth-error" role="alert">{invalid || codeError}</p>}

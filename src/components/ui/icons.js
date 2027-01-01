@@ -6,6 +6,7 @@ import {
   AlertCircle as RAlertCircle,
   AlertTriangle as RAlertTriangle,
   ArrowLeft as RArrowLeft,
+  ArrowRight as RArrowRight,
   ArrowUpRight as RArrowUpRight,
   BookOpen as RBookOpen,
   Calendar as RCalendar,
@@ -20,6 +21,7 @@ import {
   Copy as RCopy,
   Download as RDownload,
   Edit as REdit,
+  Envelope as REnvelope,
   Eye as REye,
   EyeOff as REyeOff,
   FaceScanSquare as RFaceScanSquare,
@@ -37,6 +39,7 @@ import {
   Link2 as RLink2,
   Lock as RLock,
   LockKeyhole as RLockKeyhole,
+  Logout as RLogout,
   Laptop as RLaptop,
   Minus as RMinus,
   Monitor as RMonitor,
@@ -79,6 +82,7 @@ function bold(Icon, name) {
 export const AlertCircle = bold(RAlertCircle, 'AlertCircle')
 export const AlertTriangle = bold(RAlertTriangle, 'AlertTriangle')
 export const ArrowLeft = bold(RArrowLeft, 'ArrowLeft')
+export const ArrowRight = bold(RArrowRight, 'ArrowRight')
 export const BookOpen = bold(RBookOpen, 'BookOpen')
 export const CalendarClock = bold(RCalendar, 'CalendarClock')
 export const Check = bold(RCheck, 'Check')
@@ -90,6 +94,7 @@ export const Copy = bold(RCopy, 'Copy')
 export const Download = bold(RDownload, 'Download')
 export const Edit3 = bold(REdit, 'Edit3')
 export const Ellipsis = bold(RMoreH, 'Ellipsis')
+export const Envelope = bold(REnvelope, 'Envelope')
 export const ExternalLink = bold(RArrowUpRight, 'ExternalLink')
 export const Eye = bold(REye, 'Eye')
 export const EyeOff = bold(REyeOff, 'EyeOff')
@@ -109,6 +114,7 @@ export const Laptop = bold(RLaptop, 'Laptop')
 export const Link2 = bold(RLink2, 'Link2')
 export const Lock = bold(RLock, 'Lock')
 export const LockKeyhole = bold(RLockKeyhole, 'LockKeyhole')
+export const LogOut = bold(RLogout, 'LogOut')
 export const Minus = bold(RMinus, 'Minus')
 export const MonitorCog = bold(RMonitor, 'MonitorCog')
 export const Moon = bold(RMoon, 'Moon')

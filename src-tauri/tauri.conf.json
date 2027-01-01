@@ -4,7 +4,7 @@
   "version": "0.4.6",
   "identifier": "com.clave.desktop",
   "build": {
-    "beforeDevCommand": "pnpm run web:dev",
+    "beforeDevCommand": "pnpm run portail:build && pnpm run web:dev",
     "beforeBuildCommand": "pnpm run web:build",
     "devUrl": "http://127.0.0.1:1420",
     "frontendDist": "../dist"
