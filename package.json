@@ -22,10 +22,12 @@
     "check": "cargo test --manifest-path src-tauri/Cargo.toml",
     "test:e2e": "playwright test",
     "test:unit": "node --test tests/unit/*.test.js",
+    "test:sql": "node tools/testSql.mjs",
     "ui:add": "node tools/add-reactbits.mjs"
   },
   "dependencies": {
     "@fontsource/geist-sans": "^5.3.0",
+    "@supabase/auth-js": "2.121.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.3.2",
     "@tauri-apps/plugin-process": "^2.3.1",
@@ -41,9 +43,12 @@
     "simple-icons": "16.41.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.4",
+    "@noble/post-quantum": "0.5.4",
     "@playwright/test": "^1.53.0",
     "@tauri-apps/cli": "^2.13.0",
     "@vitejs/plugin-react": "^6.0.5",
+    "fake-indexeddb": "6.2.9",
     "vite": "^8.2.1"
   },
   "packageManager": "pnpm@10.28.2"
