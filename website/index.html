@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Clave · Gestionnaire de mots de passe gratuit pour Windows et macOS</title>
-  <meta name="description" content="Trop de mots de passe ? Clave les garde dans un coffre chiffré, sur votre ordinateur. Vous n’en retenez plus qu’un. Gratuit et sans compte, pour Windows et macOS.">
+  <meta name="description" content="Trop de mots de passe ? Clave les garde dans un coffre chiffré, sur votre ordinateur. Vous n’en retenez plus qu’un. Gratuit, compte facultatif, pour Windows et macOS.">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#06110f" media="(prefers-color-scheme: dark)">
   <meta property="og:type" content="website">
   <meta property="og:locale" content="fr_FR">
-  <meta property="og:url" content="https://clave-site.clave-share.workers.dev/">
+  <meta property="og:url" content="https://clave.fr/">
   <meta property="og:title" content="Clave · Un seul mot de passe à retenir">
   <meta property="og:description" content="Un coffre local chiffré, avec synchronisation facultative pour Windows et macOS.">
-  <meta property="og:image" content="https://clave-site.clave-share.workers.dev/assets/og.jpg">
+  <meta property="og:image" content="https://clave.fr/assets/og.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="Le logo de Clave et la phrase « Vos mots de passe restent chez vous ».">
@@ -23,7 +23,7 @@
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <link rel="preload" href="assets/fonts/geist-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/geist-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=10">
   <script>document.documentElement.classList.add("js")</script>
 </head>
 <body>
@@ -36,6 +36,7 @@
     <symbol id="i-lock" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M5.25 10.05V8C5.25 4.27 8.27 1.25 12 1.25C15.73 1.25 18.75 4.27 18.75 8V10.05C19.86 10.14 20.59 10.35 21.12 10.88C22 11.76 22 13.17 22 16C22 18.83 22 20.24 21.12 21.12C20.24 22 18.83 22 16 22H8C5.17 22 3.76 22 2.88 21.12C2 20.24 2 18.83 2 16C2 13.17 2 11.76 2.88 10.88C3.41 10.35 4.14 10.14 5.25 10.05ZM6.75 8C6.75 5.1 9.1 2.75 12 2.75C14.9 2.75 17.25 5.1 17.25 8V10C16.87 10 16.45 10 16 10H8C7.55 10 7.13 10 6.75 10V8Z"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M21.79 21.79C22.07 21.51 22.07 21.05 21.79 20.77L18.12 17.1C19.49 15.5 20.31 13.43 20.31 11.16C20.31 6.1 16.21 2 11.16 2C6.1 2 2 6.1 2 11.16C2 16.21 6.1 20.31 11.16 20.31C13.42 20.31 15.5 19.49 17.1 18.12L20.77 21.79C21.05 22.07 21.51 22.07 21.79 21.79Z"/></symbol>
     <symbol id="i-star" viewBox="0 0 24 24"><path d="M9.15 5.41C10.42 3.14 11.05 2 12 2C12.95 2 13.58 3.14 14.85 5.41L15.17 6C15.53 6.64 15.71 6.96 16 7.18C16.28 7.39 16.63 7.47 17.32 7.63L17.96 7.77C20.42 8.33 21.65 8.61 21.94 9.55C22.24 10.49 21.4 11.47 19.72 13.43L19.29 13.94C18.81 14.49 18.57 14.77 18.46 15.12C18.36 15.46 18.39 15.83 18.46 16.58L18.53 17.25C18.78 19.87 18.91 21.18 18.14 21.76C17.38 22.34 16.23 21.81 13.92 20.75L13.33 20.48C12.67 20.18 12.35 20.02 12 20.02C11.65 20.02 11.33 20.18 10.67 20.48L10.08 20.75C7.77 21.81 6.62 22.34 5.86 21.76C5.09 21.18 5.22 19.87 5.47 17.25L5.53 16.58C5.61 15.83 5.64 15.46 5.54 15.12C5.43 14.77 5.19 14.49 4.71 13.94L4.28 13.43C2.6 11.47 1.76 10.49 2.06 9.55C2.35 8.61 3.58 8.33 6.04 7.77L6.68 7.63C7.37 7.47 7.72 7.39 8 7.18C8.29 6.96 8.47 6.64 8.83 6L9.15 5.41Z"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path fill-rule="evenodd" clip-rule="evenodd" d="M2.12264 12.816C2.41018 13.8186 3.18295 14.5914 4.72848 16.1369L6.55812 17.9665C9.24711 20.6555 10.5916 22 12.2623 22C13.933 22 15.2775 20.6555 17.9665 17.9665C20.6555 15.2775 22 13.933 22 12.2623C22 10.5916 20.6555 9.24711 17.9665 6.55812L16.1369 4.72848C14.5914 3.18295 13.8186 2.41018 12.816 2.12264C11.8134 1.83509 10.7485 2.08083 8.61875 2.57231L7.39057 2.85574C5.5988 3.26922 4.70292 3.47597 4.08944 4.08944C3.47597 4.70292 3.26922 5.59881 2.85574 7.39057L2.57231 8.61875C2.08083 10.7485 1.83509 11.8134 2.12264 12.816ZM10.1234 7.27098C10.911 8.05856 10.911 9.33549 10.1234 10.1231C9.33581 10.9107 8.05888 10.9107 7.27129 10.1231C6.48371 9.33549 6.48371 8.05856 7.27129 7.27098C8.05888 6.48339 9.33581 6.48339 10.1234 7.27098ZM19.0511 12.0511L12.0721 19.0303C11.7792 19.3232 11.3043 19.3232 11.0114 19.0303C10.7185 18.7375 10.7185 18.2626 11.0114 17.9697L17.9904 10.9904C18.2833 10.6975 18.7582 10.6975 19.0511 10.9904C19.344 11.2833 19.344 11.7582 19.0511 12.0511Z"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><g clip-path="url(#clip0_17007_12996)" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M.25 12C.25 5.51 5.51 .25 12 .25C18.49 .25 23.75 5.51 23.75 12C23.75 18.49 18.49 23.75 12 23.75C5.51 23.75 .25 18.49 .25 12ZM12.75 6C12.75 5.59 12.41 5.25 12 5.25C11.59 5.25 11.25 5.59 11.25 6V12C11.25 12.26 11.38 12.5 11.6 12.64L15.6 15.14C15.95 15.36 16.42 15.25 16.64 14.9C16.86 14.55 16.75 14.08 16.4 13.86L12.75 11.58V6Z"/></g><defs> <clipPath id="clip0_17007_12996"> <rect width="24" height="24" fill="currentColor"/> </clipPath> </defs></symbol>
     <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="6" r="4"/><path d="M20 17.5C20 19.99 20 22 12 22C4 22 4 19.99 4 17.5C4 15.01 7.58 13 12 13C16.42 13 20 15.01 20 17.5Z"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><path d="M15.24 2H11.35C9.58 2 8.18 2 7.09 2.15C5.97 2.3 5.05 2.62 4.34 3.34C3.62 4.06 3.3 4.98 3.15 6.11C3 7.21 3 8.61 3 10.38V16.22C3 17.73 3.92 19.02 5.23 19.56C5.16 18.65 5.16 17.37 5.16 16.31L5.16 11.4L5.16 11.3C5.16 10.02 5.16 8.92 5.28 8.03C5.41 7.08 5.69 6.18 6.43 5.44C7.16 4.7 8.06 4.41 9.01 4.29C9.89 4.17 10.99 4.17 12.27 4.17L12.36 4.17H15.24L15.33 4.17C16.61 4.17 17.71 4.17 18.59 4.29C18.06 2.95 16.76 2 15.24 2Z"/><path d="M6.6 11.4C6.6 8.67 6.6 7.31 7.44 6.46C8.29 5.61 9.64 5.61 12.36 5.61H15.24C17.96 5.61 19.31 5.61 20.16 6.46C21 7.31 21 8.67 21 11.4V16.22C21 18.94 21 20.31 20.16 21.15C19.31 22 17.96 22 15.24 22H12.36C9.64 22 8.29 22 7.44 21.15C6.6 20.31 6.6 18.94 6.6 16.22V11.4Z"/></symbol>
@@ -63,7 +64,9 @@
       <nav class="nav-links" aria-label="Sections">
         <a href="#fonctions">Fonctions</a>
         <a href="#extension">Extension</a>
+        <a href="#synchronisation">Synchronisation</a>
         <a href="#securite">Sécurité</a>
+        <a href="#nouveautes">Nouveautés</a>
         <a href="#faq">Questions</a>
       </nav>
       <button class="nav-toggle" type="button" popovertarget="nav-menu" aria-label="Afficher les sections">
@@ -74,7 +77,9 @@
     <nav class="nav-menu" id="nav-menu" popover aria-label="Sections">
       <a href="#fonctions">Fonctions</a>
       <a href="#extension">Extension</a>
+      <a href="#synchronisation">Synchronisation</a>
       <a href="#securite">Sécurité</a>
+      <a href="#nouveautes">Nouveautés</a>
       <a href="#faq">Questions</a>
     </nav>
   </header>
@@ -98,15 +103,19 @@
           <a class="button" id="hero-download" href="#telecharger">Télécharger gratuitement</a>
           <a class="link-more" href="#fonctions">Voir comment ça marche</a>
         </div>
-        <p class="hero-meta" style="--i:4">Windows et macOS · Compte facultatif · <span data-version>Version 0.4.6</span></p>
+        <p class="hero-meta" style="--i:4">Windows et macOS · Compte facultatif · <span data-version>Version 0.4.7</span></p>
       </div>
 
       <div class="hero-stage" style="--i:5">
-        <div class="app" role="img" aria-label="La fenêtre de Clave : la liste des accès de l’espace Perso, et la fiche GitHub ouverte avec son identifiant, son mot de passe masqué et son code de double vérification.">
+        <div class="app" role="img" aria-label="La fenêtre de Clave : la liste des accès de l’espace Perso, et la fiche GitHub ouverte avec son identifiant, son mot de passe masqué et son code de double vérification. En bas à gauche, la synchronisation est à jour.">
           <aside class="app-side">
             <div class="app-brand">
               <img class="app-logo" src="assets/clave.svg" alt="">
               <span><b>Clave</b><small>Vos mots de passe</small></span>
+            </div>
+            <div class="app-shortcuts">
+              <span class="app-cat"><svg class="i"><use href="#i-star"/></svg>Favoris<em>3</em></span>
+              <span class="app-cat"><svg class="i"><use href="#i-tag"/></svg>Étiquettes</span>
             </div>
             <p class="app-label">Catégories</p>
             <span class="app-cat is-active"><svg class="i"><use href="#i-folder"/></svg>Perso<em>5</em></span>
@@ -114,6 +123,7 @@
             <div class="app-side-foot">
               <span class="app-side-link"><svg class="i"><use href="#i-plus"/></svg>Nouvelle catégorie</span>
               <hr>
+              <span class="app-sync"><svg class="i"><use href="#i-refresh"/></svg><span>Synchronisation<small>À jour · 14:35</small></span><svg class="i"><use href="#i-chevron-right"/></svg></span>
               <span class="app-side-link"><svg class="i"><use href="#i-settings"/></svg>Paramètres</span>
               <span class="app-side-link"><svg class="i"><use href="#i-lock"/></svg>Verrouiller</span>
             </div>
@@ -244,7 +254,7 @@
           </li>
 
           <li class="card card-otp" data-reveal style="--delay:.08s">
-            <p class="card-caption"><strong>Les codes de vérification, à portée de clic.</strong> Ils s’affichent à côté du mot de passe. Plus besoin de chercher votre téléphone.</p>
+            <p class="card-caption"><strong>Les codes de vérification, à portée de clic.</strong> Ils s’affichent dans la liste et se renouvellent tout seuls. Un clic suffit pour les copier.</p>
             <div class="card-visual" aria-hidden="true">
               <div class="otp">
                 <p class="otp-site"><span class="mini-avatar">GI</span>GitHub</p>
@@ -261,7 +271,7 @@
           </li>
 
           <li class="card card-bio is-forest" data-reveal style="--delay:.16s">
-            <p class="card-caption"><strong>Ouvert d’un geste.</strong> Windows Hello ou Touch&nbsp;ID ouvre le coffre, sans taper le mot de passe maître.</p>
+            <p class="card-caption"><strong>Ouvert d’un geste.</strong> Windows Hello, Touch&nbsp;ID ou le mot de passe du Mac ouvre le coffre, sans taper le mot de passe maître.</p>
             <div class="card-visual" aria-hidden="true">
               <div class="bio">
                 <span class="bio-ring">
@@ -308,16 +318,18 @@
           </li>
 
           <li class="card card-import" data-reveal style="--delay:.4s">
-            <p class="card-caption"><strong>Gardez vos mots de passe actuels.</strong> Importez-les depuis Chrome, Firefox, Bitwarden, KeePass, 1Password ou LastPass.</p>
+            <p class="card-caption"><strong>Gardez vos mots de passe actuels.</strong> Importez-les depuis Chrome, Edge, Firefox, Safari, Bitwarden, KeePass, 1Password ou LastPass.</p>
             <div class="card-visual" aria-hidden="true">
               <div class="import">
                 <ul class="import-sources">
                   <li style="--n:0">Chrome</li>
-                  <li style="--n:1">Firefox</li>
-                  <li style="--n:2">Bitwarden</li>
-                  <li style="--n:3">KeePass</li>
-                  <li style="--n:4">1Password</li>
-                  <li style="--n:5">LastPass</li>
+                  <li style="--n:1">Edge</li>
+                  <li style="--n:2">Firefox</li>
+                  <li style="--n:3">Safari</li>
+                  <li style="--n:4">Bitwarden</li>
+                  <li style="--n:5">KeePass</li>
+                  <li style="--n:6">1Password</li>
+                  <li style="--n:7">LastPass</li>
                 </ul>
                 <div class="import-progress">
                   <span class="import-bar"><span></span></span>
@@ -343,10 +355,11 @@
           <p class="section-lead" data-reveal style="--delay:.08s">Sur une page de connexion, l’extension Clave propose le bon compte. Un clic, et l’identifiant comme le mot de passe sont remplis.</p>
           <div class="facts" data-reveal style="--delay:.16s">
             <p><strong>Nouveau compte&#8239;?</strong> Clave propose de l’enregistrer.</p>
+            <p><strong>C’est bien vous&#8239;?</strong> Clave le vérifie avant de remplir, par empreinte, visage, code PIN ou mot de passe maître. La vérification reste valable cinq minutes.</p>
             <p><strong>Coffre verrouillé&#8239;?</strong> L’extension ne remplit rien.</p>
             <p><strong>Tout reste en local.</strong> L’extension ne parle qu’à l’application installée sur votre ordinateur.</p>
           </div>
-          <p class="fine" data-reveal style="--delay:.24s">Pour Chrome, Edge, Brave et Arc. Le remplissage dans les applications de bureau est en bêta.</p>
+          <p class="fine" data-reveal style="--delay:.24s">Pour Chrome et Edge, avec un guide d’installation dans l’application. Le remplissage dans les applications de bureau est en bêta.</p>
         </div>
 
         <figure class="browser" data-reveal role="img" aria-label="Une page de connexion : Clave propose le compte enregistré, puis remplit l’adresse e-mail et le mot de passe.">
@@ -379,6 +392,44 @@
       </div>
     </section>
 
+    <!-- Synchronisation facultative : un accès ajouté ici apparaît là-bas -->
+    <section class="sync" id="synchronisation">
+      <div class="container">
+        <header class="section-head is-centered">
+          <h2 class="section-title" data-reveal>Ajouté ici.<br><em>Déjà là&#8209;bas.</em></h2>
+          <p class="section-lead" data-reveal style="--delay:.08s">Avec un compte Clave, vos ordinateurs partagent le même coffre. Un accès ajouté sur votre PC arrive en quelques instants sur votre Mac, et inversement.</p>
+        </header>
+
+        <figure class="sync-stage" data-reveal role="img" aria-label="Deux ordinateurs associés : l’accès « Impôts », ajouté sur le PC, est chiffré, puis apparaît sur le Mac.">
+          <div class="sync-window is-source">
+            <p class="sync-bar"><img src="assets/clave.svg" alt="">Bureau<small>Windows</small></p>
+            <ul class="sync-list">
+              <li class="sync-new"><span class="mini-avatar">IM</span><span><strong>Impôts</strong><small>vous@exemple.fr</small></span><em class="sync-tag">Ajouté</em></li>
+              <li><span class="mini-avatar">GI</span><span><strong>GitHub</strong><small>dev@exemple.fr</small></span></li>
+              <li><span class="mini-avatar">DO</span><span><strong>Doctolib</strong><small>vous@exemple.fr</small></span></li>
+            </ul>
+            <p class="sync-status"><svg class="i"><use href="#i-refresh"/></svg><span>Synchronisation<small>À jour · 14:35</small></span></p>
+          </div>
+          <div class="sync-link"><i></i><span class="sync-lock"><svg class="i"><use href="#i-lock"/></svg></span><small>Chiffré</small></div>
+          <div class="sync-window is-target">
+            <p class="sync-bar"><img src="assets/clave.svg" alt="">Portable<small>macOS</small></p>
+            <ul class="sync-list">
+              <li class="sync-new"><span class="mini-avatar">IM</span><span><strong>Impôts</strong><small>vous@exemple.fr</small></span><em class="sync-tag">Reçu</em></li>
+              <li><span class="mini-avatar">GI</span><span><strong>GitHub</strong><small>dev@exemple.fr</small></span></li>
+              <li><span class="mini-avatar">DO</span><span><strong>Doctolib</strong><small>vous@exemple.fr</small></span></li>
+            </ul>
+            <p class="sync-status"><svg class="i"><use href="#i-refresh"/></svg><span>Synchronisation<small>À jour · 14:35</small></span></p>
+          </div>
+        </figure>
+
+        <div class="pillars">
+          <p data-reveal><strong>Chiffré avant l’envoi.</strong> Clave Cloud ne reçoit qu’une copie illisible du coffre. Votre mot de passe maître ne quitte pas vos ordinateurs.</p>
+          <p data-reveal style="--delay:.08s"><strong>Rien sans votre accord.</strong> Pour ajouter un ordinateur, saisissez le code à six chiffres de votre application d’authentification. Le premier peut rester éteint.</p>
+          <p data-reveal style="--delay:.16s"><strong>Toujours facultatif.</strong> Sans compte, le coffre reste sur votre ordinateur. Avec un compte, mettez la synchronisation en pause quand vous voulez.</p>
+        </div>
+      </div>
+    </section>
+
     <!-- Sécurité : toujours de nuit -->
     <section class="security" id="securite">
       <div class="container">
@@ -397,18 +448,19 @@
           <div class="vault-window">
             <div class="vault-bar">
               <span class="vault-dots"><i></i><i></i><i></i></span>
-              <span class="vault-name">passwords.json</span>
+              <span class="vault-name">passwords.json.v6.clave</span>
               <span class="vault-state"><svg class="i" aria-hidden="true"><use href="#i-lock"/></svg>Chiffré</span>
             </div>
 <pre class="vault-code" aria-label="Contenu du fichier : un en-tête lisible, puis le coffre chiffré, illisible."><code><span class="t-p">{</span>
-  <span class="t-k">"version"</span><span class="t-p">:</span> <span class="t-n">4</span><span class="t-p">,</span>
-  <span class="t-k">"encrypted"</span><span class="t-p">:</span> <span class="t-n">true</span><span class="t-p">,</span>
-  <span class="t-k">"format"</span><span class="t-p">:</span> <span class="t-s">"clave-vault"</span><span class="t-p">,</span>
-  <span class="t-k">"cipher"</span><span class="t-p">:</span> <span class="t-s">"AES-256-GCM"</span><span class="t-p">,</span>
+  <span class="t-k">"header"</span><span class="t-p">: {</span>
+    <span class="t-k">"format"</span><span class="t-p">:</span> <span class="t-s">"clave-vault"</span><span class="t-p">,</span>
+    <span class="t-k">"version"</span><span class="t-p">:</span> <span class="t-n">6</span><span class="t-p">,</span>
+    <span class="t-k">"cipher"</span><span class="t-p">:</span> <span class="t-s">"AES-256-GCM"</span><span class="t-p">, …</span>
+  <span class="t-p">},</span>
   <span class="t-k">"payload"</span><span class="t-p">:</span> <span class="t-s">"</span><span class="vault-payload"><span>ehVFiq5qZmP9YGLEs5/rYXRu245G7mmI/Ythl0NVTnnz9p5cpeqi0tZgnRvAY6AvbOcDJ1smPpjFdGZLGjnkOdi/hjS8qkK/dAjorNxeQ3l0XKbyrR2MAnVtr12P56uokg5WsiP84Uqihmh7YaNi+cQSg2FlyK4uE21vEduD6UdpeAYYRevkok+cXAeGAK5o4rbGJYjzehVFiq5qZmP9YGLEs5/rYXRu245G7mmI/Ythl0NVTnnz9p5cpeqi0tZgnRvAY6AvbOcDJ1smPpjFdGZLGjnkOdi/hjS8qkK/dAjorNxeQ3l0XKbyrR2MAnVtr12P56uokg5WsiP84Uqihmh7YaNi+cQSg2FlyK4uE21vEduD6UdpeAYYRevkok+cXAeGAK5o4rbGJYjz</span></span><span class="t-s">"</span>
 <span class="t-p">}</span></code></pre>
           </div>
-          <figcaption>Le fichier du coffre, tel qu’il est enregistré sur votre disque. Sans le mot de passe maître, c’est tout ce qu’on peut en lire.</figcaption>
+          <figcaption>Le fichier du coffre, tel qu’il est enregistré sur votre disque, en-tête abrégé. Sans le mot de passe maître, c’est tout ce qu’on peut en lire.</figcaption>
         </figure>
 
         <h3 class="specs-title" data-reveal>Sous le capot.</h3>
@@ -436,6 +488,18 @@
           <div data-reveal style="--delay:.12s">
             <dt>Mises à jour</dt>
             <dd>Signées, puis vérifiées avant l’installation.</dd>
+          </div>
+          <div data-reveal>
+            <dt>Synchronisation</dt>
+            <dd>Coffre chiffré en AES&#8209;256&#8209;GCM sur l’ordinateur, avant tout envoi.</dd>
+          </div>
+          <div data-reveal style="--delay:.06s">
+            <dt>Ordinateurs associés</dt>
+            <dd>Chacun signe ses échanges en ECDSA P&#8209;256. Les clés sont transmises avec ML&#8209;KEM&#8209;768.</dd>
+          </div>
+          <div data-reveal style="--delay:.12s">
+            <dt>Extension de navigateur</dt>
+            <dd>Authentifiée par HMAC&#8209;SHA&#8209;256. Les comptes échangés sont chiffrés, même en local.</dd>
           </div>
         </dl>
       </div>
@@ -504,6 +568,23 @@
       </div>
     </section>
 
+    <!-- Nouveautés : l’essentiel des dernières versions -->
+    <section class="news" id="nouveautes">
+      <div class="container">
+        <h2 class="section-title" data-reveal>Clave avance.<br><em>Voici l’essentiel.</em></h2>
+        <p class="section-lead" data-reveal style="--delay:.08s">Avec la synchronisation, les versions&nbsp;0.4 changent aussi le quotidien.</p>
+        <div class="pillars">
+          <p data-reveal><strong>Un premier lancement guidé.</strong> Le coffre, le kit de secours, le déverrouillage et les protections se règlent étape par étape. Vous pouvez reprendre plus tard.</p>
+          <p data-reveal style="--delay:.08s"><strong>L’extension, installée pas à pas.</strong> Clave prépare le dossier à ajouter au navigateur, puis confirme la connexion.</p>
+          <p data-reveal style="--delay:.16s"><strong>Des mises à jour annoncées.</strong> Installez-les tout de suite ou plus tard. Au retour, Clave résume les nouveautés, même celles des versions sautées.</p>
+          <p data-reveal><strong>Des accès mieux rangés.</strong> Les favoris et les étiquettes ont leur place dans la barre latérale. Une étiquette se renomme ou se fusionne en une seule fois.</p>
+          <p data-reveal style="--delay:.08s"><strong>Clair, sombre ou automatique.</strong> En mode automatique, l’affichage est clair le jour et sombre de 19&nbsp;h à 7&nbsp;h.</p>
+          <p data-reveal style="--delay:.16s"><strong>Une protection renforcée.</strong> La clé du coffre est désormais protégée par Argon2id, conçu pour ralentir les essais de mots de passe en série.</p>
+        </div>
+        <p class="news-more" data-reveal><a class="link-more" href="https://github.com/Sch0606/app-mdp/releases">Lire toutes les notes de version</a></p>
+      </div>
+    </section>
+
     <!-- Questions : les objections, une par une -->
     <section class="faq" id="faq">
       <div class="container">
@@ -514,24 +595,36 @@
             <p>Oui, entièrement. Il n’y a ni abonnement, ni version payante, ni publicité. Clave est un projet étudiant dont le code source est public.</p>
           </details>
           <details>
+            <summary>Faut-il créer un compte&#8239;?</summary>
+            <p>Non. Sans compte, Clave fonctionne entièrement sur votre ordinateur. Le compte Clave sert uniquement à synchroniser plusieurs ordinateurs. Il a son propre mot de passe, distinct du mot de passe maître.</p>
+          </details>
+          <details>
+            <summary>Comment retrouver mon coffre sur un deuxième ordinateur&#8239;?</summary>
+            <p>Synchronisez d’abord le premier ordinateur avec votre compte Clave. Sur le deuxième, connectez-vous au même compte et ouvrez votre coffre. Saisissez ensuite un code de votre application d’authentification, puis le mot de passe maître du premier coffre si Clave le demande. Si les deux coffres contiennent des accès, Clave les réunit.</p>
+          </details>
+          <details>
+            <summary>Où gérer les ordinateurs associés à mon coffre&#8239;?</summary>
+            <p>À partir de Clave 0.4.7, ouvrez <strong>Mon profil › Compte › Gérer mon compte</strong> dans l’application. Dans le <a href="https://portail.clave.fr/" rel="noreferrer">portail Clave</a>, choisissez <strong>Appareils</strong>. Un administrateur peut y modifier les rôles ou retirer un ordinateur. Pour votre sécurité, le portail s’ouvre depuis l’application et ne demande jamais votre mot de passe maître.</p>
+          </details>
+          <details>
             <summary>Et si j’oublie mon mot de passe maître&#8239;?</summary>
             <p>Le kit de secours, imprimé à la création du coffre, permet d’en choisir un nouveau. Sans lui, personne ne peut rouvrir le coffre, pas même nous.</p>
           </details>
           <details>
             <summary>Et si mon ordinateur tombe en panne&#8239;?</summary>
-            <p>Faites une sauvegarde depuis les paramètres, sur une clé USB ou un autre disque. Elle est protégée par un mot de passe et se restaure sur tout ordinateur équipé de Clave.</p>
+            <p>Faites une sauvegarde depuis les paramètres, sur une clé USB ou un autre disque. Elle est protégée par un mot de passe et se restaure sur tout ordinateur équipé de Clave. La synchronisation ne la remplace pas&nbsp;: elle transmet aussi les suppressions.</p>
           </details>
           <details>
             <summary>Mes mots de passe passent-ils par Internet&#8239;?</summary>
-            <p>Votre mot de passe maître reste sur cet ordinateur. Si vous activez Clave Cloud, seule une copie chiffrée du coffre est envoyée. La recherche de fuites n’envoie que 5 caractères d’une empreinte, jamais le mot de passe, et un accès partagé est chiffré avant l’envoi.</p>
+            <p>Votre mot de passe maître, jamais. Si vous activez Clave Cloud, seule une copie chiffrée du coffre est envoyée. La recherche de fuites n’envoie que 5 caractères d’une empreinte, jamais le mot de passe, et un accès partagé est chiffré avant l’envoi.</p>
           </details>
           <details>
             <summary>Comment passer de mon navigateur à Clave&#8239;?</summary>
-            <p>Exportez vos mots de passe depuis Chrome, Edge ou Firefox, puis importez le fichier dans Clave. Supprimez ensuite le fichier exporté&nbsp;: il n’est pas chiffré.</p>
+            <p>Exportez vos mots de passe depuis Chrome, Edge, Firefox ou Safari, puis importez le fichier dans Clave. Supprimez ensuite le fichier exporté&nbsp;: il n’est pas chiffré.</p>
           </details>
           <details>
             <summary>Quels navigateurs sont compatibles&#8239;?</summary>
-            <p>Chrome, Edge, Brave et Arc, avec l’extension Clave. Sans extension, un clic dans Clave copie l’identifiant ou le mot de passe.</p>
+            <p>Chrome et Edge, avec l’extension Clave. L’application vous guide pour l’installer. Sans extension, un clic dans Clave copie l’identifiant ou le mot de passe.</p>
           </details>
         </div>
       </div>
@@ -547,13 +640,13 @@
       <div class="container">
         <img class="download-icon" src="assets/clave.svg" width="112" height="112" alt="" data-reveal>
         <h2 class="section-title" data-reveal style="--delay:.06s">Vos mots de passe<br>restent <em>chez vous.</em></h2>
-        <p class="section-lead" data-reveal style="--delay:.12s">Gratuit, sans abonnement et sans compte à créer.</p>
+        <p class="section-lead" data-reveal style="--delay:.12s">Gratuit, sans abonnement et sans compte obligatoire.</p>
         <div class="download-actions" data-reveal style="--delay:.18s">
-          <a class="button" data-os="windows" href="https://github.com/Sch0606/app-mdp/releases/download/v0.4.6/Clave_0.4.6_x64-setup.exe">Télécharger pour Windows</a>
-          <a class="button is-secondary" data-os="mac" href="https://github.com/Sch0606/app-mdp/releases/download/v0.4.6/Clave_0.4.6_universal.dmg">Télécharger pour macOS</a>
+          <a class="button" data-os="windows" href="https://github.com/Sch0606/app-mdp/releases/download/v0.4.7/Clave_0.4.7_x64-setup.exe">Télécharger pour Windows</a>
+          <a class="button is-secondary" data-os="mac" href="https://github.com/Sch0606/app-mdp/releases/download/v0.4.7/Clave_0.4.7_universal.dmg">Télécharger pour macOS</a>
         </div>
         <p class="download-req" data-reveal style="--delay:.24s">Windows 10 et 11, 64 bits · macOS 10.15 ou ultérieur, Apple Silicon et Intel</p>
-        <p class="download-fine"><span data-version>Version 0.4.6</span><a class="link-more" id="changelog-link" href="https://github.com/Sch0606/app-mdp/releases/tag/v0.4.6">Nouveautés</a><a class="link-more" href="https://github.com/Sch0606/app-mdp/releases">Toutes les versions</a></p>
+        <p class="download-fine"><span data-version>Version 0.4.7</span><a class="link-more" id="changelog-link" href="https://github.com/Sch0606/app-mdp/releases/tag/v0.4.7">Nouveautés</a><a class="link-more" href="https://github.com/Sch0606/app-mdp/releases">Toutes les versions</a></p>
       </div>
     </section>
   </main>
@@ -568,10 +661,10 @@
           <a href="https://github.com/Sch0606/app-mdp/issues">Signaler un problème</a>
         </nav>
       </div>
-      <p class="footer-legal">Windows et Windows Hello sont des marques de Microsoft Corporation. macOS, Mac et Touch&nbsp;ID sont des marques d’Apple Inc. Chrome est une marque de Google LLC. Les autres noms cités appartiennent à leurs propriétaires respectifs. Clave est un projet étudiant (SAE) au code source ouvert.</p>
+      <p class="footer-legal">Windows et Windows Hello sont des marques de Microsoft Corporation. macOS, Mac, Safari et Touch&nbsp;ID sont des marques d’Apple Inc. Chrome est une marque de Google LLC. Les autres noms cités appartiennent à leurs propriétaires respectifs. Clave est un projet étudiant (SAE) au code source ouvert.</p>
     </div>
   </footer>
 
-  <script src="script.js?v=7" defer></script>
+  <script src="script.js?v=8" defer></script>
 </body>
 </html>

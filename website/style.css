@@ -291,16 +291,18 @@ kbd { font: inherit; }
    s’en détache en douceur.
    ========================================================================== */
 
-.highlights, .autofill, .security, .extras, .faq { position: relative; isolation: isolate; }
+.highlights, .autofill, .sync, .security, .extras, .news, .faq { position: relative; isolation: isolate; }
 
 .highlights::before,
 .autofill::before,
+.sync::before,
 .security::before,
 .extras::before,
+.news::before,
 .faq::before {
   content: "";
   position: absolute;
-  inset: 0 0 auto;
+  inset: -1px 0 auto; /* recouvre le filet dû aux hauteurs fractionnaires */
   z-index: -1;
   height: var(--fade);
   background: var(--fade-from);
@@ -311,9 +313,11 @@ kbd { font: inherit; }
 
 .highlights { --fade-from: var(--page); }
 .autofill { --fade-from: var(--page-alt); }
-.security { --fade-from: var(--page); }
+.sync { --fade-from: var(--page); }
+.security { --fade-from: var(--page-alt); }
 .extras { --fade-from: var(--nuit); }
-.faq { --fade-from: var(--page-alt); }
+.news { --fade-from: var(--page-alt); }
+.faq { --fade-from: var(--page); }
 
 /* Les deux sections à halos se fondent aussi, par le bas, dans la suivante */
 .hero::after,
@@ -725,6 +729,24 @@ kbd { font: inherit; }
 .app-cat em { margin-left: auto; font-size: .9em; font-style: normal; color: var(--a-text-3); }
 .app-cat.is-active { background: var(--a-surface-2); color: var(--a-text); font-weight: 600; }
 .app-cat.is-active .i { color: var(--a-accent-text); }
+
+.app-shortcuts { display: grid; gap: .2em; margin-bottom: 1.2em; }
+
+.app-sync {
+  display: flex;
+  align-items: center;
+  gap: .6em;
+  padding: .5em .65em;
+  border-radius: .65em;
+  font-size: .9em;
+  font-weight: 500;
+  color: var(--a-text);
+  background: var(--a-surface-2);
+}
+.app-sync > span { flex: 1; min-width: 0; }
+.app-sync small { display: block; font-size: .8em; font-weight: 400; color: var(--a-text-2); }
+.app-sync .i:first-child { color: var(--a-accent-text); }
+.app-sync .i:last-child { width: .8em; height: .8em; color: var(--a-text-3); }
 
 .app-side-foot { display: grid; gap: .15em; margin-top: auto; }
 .app-side-foot hr { width: 100%; height: 1px; margin: .45em 0; border: 0; background: var(--a-border); }
@@ -1717,6 +1739,108 @@ kbd { font: inherit; }
 }
 
 /* ==========================================================================
+   Synchronisation : un accès part d’un ordinateur, chiffré, et arrive sur l’autre
+   ========================================================================== */
+
+.sync { padding-block: var(--section-y); background: var(--bg-alt); }
+
+.sync-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(90px, .42fr) minmax(0, 1fr);
+  align-items: center;
+  margin-top: clamp(52px, 6vw, 80px);
+}
+
+.sync-window {
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--line), var(--float-shadow);
+  overflow: hidden;
+}
+.sync-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 52px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: 15px;
+  font-weight: 600;
+}
+.sync-bar img { width: 20px; height: 20px; }
+.sync-bar small { margin-left: auto; font-size: 13px; font-weight: 400; color: var(--text-3); }
+
+.sync-list { padding: 8px 18px; }
+.sync-list li { display: flex; align-items: center; gap: 12px; height: 62px; }
+.sync-list li + li { border-top: 1px solid var(--line); }
+.sync-list strong { display: block; font-size: 15px; font-weight: 600; line-height: 1.3; }
+.sync-list small { display: block; font-size: 13px; color: var(--text-2); }
+.sync-tag {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 600;
+  color: var(--link);
+  background: var(--accent-soft);
+}
+
+.sync-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  background: var(--surface-2);
+}
+.sync-status .i { width: 18px; height: 18px; color: var(--link); }
+.sync-status small { display: block; font-size: 12.5px; font-weight: 400; color: var(--text-2); }
+
+/* Le trajet, avec le cadenas au milieu */
+.sync-link { position: relative; display: grid; place-items: center; height: 100%; }
+.sync-link i {
+  position: absolute;
+  top: calc(50% - 1px);
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--menthe));
+  opacity: .5;
+}
+.sync-lock {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  font-size: 20px;
+  color: #ffffff;
+  background: var(--accent);
+  box-shadow: 0 0 0 7px var(--bg-alt);
+}
+.sync-link small {
+  position: absolute;
+  top: calc(50% + 36px);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sync-stage.is-in .is-source .sync-new { animation: pop-in .7s var(--ease) .5s both; }
+  .sync-stage.is-in .sync-lock { animation: sync-travel 1.3s var(--ease) 1.2s both; }
+  .sync-stage.is-in .is-target .sync-new { animation: pop-in .7s var(--ease) 2.2s both; }
+  .sync-stage.is-in .sync-status .i { animation: sync-turn 1.4s var(--ease) 1.1s both; }
+}
+@keyframes sync-travel { from { opacity: 0; transform: translateX(-70%) scale(.7); } }
+@keyframes sync-turn { from { rotate: -360deg; } }
+
+/* ==========================================================================
    Sécurité : toujours de nuit, quel que soit le thème
    ========================================================================== */
 
@@ -2023,6 +2147,14 @@ kbd { font: inherit; }
 .shortcut .key.is-wide { --w: 132px; }
 
 /* ==========================================================================
+   Nouveautés : les mêmes colonnes que la section Sécurité
+   ========================================================================== */
+
+.news { padding-block: var(--section-y) 0; }
+.news .pillars { margin-top: clamp(44px, 5vw, 64px); }
+.news-more { margin-top: 44px; }
+
+/* ==========================================================================
    Questions
    ========================================================================== */
 
@@ -2178,16 +2310,20 @@ kbd { font: inherit; }
 }
 
 @media (max-width: 900px) {
+  .nav-inner { gap: 12px; }
+  .nav-links { display: none; }
+  .nav-toggle { display: grid; }
   .autofill-grid { grid-template-columns: minmax(0, 1fr); }
   .pillars { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .pillars p { padding-block: 22px; }
+  .sync-stage { grid-template-columns: minmax(0, 1fr); width: min(100%, 420px); margin-inline: auto; }
+  .sync-link { height: 116px; }
+  .sync-link i { inset: 0 auto; width: 2px; height: auto; background: linear-gradient(180deg, var(--accent), var(--menthe)); }
+  .sync-link small { top: calc(50% - .75em); left: calc(50% + 40px); }
 }
 
 @media (max-width: 734px) {
   :root { --gutter: 20px; --nav-h: 52px; }
-  .nav-inner { gap: 12px; }
-  .nav-links { display: none; }
-  .nav-toggle { display: grid; }
   .brand { font-size: 19px; }
   .k1 { --s: 76px; --y: 22px; }
   .k3 { --s: 66px; --x: calc(50vw - 44px); --y: 46px; }

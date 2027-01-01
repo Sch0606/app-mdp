@@ -89,7 +89,7 @@ if (menu && "hidePopover" in menu) {
     if (menu.matches(":popover-open")) menu.hidePopover();
   };
   menu.querySelectorAll("a").forEach((link) => link.addEventListener("click", close));
-  window.matchMedia("(min-width: 735px)").addEventListener("change", (event) => {
+  window.matchMedia("(min-width: 901px)").addEventListener("change", (event) => {
     if (event.matches) close();
   });
 }
