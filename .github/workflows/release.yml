@@ -31,10 +31,13 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --prerelease
 
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   build:
-    needs: hold
+    needs: [hold, checks]
     # « hold » est ignoré lors d’un lancement manuel.
-    if: ${{ !cancelled() && !failure() }}
+    if: ${{ !cancelled() && !failure() && needs.checks.result == 'success' }}
     permissions:
       contents: write
     name: Build ${{ matrix.name }}
@@ -61,6 +64,12 @@ jobs:
           node-version: 22
           # pnpm n’est installé qu’ensuite par corepack : pas de cache automatique ici.
           package-manager-cache: false
+      - name: Vérifier la présence de la clé publique Turnstile
+        if: vars.CLAVE_TURNSTILE_SITE_KEY == ''
+        shell: bash
+        run: |
+          echo "::error::CLAVE_TURNSTILE_SITE_KEY manque. La connexion à Clave Cloud serait impossible avec le CAPTCHA actif."
+          exit 1
       - name: Check release tag matches app version
         if: github.event_name == 'release'
         shell: bash
@@ -83,6 +92,59 @@ jobs:
       - if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - run: pnpm run check
+      - name: Indiquer l’absence de signature des installateurs
+        if: vars.CLAVE_SIGN_INSTALLERS != '1'
+        shell: bash
+        run: echo "::warning::Signature système désactivée. Les mises à jour restent signées par Clave."
+      - name: Installer le certificat de signature Windows
+        if: runner.os == 'Windows' && vars.CLAVE_SIGN_INSTALLERS == '1'
+        id: windows-signing
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (!$env:WINDOWS_CERTIFICATE -or !$env:WINDOWS_CERTIFICATE_PASSWORD) {
+            throw 'Certificat Windows ou mot de passe manquant.'
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP (New-Guid).ToString()
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+            $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+            $certs = @(Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $password |
+              Where-Object { $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) })
+            if ($certs.Count -ne 1) { throw 'Certificat de signature Windows invalide.' }
+            $thumbprint = $certs[0].Thumbprint
+            "thumbprint=$thumbprint" >> $env:GITHUB_OUTPUT
+            @{ bundle = @{ windows = @{
+              certificateThumbprint = $thumbprint
+              digestAlgorithm = 'sha256'
+              timestampUrl = 'http://timestamp.digicert.com'
+            } } } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM src-tauri/signing.json
+            'args=--config src-tauri/signing.json' >> $env:GITHUB_OUTPUT
+          } finally {
+            if (Test-Path -LiteralPath $pfx) { Remove-Item -LiteralPath $pfx -Force }
+          }
+      - name: Préparer la signature et la notarisation Apple
+        if: runner.os == 'macOS' && vars.CLAVE_SIGN_INSTALLERS == '1'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            value=${!name}
+            if [[ -z "$value" || "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+              echo "::error::Secret Apple absent ou mal formé ($name)."
+              exit 1
+            fi
+            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
+          done
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         # La clé de signature des mises à jour n’est exposée qu’à l’étape qui signe ;
         # les actions sont épinglées par commit pour qu’un tag déplacé ne puisse pas la lire.
@@ -91,6 +153,9 @@ jobs:
           # Les nouveautés restent consultables après le redémarrage, même hors ligne.
           VITE_CLAVE_RELEASE_NOTES: ${{ github.event.release.body || inputs.notes }}
           CLAVE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.CLAVE_SUPABASE_PUBLISHABLE_KEY }}
+          CLAVE_TURNSTILE_SITE_KEY: ${{ vars.CLAVE_TURNSTILE_SITE_KEY }}
+          CLAVE_CLOUD_RECOVERY_OTP: "1"
+          CLAVE_PORTAIL_PUBLIC: "1"
           CLAVE_REQUIRE_CLOUD: "1"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -101,9 +166,31 @@ jobs:
           releaseBody: ${{ github.event.release.body || inputs.notes }}
           releaseDraft: false
           prerelease: true
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} ${{ steps.windows-signing.outputs.args }}
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
+      - name: Vérifier la signature Windows
+        if: runner.os == 'Windows' && vars.CLAVE_SIGN_INSTALLERS == '1'
+        shell: pwsh
+        env:
+          EXPECTED: ${{ steps.windows-signing.outputs.thumbprint }}
+        run: |
+          $files = @(Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter '*.exe' -File)
+          if (!$files.Count) { throw 'Installateur NSIS introuvable.' }
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $env:EXPECTED) {
+              throw "Signature de l’installateur invalide."
+            }
+          }
+      - name: Vérifier la signature et la notarisation macOS
+        if: runner.os == 'macOS' && vars.CLAVE_SIGN_INSTALLERS == '1'
+        run: |
+          set -euo pipefail
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/Clave.app
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          spctl --assess --type execute "$app"
 
   verify-updater:
     name: Verify updater manifest and release
