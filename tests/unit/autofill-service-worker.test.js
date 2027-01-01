@@ -1,3 +1,5 @@
+import 'fake-indexeddb/auto'
+import { loadPairing } from '../../browser-extension/pairing.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto'
@@ -7,7 +9,7 @@ const session = { 'clavePending:42': { password: 'ancienne-proposition' } }
 let onRemoved
 const restricted = []
 let listener
-let pairingToken = 'paired-token'
+let pairingToken = 'T'.repeat(48)
 let status = { enabled: true, unlocked: true, session: 'session' }
 let apiAction = 'save'
 
@@ -17,6 +19,7 @@ globalThis.chrome = {
     local: {
       async setAccessLevel({ accessLevel }) { restricted.push(accessLevel) },
       async get() { return { pairingToken } },
+      async remove(key) { if (key === 'pairingToken') pairingToken = '' },
     },
     session: {
       async setAccessLevel() {},
@@ -38,7 +41,17 @@ let apiFailure = null
 // Réponses successives de Clave à la vérification d’identité.
 let identity = []
 const apiCalls = []
-const TOKEN = 'paired-token'
+const TOKEN = 'T'.repeat(48)
+
+test('le code historique est retiré après migration vers deux clés non exportables', async () => {
+  await loadPairing()
+  assert.equal(pairingToken, '')
+  const { signing, channel } = await loadPairing()
+  for (const key of [signing, channel]) {
+    assert.equal(key.extractable, false)
+    await assert.rejects(crypto.subtle.exportKey('raw', key))
+  }
+})
 
 async function hmac(message, secret = TOKEN) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
@@ -335,6 +348,11 @@ test('la confirmation est liée à la proposition affichée et ne sert qu’une 
 })
 
 test('aucune proposition sans appairage, après verrouillage, changement de session ou désactivation', async () => {
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase('clave-pairing')
+    request.onsuccess = resolve
+    request.onerror = reject
+  })
   pairingToken = ''
   assert.equal((await stage('A')).ok, false)
   pairingToken = TOKEN

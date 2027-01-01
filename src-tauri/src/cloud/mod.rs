@@ -1,6 +1,7 @@
 //! Session Auth indépendante du magasin local. Identité d’installation distincte.
 mod config;
 pub(crate) mod devices;
+pub(crate) mod extension;
 mod mfa;
 mod realtime;
 pub(crate) use realtime::Control;

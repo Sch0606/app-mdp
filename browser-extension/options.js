@@ -1,3 +1,5 @@
+import { savePairing } from './pairing.js'
+
 const tokenInput = document.querySelector('#token')
 const status = document.querySelector('#status')
 
@@ -13,7 +15,13 @@ document.querySelector('#save').addEventListener('click', async () => {
     return
   }
   tokenInput.value = ''
-  await chrome.storage.local.set({ pairingToken })
+  try {
+    await savePairing(pairingToken)
+  } catch {
+    status.className = 'error'
+    status.textContent = 'Impossible d’enregistrer l’appairage dans ce navigateur.'
+    return
+  }
   const response = await chrome.runtime.sendMessage({ type: 'status' })
   status.className = response?.ok ? 'success' : 'error'
   status.textContent = response?.ok ? 'Extension connectée à Clave.' : (response?.error?.message || 'Connexion impossible.')

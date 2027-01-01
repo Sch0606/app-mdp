@@ -1,10 +1,11 @@
 import { buildCredentialCandidate, buildPendingCandidateModel, isCandidateFresh } from './autofill-core.js'
 
+import { loadPairing } from './pairing.js'
 import { openResponse, sealRequest } from './channel.js'
 
 const API_BASE = 'http://127.0.0.1:32191/v2'
 // À changer avec « version » dans manifest.json, à chaque modification de l’extension.
-const CODE_VERSION = '0.6.3'
+const CODE_VERSION = '0.6.4'
 const PENDING_PREFIX = 'clavePending:'
 const USERNAME_PREFIX = 'claveUsername:'
 
@@ -45,7 +46,9 @@ function toHex(bytes) {
 }
 
 export async function hmacHex(secret, message) {
-  const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const key = typeof secret === 'string'
+    ? await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+    : secret
   return toHex(new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(message))))
 }
 
@@ -82,22 +85,24 @@ async function post(route, body, headers = {}) {
 // port de Clave ne reçoit ni le jeton, ni aucun identifiant. Chaque requête est
 // ensuite signée avec un défi à usage unique fourni par Clave.
 async function callApi(route, payload = {}) {
-  const { pairingToken = '' } = await chrome.storage.local.get('pairingToken')
-  if (!pairingToken) throw { code: 'not_paired', message: 'Appairez d’abord l’extension avec Clave.' }
+  const pairing = await loadPairing().catch(() => {
+    throw { code: 'storage', message: 'Stockage sécurisé indisponible.' }
+  })
+  if (!pairing) throw { code: 'not_paired', message: 'Appairez d’abord l’extension avec Clave.' }
 
   const clientNonce = toHex(crypto.getRandomValues(new Uint8Array(24)))
   const hello = await post('hello', JSON.stringify({ clientNonce }))
   const serverNonce = typeof hello.serverNonce === 'string' ? hello.serverNonce : ''
-  const expected = await hmacHex(pairingToken, `clave-server-v2|${clientNonce}|${serverNonce}`)
+  const expected = await hmacHex(pairing.signing, `clave-server-v2|${clientNonce}|${serverNonce}`)
   if (!/^[a-zA-Z0-9]{48}$/.test(serverNonce) || !constantTimeEqual(expected, hello.proof)) {
     throw { code: 'untrusted_server', message: 'Le service local ne prouve pas être Clave. Vérifiez l’appairage.' }
   }
 
   const path = `/v2/${route}`
-  const body = await sealRequest(pairingToken, serverNonce, path, payload)
-  const signature = await hmacHex(pairingToken, `clave-client-v2|${serverNonce}|${path}|${body}`)
+  const body = await sealRequest(pairing.channel, serverNonce, path, payload)
+  const signature = await hmacHex(pairing.signing, `clave-client-v2|${serverNonce}|${path}|${body}`)
   const envelope = await post(route, body, { 'X-Clave-Nonce': serverNonce, 'X-Clave-Auth': signature })
-  return openResponse(pairingToken, serverNonce, path, envelope)
+  return openResponse(pairing.channel, serverNonce, path, envelope)
 }
 
 const VERIFICATION_POLL_MS = 700
@@ -189,7 +194,7 @@ function revokeAll() {
 }
 
 chrome.storage.onChanged?.addListener((changes, area) => {
-  if (area === 'local' && changes.pairingToken) revokeAll()
+  if (area === 'local' && changes.pairingRevision) revokeAll()
 })
 
 async function verifiedSession() {

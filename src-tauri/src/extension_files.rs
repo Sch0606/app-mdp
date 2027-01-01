@@ -16,6 +16,7 @@ const FILES: &[(&str, &[u8])] = files![
     "content-script.js",
     "options.html",
     "options.js",
+    "pairing.js",
     "service-worker.js",
     "icons/16x16.png",
     "icons/32x32.png",

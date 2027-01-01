@@ -21,6 +21,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use url::Url;
 
+use crate::cloud::extension as pairing_keys;
 use crate::store::{CategoryMap, PasswordStore};
 
 pub const AUTOFILL_PORT: u16 = 32191;
@@ -124,11 +125,14 @@ pub struct AutofillStatus {
     pub desktop_platform: &'static str,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AutofillConfig {
     enabled: bool,
+    #[serde(default, skip_serializing)]
     token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pairing_slot: Option<String>,
     #[serde(default)]
     generation: Option<String>,
     #[serde(default)]
@@ -703,19 +707,35 @@ pub fn save_candidate(
 
 impl AutofillRuntime {
     pub fn new(config_path: PathBuf, store: Arc<Mutex<PasswordStore>>) -> Self {
-        let config = crate::store::read_bounded(&config_path, 16 * 1024)
+        let mut config = crate::store::read_bounded(&config_path, 16 * 1024)
             .ok()
             .map(zeroize::Zeroizing::new)
             .and_then(|content| serde_json::from_str::<AutofillConfig>(&content).ok())
-            .filter(|config| {
-                config.token.len() == 48 && config.token.bytes().all(|b| b.is_ascii_alphanumeric())
-            })
             .unwrap_or_else(|| AutofillConfig {
                 enabled: false,
                 token: fresh_token(),
+                pairing_slot: None,
                 generation: None,
                 desktop_enabled: false,
             });
+        let mut persist = true;
+        if let Some(slot) = &config.pairing_slot {
+            zeroize::Zeroize::zeroize(&mut config.token);
+            match pairing_keys::read(slot) {
+                Ok(token) => config.token = token.to_string(),
+                Err(()) => {
+                    // Un trousseau verrouillé pourra être relu au prochain démarrage.
+                    persist = false;
+                    config.enabled = false;
+                    config.pairing_slot = None;
+                }
+            }
+        }
+        if config.token.len() != 48 || !config.token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            zeroize::Zeroize::zeroize(&mut config.token);
+            config.token = fresh_token();
+            config.enabled = false;
+        }
         let runtime = Self {
             config_path,
             config: Arc::new(Mutex::new(config)),
@@ -725,7 +745,10 @@ impl AutofillRuntime {
             nonces: Arc::new(Mutex::new(HashMap::new())),
             verification: Default::default(),
         };
-        let _ = runtime.persist();
+        if persist && runtime.persist().is_err() {
+            // Pas d’appairage à partir du fichier historique en cas d’échec de la migration.
+            runtime.config.lock().unwrap().enabled = false;
+        }
         runtime
     }
 
@@ -778,7 +801,7 @@ impl AutofillRuntime {
             zeroize::Zeroize::zeroize(&mut next.token);
             next.token = fresh_token();
             next.generation = generation;
-            self.write_config(&next)?;
+            self.write_config(&mut next)?;
             *config = next;
             self.connected.store(false, Ordering::Relaxed);
             self.nonces
@@ -846,7 +869,7 @@ impl AutofillRuntime {
             next.desktop_enabled = enabled;
             let store = self.store.lock().map_err(|_| "Coffre indisponible.")?;
             check(&store)?;
-            self.write_config(&next)?;
+            self.write_config(&mut next)?;
             *config = next;
         }
         if enabled {
@@ -921,7 +944,7 @@ impl AutofillRuntime {
             change(&mut next);
             let mut store = self.store.lock().map_err(|_| "Coffre indisponible.")?;
             check(&store)?;
-            self.write_config(&next)?;
+            self.write_config(&mut next)?;
             store.revoke_autofill();
             if !next.enabled || next.token != config.token {
                 self.connected.store(false, Ordering::Relaxed);
@@ -1007,20 +1030,39 @@ impl AutofillRuntime {
     }
 
     fn persist(&self) -> Result<(), String> {
-        let config = self
-            .config
-            .lock()
+        let mut config = self.config.lock()
             .map_err(|_| "Configuration de remplissage indisponible.".to_string())?;
-        self.write_config(&config)
+        self.write_config(&mut config)
     }
 
-    fn write_config(&self, config: &AutofillConfig) -> Result<(), String> {
-        let content = zeroize::Zeroizing::new(
-            serde_json::to_vec_pretty(config)
-                .map_err(|_| "Configuration de remplissage invalide.".to_string())?,
-        );
-        crate::store::write_private_file(&self.config_path, &content)
-            .map_err(|_| "Impossible d’enregistrer le réglage de remplissage.".to_string())
+    fn write_config(&self, config: &mut AutofillConfig) -> Result<(), String> {
+        let previous = config.pairing_slot.clone();
+        let next = if !config.enabled {
+            None
+        } else if previous.as_deref() == Some(pairing_keys::reference(&config.token).as_str()) {
+            previous.clone()
+        } else {
+            Some(pairing_keys::save(&config.token)
+                .map_err(|_| "Impossible d’enregistrer le code dans le trousseau du système.".to_string())?)
+        };
+        config.pairing_slot = next.clone();
+        let content = serde_json::to_vec_pretty(config)
+            .map_err(|_| "Configuration de remplissage invalide.".to_string())?;
+        if crate::store::write_private_file(&self.config_path, &content).is_err() {
+            if previous != next {
+                if let Some(id) = &next {
+                    pairing_keys::remove(id);
+                }
+            }
+            config.pairing_slot = previous;
+            return Err("Impossible d’enregistrer le réglage de remplissage.".to_string());
+        }
+        if previous != next {
+            if let Some(id) = previous {
+                pairing_keys::remove(&id);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1969,6 +2011,28 @@ mod handshake_tests {
     }
 
     #[test]
+    fn pairing_migrates_without_plaintext_and_requires_the_keychain_after_restart() {
+        let (_dir, runtime) = runtime();
+        let token = super::fresh_token();
+        let legacy = serde_json::json!({ "enabled": true, "token": token });
+        let path = &runtime.config_path;
+        std::fs::write(path, legacy.to_string()).unwrap();
+        let reopen = || AutofillRuntime::new(path.clone(), runtime.store.clone());
+        let migrated = reopen();
+        let saved = std::fs::read_to_string(path).unwrap();
+        assert!(!saved.contains(&token) && !saved.contains("\"token\""));
+        assert!(saved.contains("pairingSlot"));
+        assert!(reopen().config.lock().unwrap().token == token);
+        migrated.rotate_token().unwrap();
+        assert!(super::pairing_keys::read(&super::pairing_keys::reference(&token)).is_err());
+        let current = std::fs::read_to_string(path).unwrap();
+        let slot = migrated.config.lock().unwrap().pairing_slot.clone().unwrap();
+        super::pairing_keys::remove(&slot);
+        assert!(!reopen().config.lock().unwrap().enabled);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), current);
+    }
+
+    #[test]
     fn desktop_autofill_stays_off_when_the_setting_cannot_be_saved() {
         let (_dir, mut runtime) = runtime();
         runtime.config_path = runtime.config_path.join("impossible.json");
@@ -2034,7 +2098,7 @@ mod handshake_tests {
             .store
             .lock()
             .unwrap()
-            .setup_master_password("test-session".into())
+            .setup_master_password("test-session local".into())
             .unwrap();
         let session = || {
             runtime
@@ -2063,9 +2127,9 @@ mod handshake_tests {
         let unlock = |first: bool| {
             let mut store = runtime.store.lock().unwrap();
             if first {
-                store.setup_master_password("test-session".into()).unwrap();
+                store.setup_master_password("test-session local".into()).unwrap();
             } else {
-                store.unlock("test-session".into()).unwrap();
+                store.unlock("test-session local".into()).unwrap();
             }
         };
         unlock(true);

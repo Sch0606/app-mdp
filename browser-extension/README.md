@@ -2,9 +2,15 @@
 
 Cette extension propose les comptes du coffre Clave sur le site enregistré et sur les pages de connexion explicitement reconnues. Elle ne remplit jamais un compte sans clic et n’affiche pas le mot de passe.
 
+Le code d’appairage est conservé dans le trousseau du système côté Clave. Au premier échange,
+l’extension convertit l’ancien code en deux clés Web Crypto non exportables enregistrées dans
+IndexedDB. Elle retire ensuite le code de son stockage local. Si le trousseau est verrouillé,
+déverrouillez-le et redémarrez Clave. Un logiciel qui contrôle déjà la session du navigateur
+peut encore tenter d’utiliser les clés sur cet ordinateur.
+
 ## Installation locale
 
-La version 0.6.3 utilise le protocole local v2. Mettez à jour Clave et rechargez l’extension ensemble. Le code d’appairage existant reste utilisable. L’extension refuse les réponses de l’ancien protocole.
+La version 0.6.4 utilise le protocole local v2. Mettez à jour Clave et rechargez l’extension ensemble. Le code d’appairage existant reste utilisable. L’extension refuse les réponses de l’ancien protocole.
 
 L’application et l’extension s’authentifient avec HMAC-SHA-256. Pour chaque défi à usage unique, HKDF-SHA-256 dérive deux clés distinctes. AES-256-GCM protège le contenu des requêtes et des réponses réussies. Les routes et les codes d’erreur restent visibles sur la boucle locale.
 

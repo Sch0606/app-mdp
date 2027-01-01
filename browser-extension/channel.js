@@ -4,9 +4,9 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true })
 
 async function derive(token, challenge, direction, usage) {
-  const raw = encoder.encode(token)
+  const raw = typeof token === 'string' ? encoder.encode(token) : null
   try {
-    const material = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey'])
+    const material = raw ? await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey']) : token
     return await crypto.subtle.deriveKey({
       name: 'HKDF',
       hash: 'SHA-256',
@@ -14,7 +14,7 @@ async function derive(token, challenge, direction, usage) {
       info: encoder.encode(`clave-autofill-v2|${direction}`),
     }, material, { name: 'AES-GCM', length: 256 }, false, [usage])
   } finally {
-    raw.fill(0)
+    raw?.fill(0)
   }
 }
 
