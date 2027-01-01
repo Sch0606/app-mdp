@@ -119,11 +119,11 @@ export function validate(body) {
     fields(entry.change, 'parent at actor epoch action')
     const kind = Object.keys(entry.change.action)[0]
     if (rotate) check(kind === 'Revoke' && body.data.replacement.epoch === entry.change.epoch)
-    check(['Request', 'Refuse', 'Grant', 'Rename', 'Revoke'].includes(kind))
+    check(['Request', 'Refuse', 'Grant', 'Rename', 'Revoke', 'Promote', 'Demote'].includes(kind))
     fields(entry.change.action, kind)
     if (kind === 'Grant') return uuid(entry.change.action.Grant.candidate)
   } else {
-    check(['history', 'batch', 'points'].includes(body.op) && body.data === null)
+    check(['history', 'batch', 'points', 'activity'].includes(body.op) && body.data === null)
   }
 }
 
@@ -203,7 +203,7 @@ export async function authorize(scope, session, body, state, validateKem) {
   await verify(signing, 'entry', signed, entry.signature)
   if (kind === 'Request') await validateKem(new Uint8Array(action.Request.profile.identity.receiving))
   if (kind === 'Rename') name(action.Rename)
-  if (kind === 'Revoke' || kind === 'Refuse') bytes(action[kind], 16)
+  if (['Revoke', 'Refuse', 'Promote', 'Demote'].includes(kind)) bytes(action[kind], 16)
   if (kind === 'Grant') {
     const proof = action.Grant
     fields(proof, 'candidate challenge response signature')

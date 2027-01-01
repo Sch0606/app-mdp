@@ -28,7 +28,7 @@ async function device(role) {
     values ($1,$2,$3,$4,$5,'Essai','windows',now(),$6,1)`, [sub, vault, actor, signing, randomBytes(1184), role])
   const sql = connect ? await connect() : db
   async function send(body, intercept = () => {}) {
-    const run = gateway({ project, authenticate: () => claims, connect: () => ({
+    const run = gateway({ project, backups: true, authenticate: () => claims, connect: () => ({
       query: async (q, args) => { await intercept(q, args); return sql.query(q, args) }, end: async () => {},
     }) })
     const type = body.op === 'publish' ? 'application/vnd.clave.sync+json' : 'application/json'
@@ -54,7 +54,30 @@ async function device(role) {
       keys.privateKey, encode('transport', transport(scope, session_id, body))))]
     return body
   }
-  return { actor, send, packet, claims }
+  async function archive(day = null) {
+    const { nonce } = await (await send({ op: 'challenge', vault })).json()
+    const body = { op: day ? 'point' : 'points', vault, actor, nonce, head, data: day }
+    body.signature = [...new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' },
+      keys.privateKey, encode('transport', transport(scope, session_id, body))))]
+    return send(body)
+  }
+  async function manage(kind, target) {
+    const { nonce } = await (await send({ op: 'challenge', vault })).json()
+    const sign = async (domain, data) => [...new Uint8Array(await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, encode(domain, data)))]
+    const body = { op: 'activity', vault, actor, nonce, head, data: null }
+    if (kind) {
+      const change = { parent: head, at: Math.floor(Date.now() / 1000), actor: id(actor), epoch: 1, action: { [kind]: id(target) } }
+      const entry = { change, batch: null, signature: await sign('entry', [scope, change, null]) }
+      body.op = 'append'
+      body.data = { entry, distribution: null, challenge: null }
+    }
+    body.signature = await sign('transport', transport(scope, session_id, body))
+    const response = await send(body)
+    if (kind && response.ok) Object.assign(head, await response.json())
+    return response
+  }
+  return { actor, send, packet, claims, archive, manage }
 }
 
 const notifications = () => rows("select * from realtime.messages order by (payload->>'revision')::bigint")
@@ -102,6 +125,10 @@ try {
       has_any_column_privilege($1,'public.clave_vaults','INSERT,UPDATE') as direct`, [role])
     assert.deepEqual(acl, { exec: role === 'clave_verifier', direct: false })
   }
+  for (const role of ['anon', 'authenticated']) {
+    const [acl] = await rows("select has_any_column_privilege($1,'public.clave_vaults','SELECT') as direct", [role])
+    assert.equal(acl.direct, false)
+  }
   const a = await device('Admin')
   const b = await device('Member')
   const c = await device(null)
@@ -131,6 +158,21 @@ try {
   assert.deepEqual(await notifications(), [hint('1')])
   assert.equal((await a.send(initial)).status, 410)
   assert.deepEqual(await read(), { revision: '1', document: initial.document, digest: initial.data.digest })
+  const archive = async () => (await rows('select * from clave_internal.archive_daily()'))[0]
+  for (let i = 0; i < 8; i++) {
+    if (i) await db.exec(`update clave_internal.vault_points set day_utc=day_utc-1,
+      created_at=created_at-interval '24 hours',verified_at=verified_at-interval '24 hours'`)
+    assert.deepEqual(await archive(), { saved: 1, failed: 0 })
+    assert.deepEqual(await archive(), { saved: 0, failed: 0 })
+  }
+  assert.equal((await b.archive()).status, 403)
+  const { points } = await (await a.archive()).json()
+  assert.equal(points.length, 7)
+  assert.ok(points.every(p => p.document === null))
+  const day = points[0].day_utc
+  assert.equal((await (await a.archive(day)).json()).points[0].document, initial.document)
+  await rows("update clave_internal.vault_points set digest=decode(repeat('00',32),'hex') where day_utc=$1", [day])
+  assert.equal((await a.archive(day)).status, 403)
   const known = { revision: '1', digest: initial.data.digest }
   const probe = await b.packet(null, undefined, known)
   assert.deepEqual(await (await b.send(probe)).json(), { ...known, document: null })
@@ -148,6 +190,21 @@ try {
   assert.deepEqual(await (await b.send(missed)).json(), await read())
   assert.equal((await a.send(await a.packet(0))).status, 409)
   assert.deepEqual(await notifications(), [hint('1'), hint('2')])
+  if (!connect) {
+    await rows(`insert into clave_internal.device_entries
+      (owner_id,vault_id,seq,head_hash,actor,action,epoch,signed_at,entry)
+      values ($1,$2,1,$3,$4,'Create',1,1,'{}')`, [sub, vault, Buffer.from(head.hash), a.actor])
+    const { activity } = await (await a.manage()).json()
+    assert.equal(activity.length, 2)
+    assert.ok(activity.every(([, time]) => time > 0))
+    assert.equal((await b.manage('Promote', b.actor)).status, 403)
+    assert.equal((await a.manage('Demote', a.actor)).status, 403)
+    assert.equal((await a.manage('Promote', b.actor)).status, 200)
+    assert.equal((await b.manage('Demote', a.actor)).status, 200)
+    assert.equal((await a.manage('Promote', a.actor)).status, 403)
+    assert.equal((await b.manage('Promote', a.actor)).status, 200)
+    assert.equal((await a.manage('Demote', b.actor)).status, 200)
+  }
   // Modifier le registre après Web Crypto et avant la décision sous verrou.
   if (connect) {
     for (const change of [

@@ -43,7 +43,7 @@ async function input(request) {
   return { body, candidate: validate(body) }
 }
 
-export function authentication(authURL, apiKey, send = fetch) {
+export function authentication(authURL, apiKey, send = fetch, { emailSync = false, deletion = false, onUser } = {}) {
   return async request => {
     const bearer = request.headers.get('authorization')
     check(bearer?.length <= 8192 && /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(bearer))
@@ -58,14 +58,18 @@ export function authentication(authURL, apiKey, send = fetch) {
     const c = JSON.parse(Buffer.from(bearer.split('.')[1], 'base64url').toString('utf8'))
     id(user.id)
     id(c.session_id)
+    const factors = user.factors ?? []
+    const email = emailSync && c.aal === 'aal1' && Array.isArray(factors) &&
+      !factors.some(f => f.status === 'verified')
     check(user.id === c.sub && user.is_anonymous === false && user.email_confirmed_at &&
-      Array.isArray(user.factors) && user.factors.some(f => f.factor_type === 'totp' && f.status === 'verified') &&
+      (email || (Array.isArray(factors) && factors.some(f => f.factor_type === 'totp' && f.status === 'verified'))) &&
       c.iss === authURL && c.role === 'authenticated' && c.aud === 'authenticated' &&
       c.is_anonymous === false && Number.isSafeInteger(c.exp) && c.exp > Date.now() / 1000 &&
-      c.aal === 'aal2' && Array.isArray(c.amr) &&
-      c.amr.some(a => a.method === 'password') && c.amr.some(a => a.method === 'totp') &&
+      (email || c.aal === 'aal2') && Array.isArray(c.amr) &&
+      (c.amr.some(a => a.method === 'password') || (deletion && c.amr.some(a => a.method === 'otp'))) && (email || c.amr.some(a => a.method === 'totp')) &&
       !c.amr.some(a => a.method === 'recovery'))
-    return { sub: user.id, session_id: c.session_id, aal: 'aal2', is_anonymous: false, exp: c.exp }
+    onUser?.(user)
+    return { sub: user.id, session_id: c.session_id, aal: c.aal, is_anonymous: false, exp: c.exp }
   }
 }
 
@@ -161,6 +165,10 @@ async function readOperation(rows, pair, body) {
         kem: [...e.kem], nonce: [...e.nonce], ciphertext: [...e.ciphertext],
       }]) }
     }
+    case 'activity': {
+      const activity = await rows('select * from clave_internal.device_activity($1,$2,$3,$4)', args)
+      return { activity: activity.map(row => [id(row.device), Number(row.synced)]) }
+    }
     case 'points':
     case 'point': {
       const points = await rows(`select day_utc::text,created_at,revision::text,epoch::text,format,size_bytes,
@@ -221,6 +229,8 @@ export function gateway({ project, authenticate, connect, validateKem, backups =
     let claims
     try {
       claims = await authenticate(request)
+      const change = packet.body.op === 'append' && packet.body.data.entry.change.action
+      if (change && ('Promote' in change || 'Demote' in change)) check(claims.aal === 'aal2')
     } catch {
       return denied(401)
     }

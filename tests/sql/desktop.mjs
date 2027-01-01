@@ -19,6 +19,7 @@ const rows = async (q, args) => (await db.query(q, args)).rows
 const auth = 'https://local.invalid/auth/v1'
 const run = gateway({
   project,
+  backups: true,
   authenticate: authentication(auth, '', async url => {
     assert.equal(url, auth + '/user')
     return Response.json({ id: account, is_anonymous: false, email_confirmed_at: '2026-01-01',
@@ -80,6 +81,11 @@ try {
       if (body === 'fin') break
       const session = sessions[Number(body[0])]
       const raw = body.slice(1)
+      if (!latency && raw === 'archive') {
+        assert.deepEqual(await rows('select * from clave_internal.archive_daily()'), [{ saved: 1, failed: 0 }])
+        process.stdout.write('ok\n')
+        continue
+      }
       if (latency && raw === 'clic') {
         const { openWindows } = await import('./syncLatency.mjs')
         interfaceTest = await openWindows()
@@ -223,7 +229,7 @@ try {
   if (sync) {
     assert.ok(unchanged > 0)
     const [v] = await rows('select revision::text from public.clave_vaults')
-    assert.equal(v.revision, latency ? String(revision) : pairing ? '6' : '4')
+    assert.equal(v.revision, latency ? String(revision) : pairing ? '7' : '5')
     assert.equal((await rows("select count(*)::text n from clave_internal.devices where revoked_at is not null"))[0].n, latency ? '0' : pairing ? '2' : '1')
     assert.equal((await rows("select epoch::text from clave_internal.device_heads"))[0].epoch, latency ? '1' : pairing ? '3' : '2')
     if (pairing) assert.deepEqual(await rows("select claimed_by from clave_internal.enrollments"), [{ claimed_by: null }])
