@@ -1,4 +1,4 @@
-export const MIN_NEW_PASSWORD_LENGTH = 8
+export const MIN_NEW_PASSWORD_LENGTH = 15
 export const MAX_IMPORT_BYTES = 32 * 1024 * 1024
 
 // Même comptage en points de code Unicode que dans le coffre Rust.

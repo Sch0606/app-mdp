@@ -12,10 +12,11 @@ import {
 } from '../../src/lib/security.js'
 import { auditEntries, passwordStrength } from '../../src/lib/passwordStrength.js'
 
-test('une nouvelle phrase secrète comporte au moins 8 caractères Unicode', () => {
+test('une nouvelle phrase secrète comporte au moins 15 caractères Unicode', () => {
   assert.equal(validNewPassword('🔒'.repeat(7)), false)
   assert.equal(validNewPassword(' 1234567 '), false)
-  assert.equal(validNewPassword('🔒'.repeat(8)), true)
+  assert.equal(validNewPassword('🔒'.repeat(14)), false)
+  assert.equal(validNewPassword('pluie sur l’été'), true)
   assert.equal(normalizeSiteUrl('https://utilisateur:code@example.org'), '')
 })
 

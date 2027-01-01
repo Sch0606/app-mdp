@@ -396,7 +396,7 @@ pub enum StoreError {
     AuthAlreadyConfigured,
     #[error("Mot de passe maître non configuré.")]
     AuthNotConfigured,
-    #[error("Utilisez au moins 8 caractères pour le nouveau mot de passe.")]
+    #[error("Utilisez au moins 15 caractères. Évitez les suites, les répétitions et les mots de passe courants.")]
     WeakPassword,
     #[error("Mot de passe incorrect ou fichier altéré.")]
     InvalidPassword,
@@ -570,8 +570,30 @@ impl PasswordStore {
         }
     }
 
+    // Refus local uniquement. Aucune phrase ni empreinte n’est envoyée à un service.
+    pub(crate) fn common_password(password: &str) -> bool {
+        let compact = Zeroizing::new(password.chars().filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase).collect::<String>());
+        let stem = compact.trim_matches(|c: char| c.is_ascii_digit());
+        let common = [
+            "password", "passw0rd", "p4ssw0rd", "motdepasse", "monmotdepasse",
+            "motdepassemaitre", "motdepassemaître", "admin", "administrateur",
+            "administrator", "bienvenue", "welcome", "iloveyou", "letmein", "changeme",
+            "qwerty", "azerty", "qwertyuiop", "azertyuiop", "azertyuiopqsdfghjklm",
+            "qwertyuiopasdfghjkl", "abcdefghijklmnopqrstuvwxyz", "jesuislemotdepasse",
+        ];
+        if common.contains(&stem) { return true; }
+        let bytes = password.as_bytes();
+        (1..=bytes.len().min(32) / 2).any(|n| {
+            bytes.len() >= 2 * n && bytes[n..] == bytes[..bytes.len() - n]
+        }) || ["123456789012345678901234567890", "098765432109876543210987654321",
+            "abcdefghijklmnopqrstuvwxyz", "azertyuiopqsdfghjklmwxcvbn", "qwertyuiopasdfghjklzxcvbnm"]
+            .iter().any(|sequence| compact.len() >= 8 && sequence.contains(compact.as_str()))
+    }
+
     fn validate_new_password(password: &str) -> Result<(), StoreError> {
-        if password.trim().chars().count() < 8 {
+        let value = password.trim();
+        if value.chars().count() < 15 || Self::common_password(value) {
             return Err(StoreError::WeakPassword);
         }
         Ok(())
@@ -3484,7 +3506,10 @@ mod tests {
         }
         assert!(PasswordStore::validate_new_password("ééééééé").is_err());
         assert!(PasswordStore::validate_new_password(" 1234567 ").is_err());
-        assert!(PasswordStore::validate_new_password("éééééééé").is_ok());
+        for weak in ["ééééééééééééééé", "123456789012345", "Mot de passe 123456!", "Password123456789", "abcdefghijklmno"] {
+            assert!(PasswordStore::validate_new_password(weak).is_err());
+        }
+        assert!(PasswordStore::validate_new_password("pluie sur l’été").is_ok());
     }
 
     #[test]
@@ -3658,7 +3683,7 @@ mod tests {
         entry.tags = vec!["bureau".into()];
         source.add_password("Pro".into(), entry.clone()).unwrap();
         source.create_tag("vacances".into(), None).unwrap();
-        let backup = source.export_backup("export-test".into()).unwrap();
+        let backup = source.export_backup("export-test fictif".into()).unwrap();
         assert!(!backup.contains("vacances"));
         assert_eq!(
             serde_json::from_str::<BackupFile>(&backup).unwrap().version,
@@ -3669,7 +3694,7 @@ mod tests {
         let mut target = unlocked_store(target_dir.path());
         entry.tags = vec!["famille".into()];
         target.add_password("Pro".into(), entry).unwrap();
-        target.import_backup("export-test".into(), backup).unwrap();
+        target.import_backup("export-test fictif".into(), backup).unwrap();
         let contents = target.finish_open(None).unwrap();
         assert_eq!(contents.tags.len(), 3);
         assert!(contents.tags.contains("vacances"));
@@ -3693,7 +3718,7 @@ mod tests {
         source
             .create_tag("famille".into(), Some(TagColor::Pink))
             .unwrap();
-        let backup = source.export_backup("export-test".into()).unwrap();
+        let backup = source.export_backup("export-test fictif".into()).unwrap();
         assert_eq!(
             serde_json::from_str::<BackupFile>(&backup).unwrap().version,
             6
@@ -3706,7 +3731,7 @@ mod tests {
         target
             .create_tag("famille".into(), Some(TagColor::Olive))
             .unwrap();
-        target.import_backup("export-test".into(), backup).unwrap();
+        target.import_backup("export-test fictif".into(), backup).unwrap();
         let contents = target.finish_open(None).unwrap();
         assert_eq!(contents.tag_colors["bureau"], TagColor::Purple);
         assert_eq!(contents.tag_colors["voyage"], TagColor::Orange);

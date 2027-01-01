@@ -501,8 +501,8 @@ fn two_local_vaults_reopen_and_merge_their_actual_deltas() {
         .setup_master_password("maître fictif b".into())
         .unwrap();
     left.add_password("C".into(), fixture()).unwrap();
-    let backup = left.export_backup("copie fictive".into()).unwrap();
-    right.import_backup("copie fictive".into(), backup).unwrap();
+    let backup = left.export_backup("copie fictive externe".into()).unwrap();
+    right.import_backup("copie fictive externe".into(), backup).unwrap();
     right
         .change_master_password("maître fictif b".into(), "maître fictif c".into(), &kit)
         .unwrap();

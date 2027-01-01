@@ -143,7 +143,7 @@ test('propose le mot de passe du Mac sur un Mac sans Touch ID', async ({ page })
 })
 
 for (const dark of [true, false]) {
-  test(`la création exige 8 caractères en thème ${dark ? 'sombre' : 'clair'}`, async ({ page }) => {
+  test(`la création exige 15 caractères en thème ${dark ? 'sombre' : 'clair'}`, async ({ page }) => {
     await page.addInitScript((dark) => {
       localStorage.setItem('clave-dark-mode', String(dark))
       window.__TAURI__ = { core: { invoke: async (name) =>
@@ -153,10 +153,12 @@ for (const dark of [true, false]) {
     await page.getByRole('button', { name: 'Configurer plus tard' }).click()
     const password = page.locator('#master-password')
     const submit = page.getByRole('button', { name: 'Créer le coffre' })
-    await expect(password).toHaveAttribute('minlength', '8')
+    await expect(password).toHaveAttribute('minlength', '15')
     await password.fill('🔒'.repeat(7))
     await expect(submit).toBeDisabled()
     await password.fill('abcdefgh')
+    await expect(submit).toBeDisabled()
+    await password.fill('pluie sur l’été')
     await expect(submit).toBeEnabled()
     await expect(page.locator('html')).toHaveAttribute('data-theme', dark ? 'dark' : 'light')
   })

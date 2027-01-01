@@ -701,10 +701,10 @@ test('exporte une sauvegarde depuis les paramètres', async ({ page }) => {
   await expect(page.getByRole('dialog', { name: 'Créer une sauvegarde' })).toBeVisible()
   await page.locator('#backup-password').fill('Exemple')
   await expect(page.locator('#confirm-backup')).toBeDisabled()
-  await page.locator('#backup-password').fill('Exemple8')
+  await page.locator('#backup-password').fill('Exemple fictif 8')
   await page.locator('#confirm-backup').click()
 
-  await expect.poll(() => page.evaluate(() => window.__calls.some((call) => call.command === 'exporter' && call.args.password === 'Exemple8'))).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.__calls.some((call) => call.command === 'exporter' && call.args.password === 'Exemple fictif 8'))).toBe(true)
 })
 
 test('prévisualise puis importe un fichier navigateur', async ({ page }) => {
@@ -978,7 +978,7 @@ test('un téléchargement interrompu libère l’URL de la sauvegarde', async ({
   await page.locator('#settings-button').click()
   await page.getByRole('button', { name: 'Sauvegarde' }).click()
   await page.locator('#settings-export-vault').click()
-  await page.locator('#backup-password').fill('Exemple8')
+  await page.locator('#backup-password').fill('Exemple fictif 8')
   await page.evaluate(() => {
     const revoke = URL.revokeObjectURL.bind(URL)
     URL.revokeObjectURL = url => {

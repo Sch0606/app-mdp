@@ -3,7 +3,7 @@ use super::*;
 mod publication;
 
 const MASTER: &str = "synthétique-ancien";
-const NEXT: &str = "huit1234";
+const NEXT: &str = "deuxième phrase fictive";
 
 fn restart(path: &Path) -> PasswordStore {
     PasswordStore::new(path.join("data"), path.join("key"), path.join("auth"))
@@ -591,7 +591,7 @@ fn backup_origin_is_authenticated_and_merge_keeps_the_current_kit() {
         .change_master_password(MASTER.into(), NEXT.into(), &old)
         .unwrap();
     store.unlock(NEXT.into()).unwrap();
-    let password = "export-test";
+    let password = "export-test fictif";
     let backup = store.export_backup(password.into()).unwrap();
     assert!(store
         .verify_backup(password.into(), &backup)
