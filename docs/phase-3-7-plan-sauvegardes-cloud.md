@@ -1,5 +1,10 @@
 # Clave Cloud 3.7 — Plan des sauvegardes quotidiennes
 
+**Suivi pour la 0.4.7.** La [migration CLS6](../supabase/migrations/20270101210118_clave_daily_points.sql)
+est appliquée sur Supabase. La restauration dans Clave nécessite aussi une passerelle compatible. Consulter la
+[procédure de mise en service](preparation-0.4.7.md) avant tout déploiement.
+La migration expérimentale CLV6 ci-dessous reste réservée aux essais historiques.
+
 **État au terme de 3.6** — Aucun déploiement de sauvegarde, aucune planification, aucun bucket et aucune restauration Cloud. La [migration en attente](../supabase/en_attente/20261226165458_clave_daily_backups.sql) et la [politique antérieure](phase-3-3a-2-politique-sauvegardes.md) sont des matériaux de conception. Les revoir avant toute application. L’archive expérimentale CLV6 et le document de synchronisation CLS6 ont des contrats distincts.
 
 ## Décisions à mettre en œuvre

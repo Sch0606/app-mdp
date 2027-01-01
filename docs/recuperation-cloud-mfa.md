@@ -11,7 +11,7 @@ Dans Clave, un compte sans application vérifiée peut encore se connecter avec 
 ### Migration proposée, à approuver séparément
 
 1. **Préparer les clients.** Vérifier les versions de bureau en circulation et valider le parcours sur un compte dédié. Prévenir les quatre titulaires, y compris celui dont l’adresse reste à confirmer. Conserver la confirmation d’adresse et les identifiants actuels. Expliquer qu’une application sera nécessaire pour la connexion après l’association et pour récupérer le compte. Ne déclencher ni inscription ni déconnexion collective.
-2. **Proposer l’association après connexion.** Chaque titulaire peut revenir au coffre sans s’inscrire à la MFA. Demander de vérifier le premier appareil, puis de créer une seconde association sur un appareil indépendant. Tester une reconnexion avec chacun avant d’abandonner l’ancien appareil. Ne jamais partager le même QR entre les deux appareils. Suivre uniquement les nombres de comptes équipés de zéro, un ou plusieurs facteurs vérifiés.
+2. **Proposer l’association après connexion.** Chaque titulaire peut revenir au coffre sans s’inscrire à la MFA. Demander de vérifier une seule application et de tester la reconnexion. Avant de changer de téléphone, utiliser la fonction de transfert de cette application et vérifier la connexion sur le nouveau téléphone. Ne jamais communiquer le QR.
 3. **Vérifier la protection serveur.** Avant ouverture générale, vérifier avec un client indépendant le refus d’une modification par e-mail seul pour les comptes protégés. Examiner aussi l’inscription, le premier facteur, la suppression du dernier, les suppressions simultanées et les autres méthodes de connexion existantes. Démontrer une protection côté serveur pour les comptes sans facteur et les nouvelles inscriptions, ou maintenir la récupération générale fermée. Évaluer les règles d’accès AAL2 pour les données avant toute future synchronisation. Aucune règle distante appliquée.
 4. **Décider de l’obligation.** Soumettre les résultats et le traitement des retardataires au propriétaire. Ne rendre la MFA obligatoire qu’après accord explicite et vérification de la capacité de chaque titulaire à se reconnecter. En cas d’incident, suspendre les nouveaux envois côté client et conserver la vérification des appareils existants. Ne jamais désactiver la MFA pour résoudre une panne de messagerie.
 
@@ -19,14 +19,19 @@ Dans Clave, un compte sans application vérifiée peut encore se connecter avec 
 
 ### Connexion et association
 
-Depuis l’écran du coffre fermé, ouvrir **Compte Cloud**. Le serveur vérifie le mot de passe. Quand le profil inclut un facteur vérifié, la connexion reste en attente d’un code TOTP. Une collection de facteurs absente de la réponse entraîne une lecture de `GET /user`. Un type vérifié sans application TOTP utilisable bloque la connexion dans cette version. Une reprise avec un niveau insuffisant est écartée. La mémorisation reste volontaire.
+Déverrouiller le coffre, puis choisir **Mon profil › Compte › Se connecter dans le navigateur**. Lors de la création du coffre, le bouton **Compte Cloud** ouvre aussi le portail.
 
-Dans **Sécurité du compte**, consulter les appareils vérifiés avec `GET /user`. Pour associer un appareil, saisir un nom distinct et le mot de passe Cloud actuel. Clave effectue une nouvelle connexion du même compte avec `POST /token?grant_type=password`. En présence d’un facteur vérifié, fournir aussi le code d’un appareil déjà associé. Supabase doit valider cette seconde preuve avant l’ajout.
+Le serveur vérifie le mot de passe. Quand le profil inclut un facteur vérifié, la connexion reste en attente d’un code TOTP. Une collection de facteurs absente de la réponse entraîne une lecture de `GET /user`. Un type vérifié sans application TOTP utilisable bloque la connexion dans cette version. Une reprise avec un niveau insuffisant est écartée. La mémorisation reste volontaire.
 
-- `POST /factors` demande un facteur `totp` avec le nom choisi et l’émetteur Clave Cloud. Le QR SVG fourni par Supabase est affiché comme image locale. L’adresse secrète `otpauth://` est révélée seulement sur demande. Le champ secret séparé est ignoré. Aucun service de génération de QR, enregistrement sur disque ou copie automatique.
-- Scanner le QR avec Google Authenticator, Microsoft Authenticator ou Aegis. Valider le premier code. L’appareil est considéré actif après le défi natif, la vérification AAL2 et la relecture du profil. La session issue de la nouvelle authentification remplace la précédente, en conservant la préférence de mémorisation. Supabase peut invalider les sessions d’un niveau inférieur.
-- En cas d’abandon, Clave tente d’effacer uniquement son facteur encore non vérifié et de fermer la session temporaire. Une coupure peut laisser un facteur en attente. Après une réponse perdue, relire la liste avant de recommencer avec un nom distinct.
-- Un retrait nécessite une nouvelle authentification par mot de passe et un code d’un **autre appareil que l’utilisateur conserve**. Clave vérifie la présence des deux facteurs avant `DELETE /factors/{id}`. Le dernier appareil est protégé dans Clave. Cette vérification n’est pas une garantie atomique entre clients indépendants.
+Dans **Sécurité du compte**, Clave consulte les applications vérifiées avec `GET /user`. Pour une première association, saisir le mot de passe Cloud actuel. Le [code TOTP](https://www.rfc-editor.org/rfc/rfc6238.html#section-4) ne révèle pas le logiciel utilisé. Clave effectue une nouvelle connexion du même compte avec `POST /token?grant_type=password`. Le client natif refuse l’ajout si une application est déjà vérifiée et relit le profil avant la validation du code.
+
+La limite d’une application dans Clave ne change pas la configuration du serveur. Pour étendre la limite à tous les clients, vérifier les associations existantes et en attente avant de régler [`auth.mfa.max_enrolled_factors`](https://supabase.com/docs/guides/local-development/cli/config#auth.mfa.max_enrolled_factors) à 1 sur le service Auth. Les vérifications locales seules ne garantissent pas l’exclusion de deux demandes simultanées.
+
+- `POST /factors` demande un facteur `totp` avec le libellé « Application d’authentification » et l’émetteur Clave Cloud. Le QR SVG fourni par Supabase est affiché comme image locale. Sur demande, le portail lit l’adresse `otpauth://` de l’association en cours. « Copier la clé » extrait uniquement son paramètre `secret` en Base32. La clé ou l’adresse affichée se masque au bout de 30 secondes ou dès que la fenêtre perd le focus. Le portail ne les enregistre pas sur disque.
+- Scanner le QR ou coller la clé dans une application d’authentification externe et valider le premier code. Le portail ne peut plus enregistrer ce facteur dans le coffre. L’appareil est considéré actif après le défi natif, la vérification AAL2 et la relecture du profil. La session issue de la nouvelle authentification remplace la précédente, en conservant la préférence de mémorisation. Supabase peut invalider les sessions d’un niveau inférieur.
+- En cas d’abandon, Clave tente d’effacer uniquement son facteur encore non vérifié et de fermer la session temporaire. Une coupure peut laisser un facteur en attente. Après une réponse perdue, relire la liste avant de recommencer.
+- Pour retirer une application en trop sur un ancien compte, saisir le mot de passe et un code d’une **autre application que l’utilisateur conserve**. Clave vérifie la présence des deux facteurs avant `DELETE /factors/{id}`. Cette action ne permet jamais de retirer la dernière application.
+- Pour désactiver la validation en deux étapes, conserver une seule application, puis choisir « Désactiver ». Clave exige le mot de passe Cloud et un code de cette application. Après la vérification AAL2, Clave contrôle de nouveau que le facteur est unique avant sa suppression. La récupération Cloud et la synchronisation restent indisponibles jusqu’à la réactivation.
 
 ### Mot de passe oublié
 
@@ -44,7 +49,7 @@ La lecture des claims du JWT reçu directement sur HTTPS sert à vérifier la co
 
 ### Perte de tous les appareils
 
-Utiliser le second appareil déjà vérifié pour se connecter, associer un remplaçant puis retirer l’appareil perdu. Sans aucun appareil utilisable, aucune dérogation par e-mail, kit de secours ou assistance. Même une session mémorisée ne permet pas de remplacer les facteurs sans nouvelle preuve. Le compte Cloud peut rester définitivement inaccessible. La création éventuelle d’un autre compte ne donne aucun droit sur l’ancien.
+Si le compte disposait déjà d’une autre application vérifiée, l’utiliser pour se connecter puis retirer l’application perdue. Sans aucun appareil utilisable, aucune dérogation par e-mail, kit de secours ou assistance. Même une session mémorisée ne permet pas de remplacer les facteurs sans nouvelle preuve. Le compte Cloud peut rester définitivement inaccessible. La création éventuelle d’un autre compte ne donne aucun droit sur l’ancien.
 
 Le kit de secours, son code unique de 160 bits, son PDF, le mot de passe maître, Argon2id, AES-256-GCM, les clés et les formats du coffre restent indépendants. L’accès local hors ligne reste disponible. La synchronisation reste désactivée.
 
@@ -82,10 +87,10 @@ Les tests [Rust](../src-tauri/src/cloud/tests/mfa_flow.rs) utilisent un faux tra
 ### Recette réelle après accord explicite
 
 1. Utiliser uniquement un compte dédié et deux appareils indépendants, sans coffre personnel. Vérifier l’inscription classique, la connexion avant association et le refus de récupération dans Clave sans TOTP.
-2. Associer le premier appareil, tester un code erroné, l’annulation et la validation. Vérifier la connexion normale et la reprise avec MFA. Associer le second après réauthentification. Contrôler sa capacité à se connecter séparément.
+2. Associer une application, tester un code erroné, l’annulation et la validation. Vérifier la connexion normale et la reprise avec MFA. Vérifier le refus d’une deuxième association, y compris depuis un autre ordinateur.
 3. Déclencher une récupération. Vérifier l’expéditeur, le modèle, le renvoi, l’expiration et l’invalidation d’un code utilisé. Éviter les rafales, les captures de secrets et les journaux de corps de requête.
-4. Vérifier sur le compte dédié que Supabase refuse le changement en AAL1. Tester un défi expiré ou consommé, puis terminer avec le second appareil. Vérifier l’échec de l’ancien mot de passe et du renouvellement d’une seconde session préexistante. Vérifier le succès du nouveau mot de passe suivi du TOTP.
-5. Contrôler la suppression d’un appareil après preuve par l’autre, puis l’impossibilité de retirer le dernier dans Clave. Exercer l’accès hors ligne avec un coffre de test. Vérifier qu’aucune récupération ne l’a ouvert ni modifié.
+4. Vérifier sur le compte dédié que Supabase refuse le changement en AAL1. Tester un défi expiré ou consommé, puis terminer avec un nouveau code de l’application vérifiée. Vérifier l’échec de l’ancien mot de passe et du renouvellement d’une seconde session préexistante. Vérifier le succès du nouveau mot de passe suivi du TOTP.
+5. Sur un ancien compte de test déjà équipé de deux applications, contrôler le retrait d’une application après preuve par l’autre. Vérifier que seule une désactivation explicite avec mot de passe et code valide retire la dernière application. Contrôler que la récupération et la synchronisation sont alors indisponibles, que le coffre local reste accessible et que la réactivation fonctionne.
 
 ### Références techniques
 
