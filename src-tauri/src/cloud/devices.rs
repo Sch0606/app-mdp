@@ -1,6 +1,6 @@
 //! Les clés ne quittent pas ce module. Le transport reçoit des preuves publiques.
 mod bootstrap;
-pub(super) use bootstrap::{bootstrap, registration, Bootstrap};
+pub(super) use bootstrap::{bind_registration, bootstrap, registration, Bootstrap};
 mod crypto;
 pub(super) mod desktop;
 mod gateway;
@@ -46,6 +46,7 @@ enum Error {
     Size,
     Pending,
     Signature,
+    ServerUpdate,
     Uncertain,
     Cancelled,
 }
@@ -67,8 +68,11 @@ pub(super) fn enrollment_owner(
     let Some((device, pins)) = Identity::read(dir, backend).ok()? else {
         return login;
     };
-    if desktop::pairing::member(&device, pins).ok()?.is_some() {
-        return None;
+    if let Some((member, scope)) = desktop::pairing::member(&device, pins).ok()? {
+        let queue = sync::Queue::read(&member, pins).ok()??;
+        let account = bootstrap::uuid(scope.account);
+        return (queue.administrator && queue.account() == account
+            && login.as_ref().is_none_or(|id| id == &account)).then_some(account);
     }
     match sync::Queue::read(&device, pins).ok()? {
         Some(queue) => {

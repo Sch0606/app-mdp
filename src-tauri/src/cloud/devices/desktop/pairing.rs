@@ -36,6 +36,9 @@ pub(in crate::cloud) enum View {
     MotDePasse,
 }
 
+// Le nom est signé avant de connaître l'ordinateur qui prendra la place.
+pub(super) const RESERVED: &str = "Ordinateur associé";
+
 struct Enrollment {
     id: Id,
     withdrawn: bool,
@@ -156,6 +159,44 @@ fn status(relay: &mut Relay<'_>) -> Result<Option<Enrollment>> {
     }))
 }
 
+// La place publiée d'avance reste au registre sans correspondre à un ordinateur.
+pub(super) fn reserved(relay: &mut Relay<'_>) -> Result<Option<Id>> {
+    match status(relay) {
+        Ok(item) => Ok(item.filter(|item| !item.claimed).map(|item| item.id)),
+        Err(Error::Pending) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+// Un administrateur a pu préparer une identité à usage unique. Retirer cette
+// place avant son départ seulement si le registre confirme qu’il l’a créée
+// et si le relais confirme, sous verrou, qu’elle n’a pas encore été prise.
+pub(super) fn withdraw_before_revocation(
+    g: &Gateway<'_>, state: &State, relay: &mut Relay<'_>, slot: Id, issuer: Id, now: u64,
+) -> Result<()> {
+    let granted = g.journal.borrow().entries.iter().any(|entry| {
+        entry.change.actor == issuer
+            && matches!(&entry.change.action, Action::Grant(proof) if proof.candidate == slot)
+    });
+    if !granted {
+        return Ok(());
+    }
+    let profile = state.active(&slot)?;
+    if profile.role != Role::Member || profile.name != RESERVED || slot == g.device.public.id {
+        return Err(Error::Conflict);
+    }
+    withdraw(relay, slot)?;
+    g.client().revoke(slot, now)?;
+    Ok(())
+}
+
+fn withdraw(relay: &mut Relay<'_>, target: Id) -> Result<()> {
+    if call(relay, "retirer", Some(&uuid(target)), json!({}))?["etape"] != "retire" {
+        return Err(Error::Conflict);
+    }
+    Ok(())
+}
+
 // Le candidat provisoire n'a besoin que d'un témoin public, en mémoire.
 #[derive(Default)]
 struct Temporary(RefCell<Option<Secret>>);
@@ -201,7 +242,7 @@ fn publish(
     };
     let client = guest.client();
     client.remember(state.head)?;
-    let entry = client.request("Ordinateur associé", Role::Member, now)?;
+    let entry = client.request(RESERVED, Role::Member, now)?;
     let head = client.register(entry, now)?;
     let packet = Packet::seal(g.scope, candidate.public.clone(), head, key, &bytes)?;
     // L'identifiant à renouveler lors d'un changement de maître vient du
@@ -270,10 +311,11 @@ pub(super) fn ensure_enrollment(
         .map(|raw| serde_json::from_slice(raw).map_err(|_| Error::Storage))
         .transpose()?;
     if let Some(item) = status(relay)? {
-        let (target, old_version) = previous.ok_or(Error::Storage)?;
-        if item.id != target {
-            return Err(Error::Denied);
-        }
+        // Une autre machine administratrice peut avoir réservé cette place.
+        // Seul le poste qui possède le témoin local peut la renouveler.
+        let Some((target, old_version)) = previous.filter(|(target, _)| *target == item.id) else {
+            return if item.withdrawn { Err(Error::Pending) } else { Ok(()) };
+        };
         let state = g.client().observe(now)?.1;
         if state.active(&target)?.role != Role::Member {
             return Err(Error::Denied);
@@ -287,9 +329,7 @@ pub(super) fn ensure_enrollment(
         }
         // Un changement de maître rend l'ancien accès inutilisable. Le
         // retrait conditionnel échoue si un poste l'a déjà récupéré.
-        if call(relay, "retirer", Some(&uuid(target)), json!({}))?["etape"] != "retire" {
-            return Err(Error::Conflict);
-        }
+        withdraw(relay, target)?;
         g.client().revoke(target, now)?;
         g.pins.delete(&slot).map_err(|_| Error::Keychain)?;
     }
@@ -539,6 +579,18 @@ impl Pairing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn withdrawal_refuses_a_place_already_claimed_by_another_computer() {
+        let target = [5; 16];
+        let mut relay = |raw: Vec<u8>| {
+            let request: Value = serde_json::from_slice(&raw).unwrap();
+            assert_eq!(request["p_id"], uuid(target));
+            assert_eq!(request["p_action"], "retirer");
+            Ok(Secret::new(br#"{"etape":"absent"}"#.to_vec()))
+        };
+        assert!(matches!(withdraw(&mut relay, target), Err(Error::Conflict)));
+    }
 
     #[test]
     fn enrollment_is_bound_to_the_installation_account_and_registry() {

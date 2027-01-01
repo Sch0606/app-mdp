@@ -1,6 +1,8 @@
 //! La synchronisation publie aussi l'accès chiffré du prochain ordinateur.
 //! Les preuves publiques peuvent toujours passer par le sélecteur natif.
 //! Les empreintes et les preuves signées restent dans le processus natif.
+mod computers;
+mod model;
 pub(in crate::cloud::devices) mod pairing;
 use super::{
     bootstrap::{original_vault, parse_id, uuid, PROJECT},
@@ -11,6 +13,10 @@ use super::{
     *,
 };
 use crate::cloud::{mfa, transport::Error as Http, Endpoint, Tokens, Transport};
+#[cfg(test)]
+pub(in crate::cloud::devices) use computers::list as list_computers;
+pub(crate) use computers::Computer;
+pub(in crate::cloud) use computers::Decision;
 use data_encoding::HEXLOWER;
 pub(in crate::cloud) use pairing::{Pairing, Step};
 use std::{
@@ -23,7 +29,10 @@ use tauri::{Emitter, Manager};
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
+    Sauvegardes,
+    RestaurerPoint(sync::Point),
     Actualiser,
+    CodeEmail,
     Connecter,
     #[cfg(target_os = "macos")]
     ConnecterAvecTrousseau,
@@ -41,6 +50,11 @@ pub(crate) enum Operation {
     },
     #[serde(skip)]
     Reabonner(String),
+    // Demandé par le portail du compte seulement.
+    #[serde(skip)]
+    Recenser,
+    #[serde(skip)]
+    Administrer(String, Decision),
     Inviter,
     Demander,
     Repondre,
@@ -65,7 +79,11 @@ pub(in crate::cloud) struct Pending {
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    points: Option<Vec<sync::Point>>,
     pub(in crate::cloud) etat: &'static str,
+    #[serde(skip)]
+    pub(in crate::cloud) ordinateurs: Vec<Computer>,
     #[serde(skip)]
     pub(in crate::cloud) revision: Option<u64>,
     derniere: u64,
@@ -76,6 +94,7 @@ pub(crate) struct Report {
     pub(in crate::cloud::devices) origine: bool,
     liaison: Option<pairing::View>,
     admin: bool,
+    pub(in crate::cloud) validation_requise: bool,
     demandes: Vec<(String, String)>,
     verification: bool,
 }
@@ -170,7 +189,7 @@ pub(in crate::cloud::devices) fn synchronize(
     report.revision = Some(revision);
     report.etat = "termine";
     report.attente = false;
-    if report.origine && state.admin(&g.device.public.id).is_ok() {
+    if state.admin(&g.device.public.id).is_ok() {
         let now = UNIX_EPOCH.elapsed().map_err(|_| Error::Invalid)?.as_secs();
         report.etat = match pairing::ensure_enrollment(g, relay, local, lock, now) {
             Ok(()) => "termine",
@@ -252,6 +271,7 @@ fn run(
                 Http::GatewayExpired => Error::Expired,
                 Http::GatewayUncertain => Error::Uncertain,
                 Http::GatewayDenied => Error::Signature,
+                Http::GatewayUnsupported => Error::ServerUpdate,
                 Http::Revoked | Http::InsufficientAssurance => Error::Session,
                 _ => Error::Invalid,
             })
@@ -501,10 +521,57 @@ fn run(
         }
     }
     match operation {
+        Sauvegardes | RestaurerPoint(_) => {
+            let q = queue.filter(|q| !q.paused).ok_or(Error::Denied)?;
+            if let RestaurerPoint(chosen) = operation {
+                if sync::restore(&g, &state, &q, &local, lock, chosen)? {
+                    let _ = app.emit_to("main", "vault-changed", "cloud");
+                    report.etat = "restaure_local";
+                    report.attente = true;
+                    if let Ok((last, revision)) = sync::run(&g, &state, &local, lock, q, None, |event| {
+                        if event == "actualise" {
+                            let _ = app.emit_to("main", "vault-changed", "cloud");
+                        }
+                    }) {
+                        report.revision = Some(revision);
+                        report.derniere = last;
+                        report.attente = false;
+                        report.etat = "restaure";
+                    }
+                } else {
+                    report.etat = "identique";
+                }
+            } else {
+                report.points = Some(sync::points(&g, &state, &q)?);
+                report.etat = "sauvegardes";
+            }
+        }
         Actualiser | Reabonner(_) => {
             drop(g.client().current_key(now()?)?);
             if report.actif {
                 remember_registry(&g);
+            }
+        }
+        Recenser | Administrer(..) => {
+            // Lire la place réservée après le registre : une place créée entre
+            // les deux lectures n’y figure pas encore.
+            let reserved = pairing::reserved(&mut relay)?;
+            if let Administrer(target, decision) = operation {
+                computers::apply(&g, &state, &mut relay, reserved, now()?, &target, decision)?;
+                *pending = None;
+                report.etat = "modifie";
+            } else {
+                let at = now()?;
+                report.ordinateurs = match computers::visible(&g, &state, reserved, at) {
+                    Ok(list) => list,
+                    // Le registre a déjà été vérifié. Une passerelle sans activité
+                    // ne reçoit aucune action et le portail ne reçoit aucune cible.
+                    Err(Error::ServerUpdate) => {
+                        report.etat = "serveur_ancien";
+                        computers::list(&state, device.public.id, reserved, at)
+                    }
+                    Err(error) => return Err(error),
+                };
             }
         }
         Inviter | Verifier(_) => {
@@ -595,12 +662,22 @@ fn run(
                 &mut g, &mut relay, &state, &local, lock, queue, first, notify, report,
             )?;
             if report.etat == "termine" {
+                // Chaque poste décrit uniquement sa propre place après une synchronisation
+                // réussie. Un échec de cette mise à jour facultative ne l'annule pas.
+                if !matches!(operation, Automatique { .. }) && open() {
+                    if let Some(name) = computers::model_label(&state, device.public.id) {
+                        if now().and_then(|at| g.client().rename(&name, at)).is_err() {
+                            // Ne pas mettre en cache une tête de registre incertaine.
+                            return Ok(());
+                        }
+                    }
+                }
                 remember_registry(&g);
             }
         }
         #[cfg(target_os = "macos")]
         ConnecterAvecTrousseau => return Err(Error::Denied),
-        Demander | Repondre | Suspendre | Association(_) | ValiderAssociation(_) | Connecter => {
+        CodeEmail | Demander | Repondre | Suspendre | Association(_) | ValiderAssociation(_) | Connecter => {
             return Err(Error::Denied)
         }
     }
@@ -623,6 +700,7 @@ pub(in crate::cloud) fn execute(
     if let Err(e) = run(task, tokens, session, http, pending, pairing, &mut r) {
         r.etat = match e {
             Error::Network => "hors_ligne",
+            Error::ServerUpdate => "serveur_ancien",
             Error::Session => "session",
             Error::Revoked => "acces",
             Error::Signature => "preuve",

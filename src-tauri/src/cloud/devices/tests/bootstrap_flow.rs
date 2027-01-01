@@ -6,6 +6,21 @@ const VAULT: &str = "00000000-0000-4000-8000-000000000044";
 const EMAIL: &str = "test@example.invalid";
 
 #[test]
+fn address_change_keeps_local_signup_only_for_the_same_account() {
+    let dir = tempdir().unwrap();
+    let storage = Memory::default();
+    let path = dir.path();
+    let new_email = "nouvelle@example.invalid";
+    registration(path, &storage, EMAIL).unwrap();
+    bind_registration(path, &storage, "autre@example.invalid", ACCOUNT).unwrap();
+    let attempt = |account| bootstrap(path, &storage, new_email, account, SESSION, |_| Err(true));
+    assert_eq!(attempt(ACCOUNT), Ok(Bootstrap::Skipped));
+    bind_registration(path, &storage, EMAIL, ACCOUNT).unwrap();
+    assert_eq!(attempt(ACCOUNT), Err(true));
+    assert_eq!(attempt(VAULT), Ok(Bootstrap::Skipped));
+}
+
+#[test]
 fn signup_and_resume_only_after_signed_ack() {
     let dir = tempdir().unwrap();
     let storage = Memory::default();

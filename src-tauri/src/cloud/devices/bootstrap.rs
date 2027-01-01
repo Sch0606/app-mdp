@@ -35,12 +35,38 @@ fn commitment(device: &Device) -> Result<String> {
 
 // Une tentative locale ne doit pas déclencher de preuve à la connexion
 // d’un autre compte. L’adresse ne figure ni dans le trousseau ni dans la preuve.
-fn signup_slot(hash: &str, email: &str) -> Result<String> {
+fn signup_slot(hash: &str, contact_or_account: &str) -> Result<String> {
     let key = digest(
         "signup-intent",
-        &(PROJECT, hash, email.trim().to_lowercase()),
+        &(PROJECT, hash, contact_or_account.trim().to_lowercase()),
     )?;
     Ok(format!("device.signup.v1.{}", HEXLOWER.encode(&key)))
+}
+
+// Une modification d’adresse peut précéder la première synchronisation.
+// Lier le témoin public existant à l’UUID du compte confirmé, jamais à une
+// adresse en attente. Un UUID valide ne peut pas être une adresse e-mail.
+pub(in crate::cloud) fn bind_registration(
+    dir: &Path,
+    backend: &impl Backend,
+    email: &str,
+    account: &str,
+) -> std::result::Result<(), ()> {
+    parse_id(account).map_err(|_| ())?;
+    if !dir.join("device-v1.json").try_exists().map_err(|_| ())? {
+        return Ok(());
+    }
+    let (device, backend) = Device::open(dir, backend, || true, false).map_err(|_| ())?;
+    let hash = commitment(&device).map_err(|_| ())?;
+    let old = signup_slot(&hash, email).map_err(|_| ())?;
+    if backend.read(&old)?.as_deref().map(Vec::as_slice) == Some(hash.as_bytes()) {
+        let stable = signup_slot(&hash, account).map_err(|_| ())?;
+        backend.write(&stable, hash.as_bytes())?;
+        if backend.read(&stable)?.as_deref().map(Vec::as_slice) != Some(hash.as_bytes()) {
+            return Err(());
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::cloud) fn registration(
@@ -220,23 +246,26 @@ pub(in crate::cloud) fn bootstrap(
     session: &str,
     mut send: impl FnMut(Vec<u8>) -> std::result::Result<Secret, bool>,
 ) -> std::result::Result<Bootstrap, bool> {
-    let account = parse_id(account).map_err(|_| false)?;
+    let account_id = parse_id(account).map_err(|_| false)?;
     parse_id(session).map_err(|_| false)?;
     if !dir.join("device-v1.json").try_exists().map_err(|_| false)? {
         return Ok(Bootstrap::Skipped);
     }
     let (device, backend) = Device::open(dir, backend, || true, false).map_err(|_| false)?;
     let hash = commitment(&device).map_err(|_| false)?;
-    let slot = signup_slot(&hash, email).map_err(|_| false)?;
-    if backend
-        .read(&slot)
-        .map_err(|_| false)?
-        .as_deref()
-        .map(Vec::as_slice)
-        != Some(hash.as_bytes())
-    {
+    let registered = |name: &str| -> std::result::Result<bool, bool> {
+        let slot = signup_slot(&hash, name).map_err(|_| false)?;
+        Ok(backend
+            .read(&slot)
+            .map_err(|_| false)?
+            .as_deref()
+            .map(Vec::as_slice)
+            == Some(hash.as_bytes()))
+    };
+    if !registered(email)? && !registered(account)? {
         return Ok(Bootstrap::Skipped);
     }
+    let account = account_id;
     let project = parse_id(PROJECT).map_err(|_| false)?;
     let key = digest("proposal", &(project, account, &device.public)).map_err(|_| false)?;
     let slot = format!("device.proposal.v1.{}", HEXLOWER.encode(&key));

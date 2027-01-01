@@ -600,3 +600,68 @@ fn native_isolated_device_round_trip() {
         Err(Error::LostIdentity)
     ));
 }
+
+#[test]
+fn second_admin_can_take_over_without_the_original_machine() {
+    let (a, b, c) = (Machine::new(), Machine::new(), Machine::new());
+    let registry = LocalRegistry(a.dir.path().join("journal"));
+    let first = a.client(&registry);
+    first.create("Premier", T).unwrap();
+    enroll(&a, &b, &registry, Role::Member);
+    let second = b.client(&registry);
+    assert!(second.change_role(b.id(), Role::Admin, T).is_err());
+    assert!(first.change_role(a.id(), Role::Member, T).is_err());
+    first.change_role(b.id(), Role::Admin, T).unwrap();
+    assert!(first.change_role(b.id(), Role::Admin, T).is_err());
+    second.change_role(a.id(), Role::Member, T).unwrap();
+    assert!(first.revoke(b.id(), T).is_err());
+    second.revoke(a.id(), T).unwrap();
+    assert!(first.current_key(T).is_err());
+    enroll(&b, &c, &registry, Role::Member);
+    assert!(c.client(&registry).current_key(T).is_ok());
+}
+
+#[test]
+fn computers_hide_the_reserved_place_and_private_details() {
+    let (a, b, c) = (Machine::new(), Machine::new(), Machine::new());
+    let registry = LocalRegistry(a.dir.path().join("journal"));
+    a.client(&registry).create("Premier", T).unwrap();
+    enroll(&a, &b, &registry, Role::Member);
+    enroll(&a, &c, &registry, Role::Member);
+    let state = a.client(&registry).observe(T).unwrap().1;
+    let list = |current: &Machine, reserved: Option<&Machine>| {
+        serde_json::to_value(desktop::list_computers(
+            &state,
+            current.device.public.id,
+            reserved.map(|m| m.device.public.id),
+            T,
+        ))
+        .unwrap()
+    };
+    assert_eq!(list(&a, None).as_array().unwrap().len(), 3);
+    // La place réservée disparaît, sauf pour l’ordinateur qui l’occupe.
+    let visible = list(&a, Some(&c));
+    assert_eq!(visible.as_array().unwrap().len(), 2);
+    assert_eq!(visible[0]["nom"], "Premier");
+    assert_eq!(visible[0]["principal"], true);
+    assert_eq!(visible[0]["courant"], true);
+    assert_eq!(visible[1]["courant"], false);
+    assert_eq!(list(&c, Some(&c)).as_array().unwrap().len(), 3);
+    assert_eq!(list(&c, Some(&c))[0]["courant"], true);
+    let fields: Vec<_> = visible[0].as_object().unwrap().keys().cloned().collect();
+    assert_eq!(
+        fields,
+        ["courant", "depuis", "modele", "nom", "principal", "systeme"]
+    );
+    assert!(visible[1]["modele"].is_null());
+
+    b.client(&registry)
+        .rename("Ordinateur associé · macos · Apple MacBookPro18,3", T)
+        .unwrap();
+    let updated = a.client(&registry).observe(T).unwrap().1;
+    let remote =
+        serde_json::to_value(desktop::list_computers(&updated, a.id(), Some(c.id()), T)).unwrap();
+    assert_eq!(remote[1]["nom"], "Ordinateur associé");
+    assert_eq!(remote[1]["modele"], "Apple MacBookPro18,3");
+    assert_eq!(remote[1]["systeme"], "macos");
+}

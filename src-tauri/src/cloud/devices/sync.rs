@@ -8,6 +8,9 @@ use crate::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use data_encoding::HEXLOWER;
 use sha2::{Digest, Sha256};
+mod backups;
+pub(crate) use backups::Point;
+pub(super) use backups::{points, restore};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +25,8 @@ pub(super) struct Queue {
     pub last: u64,
     #[serde(default)]
     pub(super) paused: bool,
+    #[serde(default)]
+    pub(super) administrator: bool,
 }
 
 fn slot(device: &Identity) -> String {
@@ -134,6 +139,7 @@ impl Queue {
             pending: None,
             last: 0,
             paused: false,
+            administrator: !joining,
         };
         // Le premier ordinateur ne doit jamais écraser une publication existante.
         if publish {
@@ -348,6 +354,7 @@ pub(super) fn run(
     if q.paused {
         return Err(Error::Denied);
     }
+    q.administrator = state.active(&g.device.public.id)?.role == Role::Admin;
     let epoch = state.epoch;
     let key = g.client().open_current(&g.journal.borrow(), state)?;
     for _ in 0..3 {
@@ -470,6 +477,7 @@ mod tests {
     #[test]
     fn rollback_absence_substitution_et_empreinte_incorrecte() {
         let q = Queue {
+            administrator: false,
             scope: Scope {
                 project: [0; 16],
                 account: [1; 16],

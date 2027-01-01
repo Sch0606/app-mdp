@@ -425,6 +425,11 @@ fn sql_profiles(engine: &str, measure: bool) {
         .unwrap()
         .add_password("A".into(), entry())
         .unwrap();
+    if !measure {
+        let mut other = entry();
+        other.plateforme = "Compte à restaurer".into();
+        la.active_session(ea).unwrap().add_password("R".into(), other).unwrap();
+    }
     assert!(matches!(
         Queue::activate(&ga, &root, &la, ea),
         Err(Error::Format)
@@ -643,6 +648,8 @@ fn sql_profiles(engine: &str, measure: bool) {
         assert!(child.wait().unwrap().success());
         return;
     }
+    // Une vraie copie du document CLS6, ouverte plus bas après les deux éditions.
+    assert_eq!(exchange.borrow_mut()(0, b"archive".to_vec()).unwrap().as_slice(), b"ok\n");
     drop(gb);
     let mut send_b = |raw: Vec<u8>| {
         if offline.get() {
@@ -669,6 +676,12 @@ fn sql_profiles(engine: &str, measure: bool) {
     };
     let bb = gb.refresh(now()).unwrap();
     edit(&la, |e| e.notes = "édition A".into());
+    {
+        let store = la.active_session(ea).unwrap();
+        let mut row = store.load().unwrap()["R"][0].clone();
+        row.notes = "édition R".into();
+        store.update_password("R".into(), 0, row).unwrap();
+    }
     edit(&lb, |e| e.email = "b@example.invalid".into());
     let conflict = Cell::new(false);
     let resume = |epoch| {
@@ -723,6 +736,28 @@ fn sql_profiles(engine: &str, measure: bool) {
         assert_eq!(map["A"][0].email, "b@example.invalid");
         assert_eq!(map["A"][0].totp_secret, entry().totp_secret);
     }
+    // R est compatible. Le changement d’adresse sur l’autre ordinateur exclut
+    // toute restauration de secrets pour A, même avec une filiation identique.
+    let current = ga.refresh(now()).unwrap();
+    let queue = Queue::load(&ga).unwrap().unwrap();
+    let mut points = sync::points(&ga, &current, &queue).unwrap();
+    assert_eq!(points.len(), 1);
+    assert!(sync::points(&gb, &current, &Queue::load(&gb).unwrap().unwrap()).is_err());
+    assert!(sync::restore(&ga, &current, &queue, &la, ea, points.remove(0)).unwrap());
+    let restored = sync::run(&ga, &current, &la, ea, queue, None, |_| {}).unwrap();
+    assert_eq!(restored.1, revision + 3);
+    let map = la.store.lock().unwrap().load().unwrap();
+    assert_eq!(map["R"][0].notes, entry().notes);
+    assert_eq!(map["A"][0].notes, "édition A");
+    assert_eq!(map["A"][0].email, "b@example.invalid");
+    let activity: serde_json::Value = ga.signed("activity", current.head, (), None).unwrap();
+    assert!(activity["activity"].as_array().unwrap().iter().any(|row| {
+        row[0] == serde_json::json!(b.id()) && row[1].as_u64().unwrap_or_default() > 0
+    }));
+    ga.client().change_role(b.id(), Role::Admin, now()).unwrap();
+    assert!(gb.refresh(now()).unwrap().admin(&b.id()).is_ok());
+    ga.client().change_role(b.id(), Role::Member, now()).unwrap();
+    assert!(gb.refresh(now()).unwrap().admin(&b.id()).is_err());
     // Le membre a l’ancienne tête en mémoire. Un renommage impose une
     // relecture complète avec les mêmes droits, puis la révocation les retire.
     let resume_cached = || {
@@ -740,6 +775,7 @@ fn sql_profiles(engine: &str, measure: bool) {
     drop(gb);
     let rotated = ga.refresh(now()).unwrap();
     assert_eq!(rotated.epoch, 2);
+    assert!(sync::points(&ga, &rotated, &Queue::load(&ga).unwrap().unwrap()).unwrap().is_empty());
     assert!(rotated.active(&b.id()).is_err());
     sync::run(
         &ga,

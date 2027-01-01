@@ -365,6 +365,24 @@ impl Client<'_> {
         )
     }
 
+    pub fn change_role(&self, id: Id, role: Role, now: u64) -> Result<Head> {
+        let (_, state) = self.administer(now)?;
+        if id == self.id() || state.active(&id)?.role == role {
+            return Err(Error::Denied);
+        }
+        let change = Change {
+            parent: state.head,
+            at: now,
+            actor: self.id(),
+            epoch: state.epoch,
+            action: match role {
+                Role::Admin => Action::Promote(id),
+                Role::Member => Action::Demote(id),
+            },
+        };
+        self.publish(self.sign(change, None)?, None, now)
+    }
+
     pub fn revoke(&self, id: Id, now: u64) -> Result<Head> {
         let (_, state) = self.administer(now)?;
         state.active(&id)?;

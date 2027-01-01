@@ -94,6 +94,8 @@ pub(super) enum Action {
     Refuse(Id),
     Grant(Receipt),
     Rename(String),
+    Promote(Id),
+    Demote(Id),
     Revoke(Id),
 }
 
@@ -256,6 +258,14 @@ impl State {
                 let m = self.members.get_mut(&id).ok_or(Error::Denied)?;
                 m.authorized = Some(c.at);
                 m.first_epoch = Some(c.epoch);
+            }
+            Action::Promote(id) | Action::Demote(id) => {
+                let role = if matches!(c.action, Action::Promote(_)) { Role::Admin } else { Role::Member };
+                // L’auteur reste administrateur, même quand il retire ce rôle à un autre poste.
+                if c.actor == *id || self.active(id)?.role == role {
+                    return Err(Error::Denied);
+                }
+                self.members.get_mut(id).ok_or(Error::Denied)?.profile.role = role;
             }
             Action::Revoke(id) => {
                 if c.actor == *id {
