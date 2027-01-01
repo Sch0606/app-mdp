@@ -15,6 +15,35 @@ fn hash(bytes: &[u8]) -> [u8; 32] {
 }
 
 #[test]
+fn daily_sync_point_rejects_stale_and_modified_documents_and_preserves_deletions() {
+    let (_dir, s) = fixture();
+    let key = [7; 32];
+    let bound = s.sync_identity().unwrap().0;
+    let (_, _, point, stamp) = s.reconcile(Context { revision: 0, ..SCOPE }, &key, None, &bound, false).unwrap();
+    let mut point = point.unwrap();
+    edit(&s, |e| e.mdp = "version plus récente".into());
+    assert!(matches!(s.restore_sync_point(SCOPE, &key, &point, &stamp), Err(StoreError::StaleEntry)));
+    let stamp = s.sync_stamp().unwrap();
+    point[60] ^= 1;
+    assert!(s.restore_sync_point(SCOPE, &key, &point, &stamp).is_err());
+    point[60] ^= 1;
+    assert!(s.restore_sync_point(SCOPE, &key, &point, &stamp).unwrap());
+    assert_eq!(entry(&s).mdp, "initial fictif");
+    let unchanged = s.sync_stamp().unwrap();
+    assert!(!s.restore_sync_point(SCOPE, &key, &point, &unchanged).unwrap());
+    assert_eq!(s.sync_stamp().unwrap(), unchanged);
+    edit(&s, |e| {
+        e.email = "autre@example.invalid".into();
+        e.mdp = "autre mot de passe".into();
+    });
+    assert!(!s.restore_sync_point(SCOPE, &key, &point, &s.sync_stamp().unwrap()).unwrap());
+    assert_eq!(entry(&s).mdp, "autre mot de passe");
+    s.delete_password("C".into(), 0).unwrap();
+    s.restore_sync_point(SCOPE, &key, &point, &s.sync_stamp().unwrap()).unwrap();
+    assert!(s.load().unwrap()["C"].is_empty());
+}
+
+#[test]
 fn restoration_advances_the_clock_and_preserves_history_and_removals() {
     let (_dir, s) = fixture();
     let sync = PasswordStore::generate_key();

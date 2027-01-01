@@ -93,6 +93,39 @@ impl archive::Context {
 }
 
 impl PasswordStore {
+    // Un point quotidien est un document CLS6, jamais un fichier local CLV6.
+    // Rejouer les valeurs admissibles comme de nouvelles éditions, sans
+    // remplacer le journal courant ni écraser une édition locale concurrente.
+    pub(crate) fn restore_sync_point(
+        &self,
+        context: archive::Context,
+        secret: &[u8],
+        document: &[u8],
+        expected: &[u8; 32],
+    ) -> Result<bool, StoreError> {
+        let backup = context.open_state(secret, document)?;
+        let _writer = self.writer()?;
+        let key = self.require_key()?;
+        let raw = Zeroizing::new(read_bounded(&self.data_file, MAX_VAULT_BYTES)?);
+        if Sha256::digest(raw.as_bytes()).as_slice() != expected {
+            return Err(StoreError::StaleEntry);
+        }
+        let current = Bundle::parse(&raw)?;
+        let before = current.open(key)?;
+        let state = causal::Ledger::restore(&before, &backup)?;
+        // La restauration avance aussi l’horloge causale sans changer de valeur.
+        // Ne pas publier de révision ni annoncer un succès dans ce cas.
+        if before.categories == state.categories {
+            return Ok(false);
+        }
+        context.seal_state(secret, &state)?;
+        let bytes = Bundle::seal(current.header, key, &state)?;
+        if !self.verified_replace(bytes, &state, Some(key), |_, _| Ok(()))? {
+            return Err(StoreError::UncertainWrite);
+        }
+        Ok(true)
+    }
+
     pub(crate) fn sync_identity(&self) -> Result<(String, bool), StoreError> {
         let state = self.load_state()?;
         let ledger = state.causal.as_ref().ok_or(StoreError::InvalidVersion)?;
