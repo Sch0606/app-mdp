@@ -496,193 +496,66 @@ async fn statut_cloud(
 }
 
 #[tauri::command]
-async fn creer_compte_cloud(
+async fn supprimer_compte_cloud(
     window: tauri::WebviewWindow,
     state: State<'_, cloud::Cloud>,
+    local: State<'_, AppState>,
     email: String,
     mot_de_passe_cloud: String,
 ) -> cloud::Reply {
-    let action = cloud::Action::SignUp(email, zeroize::Zeroizing::new(mot_de_passe_cloud));
-    state.execute(window.label(), action).await
+    main_only(window.label())?;
+    drop(local.active_session(local.epoch()?)?);
+    state.execute(window.label(), cloud::Action::Delete(email, mot_de_passe_cloud.into())).await
 }
 
 #[tauri::command]
-async fn connecter_cloud(
+async fn profil_local_cloud(
     window: tauri::WebviewWindow,
     state: State<'_, cloud::Cloud>,
-    email: String,
-    mot_de_passe_cloud: String,
+    local: State<'_, AppState>,
 ) -> cloud::Reply {
-    let action = cloud::Action::SignIn(email, zeroize::Zeroizing::new(mot_de_passe_cloud));
-    state.execute(window.label(), action).await
+    main_only(window.label())?;
+    let epoch = local.epoch()?;
+    drop(local.active_session(epoch)?);
+    let profile = state
+        .execute(window.label(), cloud::Action::DesktopProfile)
+        .await?;
+    drop(local.active_session(epoch)?);
+    Ok(profile)
 }
 
 #[tauri::command]
-async fn confirmer_email_cloud(
+async fn actualiser_photo_cloud(
     window: tauri::WebviewWindow,
     state: State<'_, cloud::Cloud>,
-    email: String,
-    code: String,
+    local: State<'_, AppState>,
+    reference: String,
+    photo: String,
+    restaurer: bool,
 ) -> cloud::Reply {
-    let action = cloud::Action::Verify(email, zeroize::Zeroizing::new(code));
-    state.execute(window.label(), action).await
+    main_only(window.label())?;
+    let epoch = local.epoch()?;
+    drop(local.active_session(epoch)?);
+    let result = state
+        .execute(window.label(), cloud::Action::Photo { reference, photo, restaurer })
+        .await?;
+    drop(local.active_session(epoch)?);
+    Ok(result)
 }
 
 #[tauri::command]
-async fn renvoyer_code_cloud(
+async fn ouvrir_portail_cloud(
     window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-    email: String,
-) -> cloud::Reply {
-    state
-        .execute(window.label(), cloud::Action::Resend(email))
-        .await
-}
-
-fn preuve_cloud(password: String, factor: Option<String>, code: Option<String>) -> cloud::Proof {
-    cloud::Proof {
-        password: password.into(),
-        factor,
-        code: code.map(Into::into),
-    }
-}
-
-#[tauri::command]
-async fn demander_recuperation_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-    email: String,
-) -> cloud::Reply {
-    let action = cloud::Security::Recover(email);
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn verifier_recuperation_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-    code: String,
-) -> cloud::Reply {
-    let action = cloud::Security::Email(code.into());
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn verifier_totp_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-    facteur: String,
-    code: String,
-) -> cloud::Reply {
-    let action = cloud::Security::Totp(facteur, code.into());
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn reinitialiser_mot_de_passe_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-    mot_de_passe_cloud: String,
-) -> cloud::Reply {
-    let action = cloud::Security::Password(mot_de_passe_cloud.into());
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn lister_appareils_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-) -> cloud::Reply {
-    let action = cloud::Security::List;
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn associer_appareil_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-    nom: String,
-    mot_de_passe_cloud: String,
-    facteur: Option<String>,
-    code: Option<String>,
-) -> cloud::Reply {
-    let action = cloud::Security::Enroll {
-        name: nom,
-        proof: preuve_cloud(mot_de_passe_cloud, facteur, code),
-    };
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn afficher_uri_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-) -> cloud::Reply {
-    let action = cloud::Security::Uri;
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn activer_appareil_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-    code: String,
-) -> cloud::Reply {
-    let action = cloud::Security::Activate(code.into());
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn retirer_appareil_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-    appareil: String,
-    mot_de_passe_cloud: String,
-    facteur: Option<String>,
-    code: Option<String>,
-) -> cloud::Reply {
-    let action = cloud::Security::Remove {
-        id: appareil,
-        proof: preuve_cloud(mot_de_passe_cloud, facteur, code),
-    };
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn annuler_verification_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-) -> cloud::Reply {
-    let action = cloud::Security::Cancel;
-    state
-        .execute(window.label(), cloud::Action::Security(action))
-        .await
-}
-
-#[tauri::command]
-async fn deconnecter_cloud(
-    window: tauri::WebviewWindow,
-    state: State<'_, cloud::Cloud>,
-) -> cloud::Reply {
-    state.execute(window.label(), cloud::Action::SignOut).await
+    app: AppHandle,
+    sombre: bool,
+    inscription: Option<bool>,
+) -> Result<(), String> {
+    main_only(window.label())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        cloud::portal::open(app, sombre, inscription.unwrap_or(false))
+    })
+    .await
+    .map_err(|_| "Impossible d’ouvrir le portail Clave.")?
 }
 
 fn biometry_state(app: &AppHandle, enrolled: Option<bool>) -> BiometryUiStatus {
@@ -2896,6 +2769,7 @@ pub fn run() {
     builder
         .setup(|app| {
             // Après l’initialisation du greffon d’instance unique, avant tout renouvellement.
+            app.manage(cloud::portal::Portal::default());
             app.manage(cloud::Cloud::from_environment(
                 app.path().app_local_data_dir().ok(),
                 app.handle(),
@@ -3016,22 +2890,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             auth_status,
             statut_cloud,
+            supprimer_compte_cloud,
+            profil_local_cloud,
+            actualiser_photo_cloud,
             gerer_ordinateurs_cloud,
-            creer_compte_cloud,
-            connecter_cloud,
-            confirmer_email_cloud,
-            renvoyer_code_cloud,
-            demander_recuperation_cloud,
-            verifier_recuperation_cloud,
-            verifier_totp_cloud,
-            reinitialiser_mot_de_passe_cloud,
-            lister_appareils_cloud,
-            associer_appareil_cloud,
-            afficher_uri_cloud,
-            activer_appareil_cloud,
-            retirer_appareil_cloud,
-            annuler_verification_cloud,
-            deconnecter_cloud,
+            ouvrir_portail_cloud,
             biometrie_status,
             activer_biometrie,
             desactiver_biometrie,

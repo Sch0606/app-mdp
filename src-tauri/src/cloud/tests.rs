@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 mod mfa_flow;
+#[cfg(all(debug_assertions, portail_embarque))]
+mod real_email;
 pub(super) use mfa_flow::approve_pairing;
 
 #[cfg(all(windows, debug_assertions))]
@@ -11,11 +13,17 @@ mod windows_otp;
 
 #[derive(Default)]
 struct Fake {
+    captcha: Option<Zeroizing<String>>,
     responses: VecDeque<Result<Value, Error>>,
     calls: Vec<(Endpoint, Value, Option<String>)>,
+    before_reply: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Transport for Fake {
+    fn replace_captcha(&mut self, proof: Option<Zeroizing<String>>) -> Option<Zeroizing<String>> {
+        std::mem::replace(&mut self.captcha, proof)
+    }
+
     fn registration(&self, _: &str) -> Result<transport::Registration, Error> {
         Ok(transport::Registration {
             clave_device_v1: "ab".repeat(32),
@@ -33,6 +41,9 @@ impl Transport for Fake {
             serde_json::from_slice(&body).unwrap(),
             bearer.map(str::to_owned),
         ));
+        if let Some(check) = self.before_reply.take() {
+            check();
+        }
         self.responses
             .pop_front()
             .expect("appel inattendu")
@@ -65,12 +76,39 @@ fn signed_in() -> (Auth, Fake) {
 }
 
 #[test]
+fn captcha_is_sent_once_to_auth_and_never_used_for_another_attempt() {
+    for (endpoint, action) in [
+        (Endpoint::SignIn, Action::SignIn(EMAIL.into(), password())),
+        (Endpoint::SignUp, Action::SignUp(EMAIL.into(), password())),
+        (Endpoint::Recover, Action::Security(Security::Recover(EMAIL.into()))),
+        (Endpoint::Resend, Action::Resend(EMAIL.into())),
+    ] {
+        let mut client = Fake::default();
+        client.replace_captcha(Some(String::from("preuve-fictive").into()));
+        client.responses.push_back(Err(Error::Unavailable));
+        let _ = Auth::default().handle(&mut client, action);
+        assert_eq!(client.calls.len(), 1);
+        let (target, body, bearer) = &client.calls[0];
+        assert_eq!(*target, endpoint);
+        assert_eq!(body["gotrue_meta_security"]["captcha_token"], "preuve-fictive");
+        assert_eq!(body["email"], EMAIL);
+        assert!(bearer.is_none() && client.captcha.is_none());
+        client.responses.push_back(Err(Error::Unavailable));
+        let _ = Auth::default().handle(&mut client, Action::SignIn(EMAIL.into(), password()));
+        assert!(client.calls[1].1.get("gotrue_meta_security").is_none());
+    }
+}
+
+#[test]
 fn signup_rejects_invalid_passwords_before_network() {
     let mut auth = Auth::default();
     let mut client = Fake::default();
     for input in [
         "🔒".repeat(11),
         " ".repeat(12),
+        "a".repeat(72),
+        "Mot de passe 123!".into(),
+        "🔒".repeat(12),
         "a".repeat(73),
         "界".repeat(25),
         "🔒".repeat(19),
@@ -87,11 +125,11 @@ fn signup_preserves_unicode_and_spaces_and_accepts_exact_limits() {
     let mut auth = Auth::default();
     let mut client = Fake::default();
     for input in [
-        "  abcdefgh  ".to_owned(),
-        "🔒".repeat(12),
-        "e\u{301}".repeat(6),
-        "é".repeat(36),
-        "a".repeat(72),
+        "  un été ici  ".to_owned(),
+        format!("{}🔑", "🔒".repeat(11)),
+        format!("{}{}", "e\u{301}".repeat(5), "àé"),
+        format!("{}à", "é".repeat(35)),
+        format!("{}b", "a".repeat(71)),
     ] {
         client.responses.push_back(Ok(json!({"id":"test"})));
         let action = Action::SignUp(EMAIL.into(), Zeroizing::new(input.clone()));
@@ -612,6 +650,69 @@ fn offline_restart_can_retry_or_forget_without_a_bearer() {
     auth.refresh_if_due(&mut client);
     assert_eq!(client.calls.len(), 4);
     assert_eq!(profile.start().status(), Status::Deconnecte);
+}
+
+#[test]
+fn restart_during_refresh_can_still_validate_the_saved_session() {
+    let (profile, first, mut client) = Profile::saved();
+    drop(first);
+    let mut auth = profile.start();
+    let mut storage = Storage::new(profile.dir.path().into(), profile.keychain.clone());
+    // État du trousseau au redémarrage si Clave s’arrête en plein échange.
+    client.before_reply = Some(Box::new(move || {
+        let record = storage
+            .load()
+            .unwrap()
+            .expect("reprise perdue pendant la requête");
+        assert!(record.refresh == "refresh-1");
+    }));
+    client.responses.push_back(Err(Error::Unavailable));
+    auth.refresh_if_due(&mut client);
+    assert_eq!(auth.status(), Status::EnAttente);
+    drop(auth);
+    let mut restart = profile.start();
+    client.responses.push_back(Ok(tokens(2)));
+    restart.refresh_if_due(&mut client);
+    assert_eq!(restart.status(), Status::ConnectePersistant);
+    assert_eq!(client.calls[2].1, json!({"refresh_token":"refresh-1"}));
+    assert!(profile.start().restoring.unwrap().0.refresh == "refresh-2");
+}
+
+#[test]
+fn wake_with_a_network_outage_only_pauses_the_second_computer() {
+    let (pc1, first, client1) = Profile::saved();
+    let pc2 = Profile::new();
+    let mut second = pc2.start();
+    let mut client2 = Fake::default();
+    client2
+        .responses
+        .extend([Ok(tokens(2)), Err(Error::Unavailable), Ok(tokens(3))]);
+    let login = Action::SignIn(EMAIL.into(), password());
+    assert_eq!(
+        second.handle(&mut client2, login),
+        Ok(Status::ConnectePersistant)
+    );
+
+    // La première commande au réveil peut précéder le prochain contrôle périodique.
+    second.session.as_mut().unwrap().wall = SystemTime::now();
+    assert_eq!(
+        second.handle(&mut client2, Action::SyncStatus),
+        Ok(Status::EnAttente)
+    );
+    assert_eq!(
+        second.handle(&mut client2, Action::Status),
+        Ok(Status::EnAttente)
+    );
+    assert_eq!(client2.calls.len(), 2);
+    assert!(pc2.start().restoring.unwrap().0.refresh == "refresh-2");
+    second.session.as_mut().unwrap().next = Instant::now();
+    second.refresh_if_due(&mut client2);
+    assert_eq!(second.status(), Status::ConnectePersistant);
+    assert_eq!(client2.calls[2].1, json!({"refresh_token":"refresh-2"}));
+    assert!(pc2.start().restoring.unwrap().0.refresh == "refresh-3");
+    assert_eq!(first.status(), Status::ConnectePersistant);
+    assert!(pc1.start().restoring.unwrap().0.refresh == "refresh-1");
+    assert_eq!(client1.calls.len(), 1);
 }
 
 #[test]

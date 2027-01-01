@@ -1,4 +1,5 @@
 //! Les preuves viennent exclusivement d’Auth. Aucun défi ni jeton ne passe par la WebView.
+mod address_change;
 mod devices;
 mod recovery;
 
@@ -11,11 +12,24 @@ pub(crate) enum Security {
     Email(Zeroizing<String>),
     Totp(String, Zeroizing<String>),
     Password(Zeroizing<String>),
+    ChangePassword {
+        proof: Proof,
+        next: Zeroizing<String>,
+    },
+    ChangeAddress(String),
+    ConfirmAddress(Zeroizing<String>),
+    Disable(Proof),
     List,
-    Enroll { name: String, proof: Proof },
+    Enroll {
+        name: String,
+        proof: Proof,
+    },
     Uri,
     Activate(Zeroizing<String>),
-    Remove { id: String, proof: Proof },
+    Remove {
+        id: String,
+        proof: Proof,
+    },
     Cancel,
 }
 
@@ -28,9 +42,9 @@ pub(crate) struct Proof {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PairingCode {
-    demande: String,
-    facteur: String,
-    code: String,
+    pub(super) demande: String,
+    pub(super) facteur: String,
+    pub(super) code: String,
 }
 
 impl Drop for PairingCode {
@@ -200,19 +214,22 @@ impl Session {
     }
 
     pub(super) fn verified_session(&self) -> Option<String> {
+        self.sync_session(self.email_verified)
+    }
+
+    pub(super) fn sync_session(&self, email_verified: bool) -> Option<String> {
         let claims = self.claims().ok()?;
         // Aligner l’envoi de la preuve sur les exigences de la passerelle.
         // Celle-ci valide elle-même le JWT et la session en base.
         let methods = claims.amr.as_ref()?;
         let has = |name| methods.iter().any(|entry| entry.method == name);
-        (claims.aal == "aal2"
+        let email = email_verified && !self.tokens.user.protected() && claims.aal == "aal1";
+        ((email || (claims.aal == "aal2" && has("totp") && !self.tokens.user.devices().is_empty()))
             && claims.role.as_deref() == Some("authenticated")
             && claims.aud.as_ref()?.as_str() == Some("authenticated")
             && claims.is_anonymous == Some(false)
             && has("password")
-            && has("totp")
             && !has("recovery")
-            && !self.tokens.user.devices().is_empty()
             && transport::valid_id(&claims.sub)
             && transport::valid_id(&claims.session_id))
         .then_some(claims.session_id)
@@ -231,7 +248,7 @@ impl Session {
         client.request(endpoint, bytes, Some(&self.tokens.access_token))
     }
 
-    fn user(&self, client: &mut impl Transport) -> Result<Identity, Error> {
+    pub(super) fn user(&self, client: &mut impl Transport) -> Result<Identity, Error> {
         let bytes = self.send(client, Endpoint::User, None)?;
         let user: Identity = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)?;
         if user.id != self.tokens.user.id
@@ -305,6 +322,12 @@ impl Session {
 
 enum Step {
     Email(String),
+    Address {
+        account: String,
+        current: String,
+        next: String,
+        current_confirmed: bool,
+    },
     Login(Session),
     Recovery(Session),
     Password(Session),
@@ -342,7 +365,7 @@ impl Flow {
 
     fn cancel(self, client: &mut impl Transport) {
         let session = match self.step {
-            Step::Email(_) => return,
+            Step::Email(_) | Step::Address { .. } => return,
             Step::Login(s) | Step::Recovery(s) | Step::Password(s) => s,
             Step::Enrollment { session, id, .. } => {
                 // Une réponse perdue a pu cacher la validation du facteur.
@@ -379,6 +402,9 @@ impl Auth {
             .as_ref()
             .and_then(|pair| pair.target(&input.demande, &sid, lock, now))
             .ok_or(Error::StepExpired)?;
+        if current.email_verified && !current.tokens.user.protected() && input.facteur == "email" {
+            return Ok(PairingApproval(target));
+        }
         if !current.tokens.user.has(&input.facteur) {
             return Err(Error::NoFactor);
         }
@@ -493,6 +519,14 @@ impl Auth {
                 self.verify_totp(client, &id, &code)
             }
             Security::Password(password) if self.session.is_none() => self.reset(client, &password),
+            Security::ChangePassword { proof, next } if self.flow.is_none() => {
+                self.change_password(client, proof, &next)
+            }
+            Security::ChangeAddress(email) if self.flow.is_none() => {
+                self.change_address(client, &email)
+            }
+            Security::ConfirmAddress(code) => self.confirm_address(client, &code),
+            Security::Disable(proof) if self.flow.is_none() => self.disable(client, proof),
             Security::List if self.flow.is_none() => {
                 let user = self.active()?.user(client)?;
                 let devices = user.devices();

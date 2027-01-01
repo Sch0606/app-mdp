@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vérification anti-robot · Clave</title>
+  <style>
+    :root { color-scheme: light dark; font: 1rem system-ui, sans-serif; }
+    body { margin: 0; text-align: center; }
+    body[data-parent=""] { display: grid; min-height: 100dvh; place-content: center; }
+    body[data-parent=""] main { padding: 1rem; }
+    body:not([data-parent=""]) h1, body:not([data-parent=""]) p { display: none; }
+    h1 { font-size: 1.25rem; }
+    #widget { display: flex; justify-content: center; }
+  </style>
+</head>
+<body data-site="SITE_KEY" data-parent="PARENT_ORIGIN">
+  <main>
+    <h1>Vérification anti-robot de Clave</h1>
+    <div id="widget"></div>
+    <p role="status">Vérification en cours…</p>
+  </main>
+  <script src="/turnstile.js"></script>
+</body>
+</html>

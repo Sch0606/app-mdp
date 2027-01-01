@@ -14,6 +14,21 @@ fn claims(sid: &str) -> Value {
     })
 }
 
+#[test]
+fn email_sync_requires_a_password_session_and_no_verified_factor() {
+    let mut c = claims(C);
+    c["aal"] = json!("aal1");
+    c["amr"] = json!([{"method":"password"}]);
+    let parse = |c, ids: &[&str]| Session::parse(&serde_json::to_vec(&exchange(c, ids)).unwrap()).unwrap();
+    let mut current = parse(c.clone(), &[]);
+    assert_eq!(current.verified_session(), None);
+    current.email_verified = true;
+    assert_eq!(current.verified_session().as_deref(), Some(C));
+    assert_eq!(parse(c.clone(), &[B]).sync_session(true), None);
+    c["amr"] = json!([{"method":"recovery"}]);
+    assert_eq!(parse(c, &[]).sync_session(true), None);
+}
+
 fn exchange(c: Value, ids: &[&str]) -> Value {
     let mut result = session(ids, "aal1", "fictif");
     result["user"]["id"] = json!(A);
@@ -273,6 +288,7 @@ fn desktop_signup_otp_totp_and_resume() {
         Ok(exchange(aal1(D, "otp"), &[])),
         Ok(exchange(aal1(C, "password"), &[])),
         Ok(enrollment(B)),
+        Ok(exchange(aal1(C, "password"), &[])["user"].clone()),
         Ok(challenge(D)),
         Ok(verified.clone()),
         Ok(verified["user"].clone()),

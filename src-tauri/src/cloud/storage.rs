@@ -1,5 +1,5 @@
 //! Le fichier local ne contient qu’un identifiant aléatoire de trousseau.
-//! Une rotation interrompue laisse le marqueur en attente et interdit la reprise.
+//! Une écriture interrompue laisse le marqueur en attente et interdit la reprise.
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
@@ -139,7 +139,7 @@ impl Storage {
         Ok(Some(record))
     }
 
-    // Retirer l’autorisation de reprise avant de consommer un jeton à usage unique.
+    // Suspendre la reprise pendant une écriture, une association ou une déconnexion.
     pub fn suspend(&self) -> Result<(), ()> {
         fs::rename(&self.active, &self.pending).map_err(|_| ())?;
         self.sync_dir()

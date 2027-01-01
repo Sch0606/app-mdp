@@ -2,6 +2,7 @@
 use super::*;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 
+mod account;
 mod desktop;
 pub(in crate::cloud) use desktop::approve_pairing;
 
@@ -375,78 +376,125 @@ fn reset_distinguishes_expiration_lost_response_and_failed_revocation() {
 }
 
 #[test]
-fn enrollment_is_confirmed_before_activation_then_a_backup_authorizes_removal() {
+fn enrollment_is_confirmed_before_activation_and_blocks_a_second_app() {
     let (mut auth, mut client) = (Auth::default(), Fake::default());
+    client.responses.extend([
+        Ok(session(&[], "aal1", "login")),
+        Ok(session(&[], "aal1", "reauth")),
+        Ok(enrollment(A)),
+    ]);
+    auth.handle(&mut client, Action::SignIn(EMAIL.into(), password()))
+        .unwrap();
+    let result = action(
+        &mut auth,
+        &mut client,
+        Security::Enroll {
+            name: "Aegis".into(),
+            proof: proof(None),
+        },
+    )
+    .unwrap();
+    assert!(matches!(result, Status::Association(_)));
+    assert!(!serde_json::to_string(&result).unwrap().contains("otpauth"));
+    assert_eq!(
+        client.calls.last().unwrap().1,
+        json!({"factor_type":"totp","issuer":"Clave Cloud","friendly_name":"Aegis"})
+    );
+    let uri = action(&mut auth, &mut client, Security::Uri).unwrap();
+    assert!(matches!(uri, Status::Uri(_)));
+    assert!(!format!("{uri:?}").contains("TEST"));
     client
         .responses
-        .push_back(Ok(session(&[], "aal1", "login")));
+        .extend([Ok(user(&[])), Ok(challenge(C)), Err(Error::InvalidTotp)]);
     assert_eq!(
-        auth.handle(&mut client, Action::SignIn(EMAIL.into(), password())),
+        action(&mut auth, &mut client, Security::Activate(code())),
+        Err(Error::InvalidTotp)
+    );
+    assert!(auth
+        .session
+        .as_ref()
+        .unwrap()
+        .tokens
+        .user
+        .factors()
+        .is_empty());
+    client.responses.extend([
+        Ok(user(&[])),
+        Ok(challenge(D)),
+        Ok(session(&[A], "aal2", "reauth")),
+        Ok(user(&[A])),
+        Ok(Value::Null),
+    ]);
+    assert_eq!(
+        action(&mut auth, &mut client, Security::Activate(code())),
         Ok(Status::Connecte)
     );
-    for (id, name, previous, new) in [
-        (A, "Principal", vec![], vec![A]),
-        (B, "Secours", vec![A], vec![A, B]),
-    ] {
-        client
-            .responses
-            .push_back(Ok(session(&previous, "aal1", "reauth")));
-        if id == B {
-            client.responses.extend([
-                Ok(challenge(C)),
-                Ok(session(&previous, "aal2", "reauth")),
-                Ok(user(&previous)),
-            ]);
-        }
-        client.responses.push_back(Ok(enrollment(id)));
-        let result = action(
+    assert_eq!(
+        action(&mut auth, &mut client, Security::Uri),
+        Err(Error::StepExpired)
+    );
+    client.responses.push_back(Ok(user(&[A])));
+    assert!(
+        matches!(action(&mut auth, &mut client, Security::List), Ok(Status::Appareils(v)) if v.len() == 1)
+    );
+    assert_eq!(
+        action(
             &mut auth,
             &mut client,
             Security::Enroll {
-                name: name.into(),
-                proof: proof(previous.first().copied()),
-            },
-        )
+                name: "Autre".into(),
+                proof: proof(Some(A)),
+            }
+        ),
+        Err(Error::TooManyFactors)
+    );
+    assert_eq!(auth.status(), Status::Connecte);
+}
+
+#[test]
+fn another_pc_cannot_add_an_app_before_or_during_enrollment() {
+    let (mut auth, mut client) = (Auth::default(), Fake::default());
+    let add = || Security::Enroll {
+        name: "Aegis".into(),
+        proof: proof(None),
+    };
+    client.responses.extend([
+        Ok(session(&[], "aal1", "login")),
+        Ok(session(&[B], "aal1", "reauth")),
+        Ok(Value::Null),
+    ]);
+    auth.handle(&mut client, Action::SignIn(EMAIL.into(), password()))
         .unwrap();
-        assert!(matches!(result, Status::Association(_)));
-        assert!(!serde_json::to_string(&result).unwrap().contains("otpauth"));
-        assert_eq!(
-            client.calls.last().unwrap().1,
-            json!({"factor_type":"totp","issuer":"Clave Cloud","friendly_name":name})
-        );
-        let uri = action(&mut auth, &mut client, Security::Uri).unwrap();
-        assert!(matches!(uri, Status::Uri(_)));
-        assert!(!format!("{uri:?}").contains("TEST"));
-        client
-            .responses
-            .extend([Ok(challenge(C)), Err(Error::InvalidTotp)]);
-        assert_eq!(
-            action(&mut auth, &mut client, Security::Activate(code())),
-            Err(Error::InvalidTotp)
-        );
-        assert_eq!(
-            auth.session.as_ref().unwrap().tokens.user.factors().len(),
-            previous.len()
-        );
-        client.responses.extend([
-            Ok(challenge(D)),
-            Ok(session(&new, "aal2", "reauth")),
-            Ok(user(&new)),
-            Ok(Value::Null),
-        ]);
-        assert_eq!(
-            action(&mut auth, &mut client, Security::Activate(code())),
-            Ok(Status::Connecte)
-        );
-        assert_eq!(
-            action(&mut auth, &mut client, Security::Uri),
-            Err(Error::StepExpired)
-        );
-        client.responses.push_back(Ok(user(&new)));
-        assert!(
-            matches!(action(&mut auth,&mut client,Security::List),Ok(Status::Appareils(v)) if v.len()==new.len())
-        );
-    }
+    assert_eq!(
+        action(&mut auth, &mut client, add()),
+        Err(Error::TooManyFactors)
+    );
+    client.responses.extend([
+        Ok(session(&[], "aal1", "reauth")),
+        Ok(enrollment(A)),
+        Ok(user(&[B])),
+    ]);
+    assert!(matches!(
+        action(&mut auth, &mut client, add()),
+        Ok(Status::Association(_))
+    ));
+    assert_eq!(
+        action(&mut auth, &mut client, Security::Activate(code())),
+        Err(Error::TooManyFactors)
+    );
+    assert_eq!(client.calls.last().unwrap().0, Endpoint::User);
+}
+
+#[test]
+fn legacy_accounts_can_remove_an_extra_app_but_not_the_last_one() {
+    let mut auth = Auth {
+        session: Some(
+            Session::parse(&serde_json::to_vec(&session(&[A, B], "aal2", "login")).unwrap())
+                .unwrap(),
+        ),
+        ..Auth::default()
+    };
+    let mut client = Fake::default();
     let remove = |id: &str, other: &str| Security::Remove {
         id: id.into(),
         proof: proof(Some(other)),
@@ -501,15 +549,92 @@ fn omitted_factors_are_checked_before_accepting_password_or_rotation() {
     let mut restart = profile.start();
     client
         .responses
-        .extend([Ok(partial), Err(Error::Unavailable), Ok(Value::Null)]);
+        .extend([Ok(partial), Err(Error::Revoked), Ok(Value::Null)]);
     restart.refresh_if_due(&mut client);
     assert_eq!(restart.status(), Status::Expire);
     assert!(profile.keychain.lock().unwrap().bytes.is_none());
 }
 
 #[test]
+fn refresh_waits_for_the_profile_without_reusing_the_consumed_token() {
+    let (profile, first, mut client) = Profile::saved();
+    drop(first);
+    let mut auth = profile.start();
+    let mut partial = session(&[A], "aal2", "pc2");
+    partial["user"].as_object_mut().unwrap().remove("factors");
+    client
+        .responses
+        .extend([Ok(partial.clone()), Err(Error::Unavailable), Ok(user(&[A]))]);
+    auth.refresh_if_due(&mut client);
+    assert_eq!(auth.status(), Status::EnAttente);
+    assert_eq!(
+        auth.handle(&mut client, Action::SyncStatus),
+        Ok(Status::EnAttente)
+    );
+    assert_eq!(
+        auth.handle(&mut client, Action::Profile),
+        Ok(Status::EnAttente)
+    );
+    assert_eq!(
+        auth.handle(&mut client, Action::DesktopProfile),
+        Ok(Status::EnAttente)
+    );
+    assert!(profile.start().restoring.unwrap().0.refresh == "refresh-1");
+    auth.refresh_if_due(&mut client);
+    assert_eq!(client.calls.len(), 3);
+    auth.restoring.as_mut().unwrap().1 = Instant::now();
+    auth.refresh_if_due(&mut client);
+    assert_eq!(client.calls[3].0, Endpoint::User);
+    assert_eq!(
+        client.calls[3].2.as_deref(),
+        partial["access_token"].as_str()
+    );
+    assert_eq!(auth.status(), Status::ConnectePersistant);
+    assert!(profile.start().restoring.unwrap().0.refresh == "rotation-fictive");
+}
+
+#[test]
+fn pending_profile_uses_the_new_refresh_token_after_sleep_and_stops_on_logout() {
+    let (profile, mut auth, mut client) = Profile::saved();
+    let mut partial = session(&[A], "aal2", "pc2");
+    partial["user"].as_object_mut().unwrap().remove("factors");
+    let mut rotated = partial.clone();
+    rotated["refresh_token"] = json!("renouvellement-suivant");
+    client.responses.extend([
+        Ok(partial),
+        Err(Error::Limited),
+        Ok(rotated.clone()),
+        Err(Error::Unavailable),
+        Ok(Value::Null),
+    ]);
+    auth.session.as_mut().unwrap().next = Instant::now();
+    auth.refresh_if_due(&mut client);
+    assert_eq!(auth.status(), Status::EnAttente);
+    auth.pending_profile.as_mut().unwrap().wall = SystemTime::now();
+    auth.session.as_mut().unwrap().wall = SystemTime::now();
+    auth.refresh_if_due(&mut client);
+    assert_eq!(
+        client.calls[3].1,
+        json!({"refresh_token":"rotation-fictive"})
+    );
+    assert_eq!(auth.status(), Status::EnAttente);
+    assert_eq!(
+        auth.handle(&mut client, Action::SignOut),
+        Ok(Status::Deconnecte)
+    );
+    assert_eq!(client.calls[5].0, Endpoint::SignOut);
+    assert_eq!(
+        client.calls[5].2.as_deref(),
+        rotated["access_token"].as_str()
+    );
+    assert!(auth.pending_profile.is_none());
+    auth.refresh_if_due(&mut client);
+    assert_eq!(profile.start().status(), Status::Deconnecte);
+}
+
+#[test]
 fn cancelling_an_enrollment_only_deletes_a_still_unverified_factor() {
-    for active in [true, false] {
+    for (active, pending) in [(true, false), (false, false), (false, true)] {
         let (mut auth, mut client) = (Auth::default(), Fake::default());
         let mut profile = user(&[A]);
         if !active {
@@ -534,10 +659,21 @@ fn cancelling_an_enrollment_only_deletes_a_still_unverified_factor() {
             },
         )
         .unwrap();
+        if pending {
+            client.responses.push_front(Err(Error::Unavailable));
+            auth.session.as_mut().unwrap().wall = SystemTime::now();
+            auth.refresh_if_due(&mut client);
+            assert_eq!(auth.status(), Status::EnAttente);
+        }
         assert_eq!(
             action(&mut auth, &mut client, Security::Cancel),
-            Ok(Status::Connecte)
+            Ok(if pending {
+                Status::EnAttente
+            } else {
+                Status::Connecte
+            })
         );
+        assert!(auth.flow.is_none());
         assert_eq!(
             client
                 .calls
@@ -545,6 +681,13 @@ fn cancelling_an_enrollment_only_deletes_a_still_unverified_factor() {
                 .any(|(e, _, _)| *e == Endpoint::Remove(A.into())),
             !active
         );
+        if pending {
+            client
+                .responses
+                .push_back(Ok(session(&[], "aal1", "login")));
+            auth.session.as_mut().unwrap().wall = SystemTime::now();
+            auth.refresh_if_due(&mut client);
+        }
         assert_eq!(
             action(&mut auth, &mut client, Security::Uri),
             Err(Error::StepExpired)

@@ -1,5 +1,6 @@
 //! Deux processus Tauri de validation, WebView2 et trousseau Windows réels.
 //! Les seules réponses Auth possibles sont les réponses fictives du scénario.
+use super::portal::Demand;
 use super::*;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -111,23 +112,44 @@ fn run_webview(dir: &Path, stage: &str) {
         }
         _ => panic!("Étape de test inconnue"),
     };
+    let server = tiny_http::Server::http(("127.0.0.1", 0)).unwrap();
+    let port = server.server_addr().to_ip().unwrap().port();
+    let mut portal = portal::Connection::new(port, false);
+    let url = format!("http://127.0.0.1:{port}/test#{}", portal.key.as_str());
     let script = r#"
         window.addEventListener('DOMContentLoaded', async () => {
+            let ticket = location.hash.slice(1)
+            async function post(path, body) {
+                const response = await fetch('/api/' + path, { method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Clave-Portail': ticket },
+                    body: JSON.stringify(body) })
+                const data = await response.json()
+                if (data.error) throw data.error
+                return data
+            }
             const email = 'test@example.invalid'
             const credentials = {email, motDePasseCloud:'compte-fictif'}
             let step = 0
             async function expectStatus(command, args, expected) {
                 step++
-                if (await window.__TAURI__.core.invoke(command, args) !== expected) throw Error()
+                const requete = {command, ...args}
+                const protectedCommand = ['creer_compte_cloud', 'renvoyer_code_cloud', 'connecter_cloud'].includes(command)
+                const body = turnstile && protectedCommand ? {requete, captchaToken:'preuve-fictive'} : requete
+                if (await post('compte', body) !== expected) throw Error()
             }
             async function denied(code, message) {
                 step++
-                try { await window.__TAURI__.core.invoke('confirmer_email_cloud', {email,code}) }
+                try { await post('compte', {command:'confirmer_email_cloud',email,code}) }
                 catch (error) { if (typeof error === 'string' && error.startsWith(message)) return }
                 throw Error()
             }
+            let turnstile = false
             try {
+                const session = await post('ouvrir', {})
+                turnstile = session.turnstile
+                ticket = session.ticket || session
                 CHECKS
+                await post('retour', {})
                 document.title = 'otp-ok'
             } catch { document.title = 'otp-erreur-' + step }
         }, {once:true})
@@ -135,23 +157,33 @@ fn run_webview(dir: &Path, stage: &str) {
     .replace("CHECKS", checks);
     let profile = dir.join(format!("webview-{stage}"));
     let cloud = Cloud::start(client, Some(Storage::new(dir.into(), TestKeychain)));
+    std::thread::spawn(move || {
+        while let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(30)) {
+            if req.url() == "/test" {
+                req.respond(
+                    tiny_http::Response::from_string("<!doctype html>").with_header(
+                        tiny_http::Header::from_bytes("Content-Type", "text/html").unwrap(),
+                    ),
+                )
+                .unwrap();
+            } else if portal.handle(req, |demand, captcha| match demand {
+                Demand::Account(action) => async_runtime::block_on(cloud.submit_with_captcha(action, captcha)),
+                Demand::Computers(_) | Demand::Register(..) => {
+                    Err("Coffre fermé dans ce banc.".into())
+                }
+            }) {
+                break;
+            }
+        }
+    });
     let (tx, rx) = mpsc::channel();
     let app = tauri::Builder::default()
         .any_thread()
-        .manage(cloud)
-        .invoke_handler(tauri::generate_handler![
-            crate::statut_cloud,
-            crate::creer_compte_cloud,
-            crate::renvoyer_code_cloud,
-            crate::confirmer_email_cloud,
-            crate::connecter_cloud,
-            crate::deconnecter_cloud
-        ])
         .setup(move |app| {
             tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
-                tauri::WebviewUrl::App("index.html".into()),
+                tauri::WebviewUrl::External(url.parse().unwrap()),
             )
             .visible(false)
             .data_directory(profile)

@@ -18,6 +18,7 @@ pub(super) struct Supabase {
     http: Option<safe_fetch::AuthClient>,
     automatic_region_until: Option<std::time::Instant>,
     pending_recovery: Option<reqwest::blocking::RequestBuilder>,
+    captcha: Option<Zeroizing<String>>,
 }
 
 impl Supabase {
@@ -38,6 +39,7 @@ impl Supabase {
             http: None,
             automatic_region_until: None,
             pending_recovery: None,
+            captcha: None,
         })
     }
 
@@ -63,12 +65,16 @@ impl Supabase {
 pub(super) enum Error {
     Conflict,
     GatewayDenied,
+    GatewayUnsupported,
     GatewayExpired,
     GatewayUncertain,
     Device,
     Unavailable,
     InvalidResponse,
     InvalidCredentials,
+    InvalidEmail,
+    EmailUnavailable,
+    AddressChanged,
     NotConfirmed,
     WeakPassword,
     InvalidNewPassword,
@@ -84,6 +90,7 @@ pub(super) enum Error {
     InvalidTotp,
     NoFactor,
     LastFactor,
+    FactorsChanged,
     FactorName,
     TooManyFactors,
     SamePassword,
@@ -95,15 +102,19 @@ impl Error {
     pub fn message(self) -> String {
         match self {
             Self::Conflict => "La version distante a changé.",
+            Self::GatewayUnsupported => "Cette action nécessite une mise à jour du serveur Clave Cloud.",
             Self::GatewayDenied => "Autorisation de l’ordinateur refusée.",
             Self::GatewayExpired => "La demande a expiré.",
             Self::GatewayUncertain => "Publication à vérifier.",
-            Self::Device => "Stockage sécurisé de l’appareil indisponible. Inscription suspendue.",
+            Self::Device => "Stockage sécurisé de l’appareil indisponible. Vérifiez le trousseau système et réessayez.",
             Self::Unavailable | Self::Offline => {
                 "Compte inaccessible. Vérifiez votre connexion ou réessayez plus tard."
             }
             Self::InvalidResponse => "Réponse inattendue de Clave Cloud.",
             Self::InvalidCredentials => "Adresse e-mail ou mot de passe Cloud incorrect.",
+            Self::InvalidEmail => "Saisissez une adresse e-mail valide et différente de l’adresse actuelle.",
+            Self::EmailUnavailable => "Cette adresse e-mail ne peut pas être utilisée. Vérifiez-la ou choisissez-en une autre.",
+            Self::AddressChanged => "La demande de changement d’adresse a changé ou a expiré. Rouvrez la rubrique Sécurité du compte.",
             Self::NotConfirmed => "Confirmez votre adresse e-mail.",
             Self::WeakPassword => "Choisissez un mot de passe Cloud plus robuste.",
             Self::InvalidNewPassword => {
@@ -113,7 +124,7 @@ impl Error {
                 "Le mot de passe Cloud dépasse 72 octets. Certains caractères occupent plusieurs octets."
             }
             Self::Captcha => {
-                "La vérification anti-robot a échoué. Vérifiez que Clave est à jour et réessayez."
+                "La vérification anti-robot a échoué ou expiré. Réessayez."
             }
             Self::InvalidCodeFormat => "Saisissez exactement 6 chiffres.",
             Self::InvalidCode => {
@@ -125,9 +136,10 @@ impl Error {
             Self::StepExpired => "Cette étape a expiré. Revenez en arrière et recommencez.",
             Self::InvalidTotp => "Code d’application incorrect ou expiré. Attendez le prochain code et réessayez.",
             Self::NoFactor => "Aucune application vérifiée disponible. La récupération par e-mail seul est impossible.",
-            Self::LastFactor => "Confirmez le retrait avec un autre appareil vérifié. Ajoutez-en un si nécessaire.",
-            Self::FactorName => "Choisissez un nom d’appareil distinct de 1 à 40 caractères.",
-            Self::TooManyFactors => "La limite de dix appareils est atteinte.",
+            Self::LastFactor => "Confirmez avec le code d’une autre application. Pour retirer la dernière, désactivez la validation en deux étapes.",
+            Self::FactorsChanged => "Vérifiez les applications associées dans Sécurité du compte avant de recommencer.",
+            Self::FactorName => "Choisissez un nom d’application disponible de 1 à 40 caractères.",
+            Self::TooManyFactors => "Une application est déjà associée à ce compte. Rouvrez la rubrique Sécurité du compte.",
             Self::SamePassword => "Choisissez un mot de passe différent du précédent.",
             Self::InsufficientAssurance => "Double authentification non confirmée. Recommencez la vérification.",
             Self::Configuration => {
@@ -140,8 +152,10 @@ impl Error {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) enum Endpoint {
+    Account,
     Gateway,
     Pairing,
+    ProfilePhoto,
     SignUp,
     SignIn,
     Verify,
@@ -151,6 +165,7 @@ pub(super) enum Endpoint {
     Recover,
     User,
     UpdatePassword,
+    UpdateEmail,
     SignOutAll,
     Enroll,
     Challenge(String),
@@ -160,7 +175,7 @@ pub(super) enum Endpoint {
 
 impl Endpoint {
     fn url(&self) -> Result<Url, Error> {
-        if matches!(self, Self::Gateway | Self::Pairing) {
+        if matches!(self, Self::Account | Self::Gateway | Self::Pairing | Self::ProfilePhoto) {
             Url::parse(AUTH).and_then(|base| base.join(&self.path()))
         } else {
             Url::parse(&format!("{AUTH}{}", self.path()))
@@ -171,7 +186,7 @@ impl Endpoint {
     fn method(&self) -> reqwest::Method {
         match self {
             Self::User => reqwest::Method::GET,
-            Self::UpdatePassword => reqwest::Method::PUT,
+            Self::UpdatePassword | Self::UpdateEmail => reqwest::Method::PUT,
             Self::Remove(_) => reqwest::Method::DELETE,
             _ => reqwest::Method::POST,
         }
@@ -179,8 +194,10 @@ impl Endpoint {
 
     fn path(&self) -> String {
         match self {
+            Self::Account => "/functions/v1/clave-gateway/account",
             Self::Gateway => "/functions/v1/clave-gateway",
             Self::Pairing => "/rest/v1/rpc/clave_enrollment",
+            Self::ProfilePhoto => "/rest/v1/rpc/clave_profile_photo",
             Self::SignUp => "/signup",
             Self::SignIn => "/token?grant_type=password",
             Self::Verify => "/verify",
@@ -188,7 +205,7 @@ impl Endpoint {
             Self::Refresh => "/token?grant_type=refresh_token",
             Self::SignOut => "/logout?scope=local",
             Self::Recover => "/recover",
-            Self::User | Self::UpdatePassword => "/user",
+            Self::User | Self::UpdatePassword | Self::UpdateEmail => "/user",
             Self::SignOutAll => "/logout?scope=global",
             Self::Enroll => "/factors",
             Self::Challenge(id) => return format!("/factors/{id}/challenge"),
@@ -207,14 +224,31 @@ impl Endpoint {
             .map(|v| v.error_code)
             .unwrap_or("");
         match (status, code) {
+            (403, "invalid_code") => Error::InvalidCode,
+            (400 | 404, "") if matches!(self, Self::Gateway | Self::Account) => Error::GatewayUnsupported,
             (409, _) if *self == Self::Gateway => Error::Conflict,
             (403, _) if *self == Self::Gateway => Error::GatewayDenied,
             (410, _) if *self == Self::Gateway => Error::GatewayExpired,
             (503, "uncertain_commit") if *self == Self::Gateway => Error::GatewayUncertain,
             (429, _) => Error::Limited,
             (500..=599 | 408, _) => Error::Unavailable,
+            (400 | 409 | 422, "conflict" | "request_timeout")
+                if matches!(self, Self::Refresh | Self::User) =>
+            {
+                Error::Unavailable
+            }
             (400..=499, _) if *self == Self::Refresh => Error::Revoked,
             (_, "same_password") => Error::SamePassword,
+            (
+                _,
+                "email_exists"
+                | "email_address_invalid"
+                | "email_address_not_authorized"
+                | "user_already_exists",
+            ) => Error::EmailUnavailable,
+            (_, "current_password_incorrect" | "invalid_current_password") => {
+                Error::InvalidCredentials
+            }
             (_, "insufficient_aal") => Error::InsufficientAssurance,
             (
                 _,
@@ -236,10 +270,48 @@ impl Endpoint {
             _ => Error::InvalidResponse,
         }
     }
+
+    fn response(
+        &self,
+        status: reqwest::StatusCode,
+        reader: impl std::io::Read,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        // Le QR SVG de Supabase peut dépasser la limite des réponses JSON ordinaires.
+        let limit = match self {
+            Self::Gateway | Self::Pairing => 8 * 1024 * 1024,
+            Self::ProfilePhoto => 400_128,
+            Self::Enroll => 1024 * 1024,
+            _ => MAX_RESPONSE,
+        };
+        // Distinguer une lecture interrompue d’une réponse complète hors limites.
+        let data = Zeroizing::new(safe_fetch::read_prefix(reader, limit + 1).map_err(|_| {
+            if !matches!(self, Self::Refresh | Self::User) {
+                Error::InvalidResponse
+            } else if status.is_success() {
+                Error::Unavailable
+            } else {
+                self.failure(status.as_u16(), &[])
+            }
+        })?);
+        if data.len() > limit {
+            return Err(Error::InvalidResponse);
+        }
+        if !status.is_success() {
+            return Err(self.failure(status.as_u16(), &data));
+        }
+        Ok(data)
+    }
 }
 
 pub(super) trait Transport {
+    fn replace_captcha(&mut self, _proof: Option<Zeroizing<String>>) -> Option<Zeroizing<String>> {
+        None
+    }
+
     fn registration(&self, email: &str) -> Result<Registration, Error>;
+    fn bind_registration(&self, _email: &str, _account: &str) -> Result<(), Error> {
+        Ok(())
+    }
     fn bootstrap(&mut self, _tokens: &super::Tokens, _session: &str) {}
 
     fn dispatch_recovery(&mut self) {}
@@ -273,6 +345,16 @@ pub(super) fn send_bootstrap(
 }
 
 impl Transport for Supabase {
+    fn replace_captcha(&mut self, proof: Option<Zeroizing<String>>) -> Option<Zeroizing<String>> {
+        std::mem::replace(&mut self.captcha, proof)
+    }
+
+    fn bind_registration(&self, email: &str, account: &str) -> Result<(), Error> {
+        let dir = self.dir.as_deref().ok_or(Error::Device)?;
+        super::devices::bind_registration(dir, &super::Native, email, account)
+            .map_err(|_| Error::Device)
+    }
+
     fn registration(&self, email: &str) -> Result<Registration, Error> {
         let dir = self.dir.as_deref().ok_or(Error::Device)?;
         let clave_device_v1 =
@@ -337,7 +419,7 @@ impl Transport for Supabase {
                 return Err(Error::InvalidResponse);
             }
         }
-        if matches!(endpoint, Endpoint::Gateway | Endpoint::Pairing)
+        if matches!(endpoint, Endpoint::Account | Endpoint::Gateway | Endpoint::Pairing | Endpoint::ProfilePhoto)
             && bearer.is_none_or(str::is_empty)
         {
             return Err(Error::InsufficientAssurance);
@@ -385,34 +467,15 @@ impl Transport for Supabase {
             self.pending_recovery = Some(request);
             return Ok(Zeroizing::new(Vec::new()));
         }
-        let response = request.send().map_err(|error| {
+        let response = request.send().map_err(|_| {
             self.region_unavailable(&endpoint);
-            // Après envoi, une réponse perdue peut cacher une rotation déjà effectuée.
-            if endpoint == Endpoint::Refresh && !error.is_connect() {
-                Error::InvalidResponse
-            } else {
-                Error::Unavailable
-            }
+            Error::Unavailable
         })?;
         let status = response.status();
         if status.is_server_error() {
             self.region_unavailable(&endpoint);
         }
-        // Le QR SVG de Supabase peut dépasser la limite des réponses JSON ordinaires.
-        let limit = if matches!(endpoint, Endpoint::Gateway | Endpoint::Pairing) {
-            8 * 1024 * 1024
-        } else if endpoint == Endpoint::Enroll {
-            1024 * 1024
-        } else {
-            MAX_RESPONSE
-        };
-        let data = Zeroizing::new(
-            safe_fetch::read_limited(response, limit).map_err(|_| Error::InvalidResponse)?,
-        );
-        if !status.is_success() {
-            return Err(endpoint.failure(status.as_u16(), &data));
-        }
-        Ok(data)
+        endpoint.response(status, response)
     }
 }
 
@@ -459,6 +522,13 @@ pub(super) enum Body<'a> {
     Password {
         password: &'a str,
     },
+    ChangePassword {
+        current_password: &'a str,
+        password: &'a str,
+    },
+    ChangeEmail {
+        email: &'a str,
+    },
     Enroll {
         factor_type: &'static str,
         friendly_name: &'a str,
@@ -475,8 +545,32 @@ pub(super) fn post(
     endpoint: Endpoint,
     body: Body<'_>,
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
-    let bytes = serde_json::to_vec(&body).map_err(|_| Error::InvalidResponse)?;
+    let proof = match endpoint {
+        Endpoint::SignIn | Endpoint::SignUp | Endpoint::Recover | Endpoint::Resend => client.replace_captcha(None),
+        _ => None,
+    };
+    let bytes = auth_body(body, proof.as_ref().map(|token| token.as_str()))?;
     client.request(endpoint, bytes, None)
+}
+
+fn auth_body(body: Body<'_>, proof: Option<&str>) -> Result<Vec<u8>, Error> {
+    #[derive(Serialize)]
+    struct Security<'a> {
+        captcha_token: &'a str,
+    }
+    #[derive(Serialize)]
+    struct Protected<'a> {
+        #[serde(flatten)]
+        body: Body<'a>,
+        gotrue_meta_security: Security<'a>,
+    }
+    match proof {
+        Some(captcha_token) => serde_json::to_vec(&Protected {
+            body,
+            gotrue_meta_security: Security { captcha_token },
+        }),
+        None => serde_json::to_vec(&body),
+    }.map_err(|_| Error::InvalidResponse)
 }
 
 #[cfg(test)]
@@ -512,11 +606,20 @@ mod tests {
         );
         assert_eq!(Endpoint::Pairing.method(), reqwest::Method::POST);
         assert_eq!(
+            Endpoint::ProfilePhoto.url().unwrap().as_str(),
+            "https://bpedafhgfqaqunldmoxi.supabase.co/rest/v1/rpc/clave_profile_photo"
+        );
+        assert_eq!(Endpoint::ProfilePhoto.method(), reqwest::Method::POST);
+        assert_eq!(
             Endpoint::SignUp.url().unwrap().as_str(),
             format!("{AUTH}/signup")
         );
         let mut client = Supabase::new("sb_publishable_0000000000000000".into()).unwrap();
         for bearer in [None, Some("")] {
+            assert!(matches!(
+                client.request(Endpoint::ProfilePhoto, Vec::new(), bearer),
+                Err(Error::InsufficientAssurance)
+            ));
             assert!(matches!(
                 client.request(Endpoint::Pairing, Vec::new(), bearer),
                 Err(Error::InsufficientAssurance)
@@ -634,6 +737,16 @@ mod tests {
     }
 
     #[test]
+    fn gateway_capabilities_do_not_mask_auth_or_permission_errors() {
+        for endpoint in [Endpoint::Gateway, Endpoint::Account] {
+            assert_eq!(endpoint.failure(400, b"{}"), Error::GatewayUnsupported);
+            assert_eq!(endpoint.failure(401, b"{}"), Error::Revoked);
+            assert_eq!(endpoint.failure(400, br#"{"error_code":"captcha_failed"}"#), Error::Captcha);
+        }
+        assert_eq!(Endpoint::Gateway.failure(403, b"{}"), Error::GatewayDenied);
+    }
+
+    #[test]
     fn captcha_and_password_errors_are_distinct_from_invalid_credentials() {
         for endpoint in [Endpoint::SignIn, Endpoint::SignUp, Endpoint::Resend] {
             let data = br#"{"error_code":"captcha_failed","msg":"confidentiel"}"#;
@@ -644,6 +757,57 @@ mod tests {
         }
         let data = br#"{"error_code":"weak_password"}"#;
         assert_eq!(Endpoint::SignUp.failure(422, data), Error::WeakPassword);
+    }
+
+    #[test]
+    fn interrupted_auth_read_is_retryable_but_oversized_data_is_rejected() {
+        use reqwest::StatusCode;
+        use std::io::{self, Read};
+        struct Interrupted;
+        impl Read for Interrupted {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        for endpoint in [Endpoint::Refresh, Endpoint::User] {
+            let body = b"{".as_slice().chain(Interrupted);
+            assert_eq!(
+                endpoint.response(StatusCode::OK, body).err(),
+                Some(Error::Unavailable)
+            );
+            assert_eq!(
+                endpoint
+                    .response(StatusCode::UNAUTHORIZED, Interrupted)
+                    .err(),
+                Some(Error::Revoked)
+            );
+            assert_eq!(
+                endpoint.response(StatusCode::OK, io::repeat(0)).err(),
+                Some(Error::InvalidResponse)
+            );
+        }
+    }
+
+    #[test]
+    fn refresh_distinguishes_temporary_conflicts_from_revocation() {
+        let refresh = Endpoint::Refresh;
+        assert_eq!(
+            refresh.failure(409, br#"{"error_code":"conflict"}"#),
+            Error::Unavailable
+        );
+        assert_eq!(
+            refresh.failure(400, br#"{"error_code":"request_timeout"}"#),
+            Error::Unavailable
+        );
+        for code in [
+            "refresh_token_not_found",
+            "refresh_token_already_used",
+            "session_expired",
+            "session_not_found",
+        ] {
+            let body = format!(r#"{{"error_code":"{code}"}}"#);
+            assert_eq!(refresh.failure(400, body.as_bytes()), Error::Revoked);
+        }
     }
 
     #[test]

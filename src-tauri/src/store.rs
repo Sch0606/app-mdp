@@ -1,4 +1,6 @@
 mod breach_cache;
+mod clave_access;
+pub(crate) use clave_access::ClaveChange;
 mod edit;
 pub(crate) mod offline;
 mod rotation;
