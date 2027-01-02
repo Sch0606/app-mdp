@@ -815,6 +815,8 @@ test('le portail public affiche les deux formulaires sans contacter le coffre', 
   await expect(page.locator('#cloud-email')).toHaveValue('web@example.invalid')
   await expect(page.locator('#cloud-password')).toHaveValue('')
   await expect(page.getByRole('checkbox', { name: 'Enregistrer cet accès dans Clave' })).toHaveCount(0)
+  await expect(page.getByText('Enregistrer cet accès dans Clave', { exact: true })).toBeVisible()
+  await expect(page.getByText(/Mon profil › Compte › Se connecter dans le navigateur/)).toBeVisible()
   await page.getByRole('button', { name: 'Mode clair' }).click()
   await expect(page.getByRole('button', { name: 'Mode sombre' })).toBeVisible()
   await page.goto(site + '/?test#ticket=incomplet')
@@ -1016,11 +1018,33 @@ for (const mfa of [false, true]) {
   })
 }
 
-test('le portail public explique un accès local bloqué avant toute saisie', async ({ page }) => {
+test('si le navigateur bloque la liaison initiale, le portail public propose la connexion web', async ({ page }) => {
+  const local = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.hostname === '127.0.0.1') local.push(url.pathname)
+    if (url.origin === site) expect(request.headers()['x-clave-portail']).toBeUndefined()
+  })
   await servePublicPortal(page)
-  await page.goto(site + '/#port=12345&ticket=' + 'a'.repeat(64))
-  await expect(page.getByText(/accéder au réseau local/)).toBeVisible()
+  await page.goto(site + '/#port=12345&theme=light&ticket=' + 'a'.repeat(64))
   await expect(page).toHaveURL(site + '/')
+  await expect(page.getByRole('heading', { name: 'Se connecter' })).toBeVisible()
+  await expect(page.getByText(/uniquement dans ce navigateur/)).toBeVisible()
+  await expect(button(page, 'Revenir à Clave')).toHaveCount(0)
+  await expect(button(page, 'Mode sombre')).toBeVisible()
+  await page.getByRole('tab', { name: 'Inscription' }).click()
+  await expect(page.getByText('Enregistrer cet accès dans Clave', { exact: true })).toBeVisible()
+  await expect(page.getByRole('checkbox')).toHaveCount(0)
+  expect(local).toEqual(['/api/ouvrir'])
+})
+
+test('un ticket refusé par Clave ne bascule pas sur une session web', async ({ page }) => {
+  await servePublicPortal(page)
+  await page.route('http://127.0.0.1:12345/api/ouvrir', route => route.fulfill({
+    status: 403, headers: { 'Access-Control-Allow-Origin': site },
+  }))
+  await page.goto(site + '/#port=12345&ticket=' + 'a'.repeat(64))
+  await expect(page.getByText(/Ce lien a expiré/)).toBeVisible()
   await expect(page.locator('input')).toHaveCount(0)
 })
 

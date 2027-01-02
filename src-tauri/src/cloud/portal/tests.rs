@@ -113,6 +113,23 @@ fn preview_does_not_invalidate_the_desktop_portal() {
 }
 
 #[test]
+fn sign_in_uses_the_bundled_portal_even_in_public_builds() {
+    for locked in [true, false] {
+        for status in [
+            Status::Deconnecte,
+            Status::DeconnecteLocalement,
+            Status::DeconnecteNettoyageEnAttente,
+            Status::Expire,
+            Status::NonConfigure,
+        ] {
+            assert_eq!(use_public_portal(status, locked, true), Ok(false));
+        }
+    }
+    assert_eq!(use_public_portal(Status::Connecte, false, true), Ok(true));
+    assert_eq!(use_public_portal(Status::Connecte, false, false), Ok(false));
+}
+
+#[test]
 fn locked_vault_cannot_open_an_existing_account() {
     for status in [
         Status::Connecte,
@@ -124,10 +141,8 @@ fn locked_vault_cannot_open_an_existing_account() {
         Status::RepriseBloquee,
         Status::EffacementIncomplet,
     ] {
-        assert!(!can_open_locked(status));
+        assert!(use_public_portal(status, true, true).is_err());
     }
-    assert!(can_open_locked(Status::Deconnecte));
-    assert!(can_open_locked(Status::Expire));
 }
 
 #[test]
@@ -143,9 +158,13 @@ fn ticket_single_use_origin_and_expiry() {
                 .contains("403 Forbidden")
         );
         for site in ["null", "https://example.invalid", "http://localhost:9999"] {
-            assert!(request(&mut link, &server, "ouvrir", site, &ticket, "{}")
-                .contains("403 Forbidden"));
+            let denied = request(&mut link, &server, "ouvrir", site, &ticket, "{}");
+            assert!(denied.contains("403 Forbidden"));
+            assert!(!denied.contains("Access-Control-Allow-Origin"));
         }
+        let denied = request(&mut link, &server, "ouvrir", &origin, "incorrect", "{}");
+        assert!(denied.contains("403 Forbidden"));
+        assert!(denied.contains(&format!("Access-Control-Allow-Origin: {origin}")));
         let start = request(&mut link, &server, "ouvrir", &origin, &ticket, "{}");
         assert!(start.contains("200 OK") && start.contains("no-store"));
         let session = link.key.clone();

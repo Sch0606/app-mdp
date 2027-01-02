@@ -5,18 +5,20 @@ import { createWebAuth } from './cloudWebAuth.js'
 // premier échange. Aucune adresse de serveur n’est acceptée dans le lien.
 const expired = 'Ce lien a expiré. Rouvrez le portail depuis Clave.'
 const publicOrigin = 'https://portail.clave.fr'
+const unreachable = Symbol()
 let endpoint
 let ticket
 let captchaPort
 let demo
 let standalone = false
+let disconnected = false
 let web
 let onExpired
 
-function expire(message = expired) {
+function expire() {
   ticket = null
   onExpired?.()
-  throw message
+  throw expired
 }
 
 async function post(path, body) {
@@ -30,9 +32,9 @@ async function post(path, body) {
       body: JSON.stringify(body),
     })
   } catch {
-    if (path === 'ouvrir' && location.origin === publicOrigin) {
-      return expire('Impossible de joindre Clave. Vérifiez que l’application est ouverte sur cet ordinateur et que le navigateur autorise le portail à accéder au réseau local. Puis rouvrez le portail depuis Clave.')
-    }
+    // Uniquement avant la saisie. Ne jamais rejouer une commande du bureau
+    // sur le site, ni remplacer une session déjà ouverte ou un ticket refusé.
+    if (path === 'ouvrir' && location.origin === publicOrigin) return unreachable
     return expire()
   }
   if (!response.ok) return expire()
@@ -45,6 +47,7 @@ export const portal = {
   get isDemo() { return Boolean(demo) },
   get standalone() { return standalone },
   get direct() { return Boolean(web) },
+  get desktopUnavailable() { return disconnected },
   get webProfile() { return web?.profile },
   onWebChange(update) { return web?.subscribe(update) },
   closeWeb() { web?.close() },
@@ -70,6 +73,13 @@ export const portal = {
     endpoint = 'http://127.0.0.1:' + port + '/api/'
     if (location.origin !== publicOrigin && location.origin + '/api/' !== endpoint) return expire()
     const result = await post('ouvrir', {})
+    if (result === unreachable) {
+      ticket = null
+      endpoint = null
+      disconnected = true
+      web = createWebAuth(import.meta.env.CLAVE_WEB_KEY)
+      return
+    }
     captchaPort = result?.turnstile === true ? port : null
     const session = captchaPort ? result.ticket : result
     if (!/^[a-f0-9]{64}$/.test(session) || session === ticket) return expire()

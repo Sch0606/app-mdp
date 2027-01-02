@@ -35,7 +35,10 @@ collage du code complet. Après confirmation de l’adresse, « Configurer maint
 d’authentification. Seul un premier code valide active la validation en deux étapes.
 « Plus tard » laisse cette option disponible dans Sécurité du compte.
 
-Dans Inscription, « Enregistrer cet accès dans Clave » est facultatif et décoché par défaut.
+Depuis l’application, **Se connecter dans le navigateur** et **Compte Cloud** ouvrent
+le formulaire intégré à Clave sur `127.0.0.1`. Aucune autorisation d’accès au réseau
+local depuis le site public n’est nécessaire pour cette connexion.
+Dans **Inscription**, « Enregistrer cet accès dans Clave » est facultatif et décoché par défaut.
 Après confirmation de l’adresse, Clave crée une fiche « Clave » dans Personnel avec l’e-mail
 confirmé et le mot de passe Cloud. Une fiche existante pour cette adresse est conservée.
 Le mot de passe reste en mémoire dans le processus Clave pendant la confirmation, au maximum
@@ -241,8 +244,11 @@ une page indépendante s’ouvre dans le navigateur par défaut.
 ## Hébergement sur portail.clave.fr
 
 Le Worker Cloudflare `clave-portail` sert [portail.clave.fr](https://portail.clave.fr/).
-Le workflow de distribution active cette adresse à partir de Clave 0.4.7. Les compilations
-locales gardent le portail embarqué par défaut. L’accès direct utilise Supabase Auth
+La distribution utilise cette adresse pour **Gérer mon compte**. Les compilations
+locales gardent le portail embarqué par défaut. Si le navigateur bloque la liaison avec
+Clave dès l’ouverture du site public, un message indique que la session reste limitée
+au navigateur. Un refus explicite du ticket ou une coupure après l’ouverture de la
+session ne déclenche pas ce changement. L’accès direct utilise Supabase Auth
 avec une session indépendante de celle du bureau. Le navigateur conserve la connexion
 pendant 30 jours à partir de la dernière vérification réussie. La déconnexion ferme
 la session des onglets de ce navigateur. Une révocation ou la suppression des cookies
@@ -276,7 +282,7 @@ sur le même ordinateur et autoriser l’accès au réseau local si le navigateu
    `clave.fr`. Elle redirige uniquement `http://portail.clave.fr/*` vers
    `https://portail.clave.fr/${1}` avec le statut 301 et conserve les paramètres.
    Elle est gérée indépendamment de Wrangler.
-4. Pour tester la version en ligne depuis les sources, définir `CLAVE_PORTAIL_PUBLIC=1`
+4. Pour tester **Gérer mon compte** en ligne depuis les sources, définir `CLAVE_PORTAIL_PUBLIC=1`
    à la compilation de l’application. Aucune autre origine distante n’est acceptée.
    Reconstruire sans cette variable pour retrouver le site embarqué.
 

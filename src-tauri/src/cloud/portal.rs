@@ -347,7 +347,15 @@ impl Connection {
         run: impl FnOnce(Demand, Option<Zeroizing<String>>) -> super::Reply,
     ) -> bool {
         let deny = |req: Request| {
-            let _ = req.respond(Response::empty(403));
+            // Le portail public doit distinguer un refus explicite d’une
+            // liaison bloquée par le navigateur lors de l’ouverture.
+            if header(&req, "Host") == Some(self.host.as_str())
+                && header(&req, "Origin") == Some(self.origin.as_str())
+            {
+                self.send(req, 403, "text/plain", vec![]);
+            } else {
+                let _ = req.respond(Response::empty(403));
+            }
             false
         };
         if self.expired() {
@@ -431,14 +439,24 @@ fn header<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
     values.next().is_none().then(|| first.value.as_str())
 }
 
-fn can_open_locked(status: Status) -> bool {
-    matches!(
+fn use_public_portal(status: Status, locked: bool, public_enabled: bool) -> Result<bool, String> {
+    // Pour se connecter ou créer un compte, le formulaire et l’API du coffre
+    // doivent partager la même origine, même si le navigateur refuse l’accès
+    // au réseau local depuis le site public.
+    if matches!(
         status,
         Status::Deconnecte
+            | Status::DeconnecteLocalement
             | Status::Expire
             | Status::DeconnecteNettoyageEnAttente
             | Status::NonConfigure
-    )
+    ) {
+        return Ok(false);
+    }
+    if locked {
+        return Err("Déverrouillez le coffre pour gérer votre compte.".into());
+    }
+    Ok(public_enabled)
 }
 
 fn computers(app: &AppHandle, lock: u64, change: Option<(String, super::devices::desktop::Decision)>) -> super::Reply {
@@ -487,7 +505,7 @@ pub(crate) fn open(app: AppHandle, dark: bool, signup: bool) -> Result<(), Strin
     } else {
         None
     };
-    let public = preview.is_none() && option_env!("CLAVE_PORTAIL_PUBLIC") == Some("1");
+    let public_enabled = option_env!("CLAVE_PORTAIL_PUBLIC") == Some("1");
     let epoch = app.state::<crate::AppState>().epoch()?;
     // Un appel direct de la fenêtre principale doit respecter la même limite
     // que l’écran de verrouillage. Aucun verrou du coffre pendant l’attente.
@@ -495,14 +513,12 @@ pub(crate) fn open(app: AppHandle, dark: bool, signup: bool) -> Result<(), Strin
         .state::<crate::AppState>()
         .active_session(epoch)
         .is_err();
-    if preview.is_none()
-        && locked
-        && !can_open_locked(async_runtime::block_on(
-            app.state::<Cloud>().submit(Action::Status),
-        )?)
-    {
-        return Err("Déverrouillez le coffre pour gérer votre compte.".into());
-    }
+    let public = if preview.is_none() && (locked || public_enabled) {
+        let status = async_runtime::block_on(app.state::<Cloud>().submit(Action::Status))?;
+        use_public_portal(status, locked, public_enabled)?
+    } else {
+        false
+    };
     let theme = if dark { "dark" } else { "light" };
     let mode = if preview.is_some() {
         "&inscription=1"

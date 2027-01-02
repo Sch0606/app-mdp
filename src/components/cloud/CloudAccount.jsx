@@ -64,6 +64,11 @@ export function CloudAccount({ onBack, themeToggle }) {
   const signedIn = connected(status)
   const active = !portal.direct && signedIn && status.startsWith('connecte')
   const cleanupPending = status === 'deconnecte_nettoyage_en_attente'
+  const browserNotice = portal.desktopUnavailable && (
+    <p className="cloud-notice" role="status">
+      Clave est inaccessible sur cet ordinateur. La connexion fonctionne uniquement dans ce navigateur.
+    </p>
+  )
 
   useEffect(() => {
     setSync('chargement')
@@ -313,6 +318,7 @@ export function CloudAccount({ onBack, themeToggle }) {
         locked={busy || securityBusy} signingOut={signingOut} onSignOut={() => run('deconnecter_cloud')}
         onBack={onBack} themeToggle={themeToggle} error={error}
       >
+        {browserNotice}
         {notice && <p className="cloud-notice" role="status">{notice}</p>}
         {portal.standalone && (
           <p className="cloud-notice">Les modifications du compte sont réelles. Cet essai garde une session distincte de celle de l’application.</p>
@@ -354,6 +360,7 @@ export function CloudAccount({ onBack, themeToggle }) {
   const unavailable = status === 'indisponible' || status === 'non_configure'
   return (
     <PortalGate onBack={onBack} busy={busy} themeToggle={themeToggle}>
+      {browserNotice}
       {import.meta.env.DEV && portal.isDemo && (
         <p className="cloud-notice">Démonstration sans envoi d’e-mail. Utilisez des identifiants fictifs et le code 123456.</p>
       )}
@@ -420,14 +427,20 @@ export function CloudAccount({ onBack, themeToggle }) {
                   placeholder={signup ? '12 caractères minimum' : 'Votre mot de passe Cloud'}
                   describedBy={error ? 'cloud-error' : signup ? 'cloud-password-help' : undefined} />
                 {signup && <p className="cloud-notice" id="cloud-password-help">Utilisez au moins 12 caractères. Choisissez un mot de passe différent de votre mot de passe maître.</p>}
-                {signup && !portal.direct && (
+                {signup && (portal.direct ? (
+                  <div className="portal-save-access">
+                    <span><strong>Enregistrer cet accès dans Clave</strong>
+                      <small>L’extension Clave peut vous le proposer à l’inscription. Sans extension, commencez depuis <strong>Mon profil › Compte › Se connecter dans le navigateur</strong> ou « Compte Cloud » dans Clave.</small>
+                    </span>
+                  </div>
+                ) : (
                   <label className="portal-save-access">
-                    <input type="checkbox" name="enregistrer" aria-label="Enregistrer cet accès dans Clave" disabled={busy} />
+                    <input type="checkbox" name="enregistrer" aria-label="Enregistrer cet accès dans Clave" aria-describedby="cloud-save-help" disabled={busy} />
                     <span>Enregistrer cet accès dans Clave
-                      <small>Votre e-mail et votre mot de passe Cloud seront ajoutés au coffre après confirmation de votre adresse.</small>
+                      <small id="cloud-save-help">Après confirmation de votre adresse, Clave ajoutera votre e-mail et votre mot de passe Cloud au coffre.</small>
                     </span>
                   </label>
-                )}
+                ))}
               </>
             )}
             {status === 'expire' && <p role="status" className="cloud-notice">Session expirée. Reconnectez-vous.</p>}

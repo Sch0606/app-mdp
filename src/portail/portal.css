@@ -61,6 +61,7 @@
 .portal-form .auth-submit { min-height: 46px; margin-top: 14px; gap: 10px; }
 .portal-form > .auth-error { margin-bottom: 10px; }
 .portal-form .cloud-notice { text-wrap: pretty; }
+.portal-form > .cloud-notice + .auth-heading { margin-top: 16px; }
 .portal-steps { display: grid; gap: 12px; margin: 20px 0 0; padding-inline-start: 20px; line-height: 1.55; }
 .portal-steps li { padding-left: 6px; }
 .portal-steps li::marker { color: var(--accent-text); font-weight: 600; }
