@@ -880,6 +880,64 @@ async function directAccount(page, mfa = false, restore = false) {
 const checkRobot = page => page.frameLocator('iframe[title="Vérification Cloudflare Turnstile"]')
   .getByRole('button', { name: 'Vérifier' }).click()
 
+async function installSignupExtension(page, available = true) {
+  await page.route(site + '/autofill-core.js', route => route.fulfill({ path: 'browser-extension/autofill-core.js' }))
+  await page.evaluate(available => {
+    window.staged = 0
+    window.chrome ??= {}
+    window.chrome.runtime = {
+      getURL: () => '/autofill-core.js',
+      sendMessage: async message => {
+        if (message.type === 'status') {
+          if (!available) return new Promise(() => {})
+          await new Promise(resolve => setTimeout(resolve, 30))
+          window.verified = true
+          return { ok: true, data: { enabled: true, unlocked: true, session: 'test' } }
+        }
+        if (message.type === 'stage-candidate' && message.session === 'test' &&
+            message.payload.username === 'web@example.invalid' && message.payload.password === 'Inscription fictive 2091') {
+          window.staged++
+          return { ok: true, data: { staged: true } }
+        }
+        if (message.type === 'pending-candidate' && window.staged) {
+          return { ok: true, data: { pending: true, id: 'test', candidate: { origin: location.origin } } }
+        }
+        return { ok: false }
+      },
+    }
+  }, available)
+  await page.evaluate(await readFile('browser-extension/content-script.js', 'utf8'))
+  await page.getByRole('tab', { name: 'Inscription' }).click()
+  await page.locator('#cloud-password').fill('Inscription fictive 2091')
+}
+
+test('l’extension propose une seule fois l’inscription web après une pause de saisie', async ({ page }) => {
+  await page.clock.install()
+  const calls = await directAccount(page)
+  await installSignupExtension(page)
+  await expect.poll(() => page.evaluate(() => window.verified)).toBe(true)
+  // La permission obtenue pendant la saisie n’est valable qu’une seconde.
+  await page.clock.fastForward(1200)
+  await button(page, 'Créer le compte').click()
+  await expect(page.locator('[data-clave-save]')).toBeAttached()
+  await expect(page.locator('#cloud-password')).toHaveValue('')
+  expect(await page.evaluate(() => window.staged)).toBe(1)
+  await checkRobot(page)
+  await expect(page.getByLabel('Code de confirmation à 6 chiffres')).toBeVisible()
+  expect(calls).toEqual(['signup'])
+})
+
+test('une extension sans réponse ne bloque pas l’inscription web au clavier', async ({ page }) => {
+  const calls = await directAccount(page)
+  await installSignupExtension(page, false)
+  await page.locator('#cloud-password').press('Enter')
+  await checkRobot(page)
+  await expect(page.getByLabel('Code de confirmation à 6 chiffres')).toBeVisible()
+  expect(calls).toEqual(['signup'])
+  expect(await page.evaluate(() => window.staged)).toBe(0)
+  await expect(page.locator('[data-clave-save]')).toHaveCount(0)
+})
+
 test('inscription web, confirmation par code et déconnexion de cette session seule', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const calls = await directAccount(page)

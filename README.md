@@ -106,7 +106,7 @@ clé du coffre vers Argon2id. Les anciens mots de passe restent valides. Choisis
 Les versions précédentes de Clave ne peuvent pas ouvrir le nouveau fichier d’authentification
 ni importer les nouvelles sauvegardes. Clave conserve la lecture des sauvegardes v1 et v2.
 
-Mettez aussi à jour [l’extension 0.6.4](browser-extension/README.md) et rechargez-la dans
+Mettez aussi à jour [l’extension 0.6.5](browser-extension/README.md) et rechargez-la dans
 Chrome ou Edge. L’application et l’extension utilisent désormais le protocole chiffré v2.
 Le [rapport de sécurité du 12 décembre 2026](docs/audit-securite-2026-12-12.md) décrit les
 vérifications réalisées à cette date.

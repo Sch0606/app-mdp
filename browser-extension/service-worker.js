@@ -5,7 +5,7 @@ import { openResponse, sealRequest } from './channel.js'
 
 const API_BASE = 'http://127.0.0.1:32191/v2'
 // À changer avec « version » dans manifest.json, à chaque modification de l’extension.
-const CODE_VERSION = '0.6.4'
+const CODE_VERSION = '0.6.5'
 const PENDING_PREFIX = 'clavePending:'
 const USERNAME_PREFIX = 'claveUsername:'
 

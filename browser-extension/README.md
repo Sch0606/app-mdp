@@ -10,7 +10,7 @@ peut encore tenter d’utiliser les clés sur cet ordinateur.
 
 ## Installation locale
 
-La version 0.6.4 utilise le protocole local v2. Mettez à jour Clave et rechargez l’extension ensemble. Le code d’appairage existant reste utilisable. L’extension refuse les réponses de l’ancien protocole.
+La version 0.6.5 utilise le protocole local v2. Mettez à jour Clave et rechargez l’extension ensemble. Le code d’appairage existant reste utilisable. L’extension refuse les réponses de l’ancien protocole.
 
 L’application et l’extension s’authentifient avec HMAC-SHA-256. Pour chaque défi à usage unique, HKDF-SHA-256 dérive deux clés distinctes. AES-256-GCM protège le contenu des requêtes et des réponses réussies. Les routes et les codes d’erreur restent visibles sur la boucle locale.
 
@@ -26,6 +26,8 @@ Sur un formulaire de connexion, cliquez sur le champ e-mail, identifiant ou mot 
 Avant de remplir ou d’enregistrer un compte, Clave vérifie votre identité : par déverrouillage rapide (Windows Hello, Touch ID ou mot de passe du Mac) s’il est activé, sinon avec le mot de passe maître, saisi uniquement dans la fenêtre de Clave. Si le déverrouillage rapide échoue ou est annulé, Clave propose le mot de passe maître. La vérification reste valable cinq minutes. Le verrouillage, la désactivation de l’extension ou le changement de code l’annulent. La liste des comptes du site s’affiche sans vérification, comme le contrôle d’un compte déjà enregistré.
 
 L’enregistrement exige un appairage vérifié et un coffre ouvert. Chaque proposition est liée à l’onglet, à l’origine HTTPS, à la session et à une confirmation unique. Un compte déjà identique ne déclenche aucune proposition.
+
+Pour une inscription directement sur [portail.clave.fr](https://portail.clave.fr/), déverrouillez le coffre avant de cliquer sur **Créer le compte**. Si vous ouvrez le formulaire depuis l’application, cochez **Enregistrer cet accès dans Clave**. Cette case fonctionne aussi sans extension.
 
 Le mot de passe reste en mémoire dans le service worker pendant deux minutes au maximum en fonctionnement normal. La fermeture de l’onglet ou l’arrêt du worker annule la proposition. Clave révoque la session au verrouillage, à la désactivation ou au changement de code. Le worker vérifie son état toutes les deux secondes pendant une proposition et avant validation. Après une interruption, recommencez la connexion si nécessaire.
 

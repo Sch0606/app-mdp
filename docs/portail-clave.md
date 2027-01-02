@@ -45,6 +45,10 @@ Le mot de passe reste en mémoire dans le processus Clave pendant la confirmatio
 dix minutes. Si le coffre est encore fermé lors de la confirmation, ouvrez-le ou créez-le dans
 les dix minutes qui suivent, sans quitter Clave ni ouvrir un autre portail.
 
+Sur le site ouvert directement, l’extension Clave peut proposer l’enregistrement si elle
+est associée et que le coffre est ouvert. Sans extension, commencez l’inscription depuis
+l’application pour bénéficier de la case d’enregistrement.
+
 Une fois connecté, l’utilisateur retrouve son adresse e-mail sous « Mon compte » dans la barre
 latérale gauche. Les quatre rubriques reprennent la présentation et l’indicateur de sélection
 des paramètres de Clave. Leur contenu s’affiche à droite. Sur écran étroit, le compte et les onglets

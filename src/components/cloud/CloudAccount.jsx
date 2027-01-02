@@ -408,6 +408,7 @@ export function CloudAccount({ onBack, themeToggle }) {
             </button>
           </>}
           <form key={verifying ? 'verify' : signup ? 'signup' : 'login'} className={verifying ? 'auth-form cloud-challenge' : 'auth-form'}
+            data-clave-signup={portal.direct && signup && !verifying ? '' : undefined}
             onSubmit={submit} noValidate autoComplete="off" aria-busy={busy}>
             {verifying ? (
               <CloudCode id="cloud-code" label="Code de confirmation à 6 chiffres" busy={busy} autoSubmit

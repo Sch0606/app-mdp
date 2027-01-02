@@ -202,7 +202,7 @@
 
   async function stageLoginStep(scope, options = {}) {
     const generation = ++captureGeneration
-    const grant = permission?.until > performance.now() ? permission : await requestPermission()
+    const grant = options.grant || (permission?.until > performance.now() ? permission : await requestPermission())
     if (generation !== captureGeneration || !frameAllowed() || !grant) return
     if (grant.locked) {
       if (scope.querySelector('input[type="password"]')) {
@@ -571,10 +571,52 @@
     }
   })
 
+  function webSignup(form) {
+    return location.origin === 'https://portail.clave.fr' && form.matches?.('form[data-clave-signup]')
+  }
+
+  // Le portail efface le champ dès l’envoi. Sur ce seul formulaire, attendre
+  // la vérification du coffre avant de laisser le portail traiter l’envoi.
+  // Une extension indisponible ne doit jamais bloquer la création du compte.
+  let pendingSignup
+  let resumingForm
+  async function prepareSignup(event, form) {
+    if (form === resumingForm || event.defaultPrevented || !form.checkValidity()) return
+    if (permission?.until > performance.now()) return stageLoginStep(form, { offerSave: true })
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (pendingSignup?.form === form) return
+    const attempt = { form }
+    pendingSignup = attempt
+    const cancel = () => { if (pendingSignup === attempt) pendingSignup = null }
+    form.addEventListener('input', cancel, { once: true })
+    let timer
+    let grant
+    try {
+      grant = await Promise.race([
+        requestPermission(),
+        new Promise(resolve => { timer = setTimeout(() => resolve(null), 1000) }),
+      ])
+    } catch {
+      // L’extension a pu être rechargée pendant la saisie.
+    } finally {
+      clearTimeout(timer)
+      form.removeEventListener('input', cancel)
+    }
+    if (pendingSignup !== attempt) return
+    pendingSignup = null
+    if (!form.isConnected) return
+    if (grant) stageLoginStep(form, { offerSave: true, grant })
+    resumingForm = form
+    try { form.requestSubmit() } finally { resumingForm = null }
+  }
+
   // Une proposition d’enregistrement ne naît que d’une action réelle : un script
   // ne peut pas glisser de faux identifiants à enregistrer dans le coffre.
   document.addEventListener('submit', trusted((event) => {
-    if (event.target instanceof HTMLFormElement) stageLoginStep(event.target, { offerSave: true })
+    if (!(event.target instanceof HTMLFormElement)) return
+    if (webSignup(event.target)) return prepareSignup(event, event.target)
+    stageLoginStep(event.target, { offerSave: true })
   }), true)
 
   document.addEventListener('click', trusted((event) => {
@@ -583,6 +625,7 @@
       : null
     if (!action) return
     const scope = action.form || action.closest('form') || document
+    if (webSignup(scope)) return
     const control = {
       tagName: action.tagName,
       type: action.type,
@@ -602,6 +645,7 @@
     const input = event.key === 'Enter' ? eventInput(event) : null
     if (!input) return
     const scope = input.closest('form') || input.getRootNode()
+    if (webSignup(scope)) return
     const fields = loginFieldsIn(scope)
     if (input === fields?.username || input === fields?.password || input.type === 'password') {
       stageLoginStep(scope, { offerSave: true })
