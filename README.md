@@ -2,14 +2,14 @@
 
 Gestionnaire de mots de passe de bureau (Tauri + React).
 
-La version publiée est la 0.4.6. [Le portail](https://portail.clave.fr/) permet déjà de se connecter
-ou de créer un compte Cloud depuis un navigateur. Les instructions ci-dessous sur la gestion
-des ordinateurs et les sauvegardes Cloud concernent la [0.4.7 en préparation](docs/releases/0.4.7.md).
+La [version 0.4.8](docs/releases/0.4.8.md) corrige l’ouverture du formulaire de connexion
+depuis Clave et l’enregistrement des identifiants à l’inscription. [Le portail](https://portail.clave.fr/)
+permet aussi de se connecter ou de créer un compte Cloud depuis un navigateur.
 Les migrations et la passerelle v5 sont en place. Consultez la [procédure de vérification](docs/preparation-0.4.7.md)
 et mettez tous les ordinateurs à jour avant le premier changement de rôle. Le portail
 s’ouvre depuis **Mon profil › Compte › Gérer mon compte** sur un ordinateur déverrouillé.
 
-## Mise à jour vers Clave 0.4.6
+## Mise à jour vers Clave 0.4.8
 
 Depuis la version 0.4.1, ouvrez **Paramètres › À propos** et choisissez
 **Rechercher une mise à jour**. Depuis la 0.4.2, Clave vous prévient automatiquement.
